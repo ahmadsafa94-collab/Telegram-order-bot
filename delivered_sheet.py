@@ -402,18 +402,32 @@ async def _apply_transfer(tab: str, payload: dict) -> str:
     return f"row {n}: moved to {payload.get('new_id')}"
 
 
-def _find_order_row(rows: list, order: str, old_user: str, shown_user: str = "") -> tuple:
+def _find_order_row(rows: list, order: str, old_user: str, shown_user: str = "", strict: bool = False,
+                    single: bool = True) -> tuple:
     """(index in rows, None) of an order's row: J = the order and F = the old username (the newest such row); the
     order's only row; else the single row with that username. (None, why not) otherwise. Used by ✏️ edits and by 🔁
-    Register again (29 Nov 2026)."""
+    Register again (29 Nov 2026).
+
+    strict (🔁 Register again, which overwrites more than F and G; review, 29 Nov 2026): never a guess. Two rows of
+    the order with the old username → nothing; "the order's only row" only for an order with one subscription
+    (`single`: else that row may be its other product's); the username alone only when the order has no row at all
+    and that one row carries no other order's number."""
     order, old = str(order or ""), (old_user or "").strip().lower()
     cell = lambda r, i: (r[i] if len(r) > i else "").strip()
     same_order = [i for i, r in enumerate(rows) if i > 0 and order and cell(r, 9) == order]
-    hit = next((i for i in reversed(same_order) if old and cell(rows[i], 5).lower() == old), None)
-    if hit is None and len(same_order) == 1:
+    named = [i for i in same_order if old and cell(rows[i], 5).lower() == old]
+    if strict and len(named) > 1:
+        return None, (f"order #{order} isn't in the sheet only once (rows {', '.join(str(i + 1) for i in named[:6])} "
+                      f"have the username {shown_user or old_user}; change the right one by hand)")
+    hit = named[-1] if named else None
+    if hit is None and len(same_order) == 1 and (single or not strict):
         hit = same_order[0]
+    if hit is None and strict and same_order:
+        return None, f"order #{order} isn't in the sheet with the username {shown_user or old_user}"
     if hit is None and old:
         same_user = [i for i, r in enumerate(rows) if i > 0 and cell(r, 5).lower() == old]
+        if strict:
+            same_user = [i for i in same_user if not cell(rows[i], 9)] if len(same_user) == 1 else same_user
         if len(same_user) > 1:
             return None, (f"order #{order} isn't in the sheet (rows {', '.join(str(i + 1) for i in same_user[::-1][:6])} have the username "
                           f"{shown_user or old_user}, {len(same_user)} in all; change the right one by hand)")
@@ -460,9 +474,11 @@ def row_ref(tab_key: str, cells) -> str:
 
 
 def _find_keyed_row(rows: list, n, key: str):
-    """Index in rows of the hand-typed row: row n if it still has the key, else the only row with it; None otherwise."""
-    if isinstance(n, int) and 2 <= n <= len(rows) and row_key(rows[n - 1]) == key:
-        return n - 1
+    """Index in rows of the hand-typed row: the ONLY row of the tab with that key (row n, or wherever an insert or a
+    sort moved it); None when no row or several rows have it (review, 29 Nov 2026: never a guess between two identical
+    rows, even when one of them is at n)."""
+    if not key or not key.replace("\x1f", ""):
+        return None
     hits = [i for i, r in enumerate(rows) if i > 0 and row_key(r) == key]
     return hits[0] if len(hits) == 1 else None
 
@@ -478,15 +494,40 @@ def enqueue_replace(db_path: str, tab: str, payload: dict) -> int:
     return cur.lastrowid
 
 
+def _replace_already_written(rows: list, payload: dict) -> str:
+    """A retry after a write whose answer was lost: the row isn't found by its old content any more because it already
+    has the new login. Then it counts as written (nothing is written again, and the admin isn't told it failed)."""
+    sets = payload.get("set") or {}
+    user, password = str(sets.get("F") or "").strip().lower(), str(sets.get("G") or "").strip()
+    if not user or not password:
+        return ""
+    cell = lambda r, i: (r[i] if len(r) > i else "").strip()
+    order = str(payload.get("order_id") or "")
+    hits = [i for i, r in enumerate(rows) if i > 0 and cell(r, 5).lower() == user and cell(r, 6) == password
+            and (not order or cell(r, 9) == order)]
+    if order:
+        return f"row {hits[0] + 1}: registered again (already written)" if len(hits) == 1 else ""
+    parts = (payload.get("key") or "").split("\x1f")
+    if len(parts) != 5:
+        return ""
+    hits = [i for i in hits if cell(rows[i], 0).lower() == parts[0] or "A" in sets]
+    return f"row {hits[0] + 1}: registered again (already written)" if len(hits) == 1 else ""
+
+
 async def _apply_replace(db_path: str, tab: str, payload: dict) -> str:
     rows = await read_tab(tab)
     if payload.get("order_id"):
-        hit, why = _find_order_row(rows, payload["order_id"], payload.get("old_user"), payload.get("old_user") or "")
+        hit, why = _find_order_row(rows, payload["order_id"], payload.get("old_user"), payload.get("old_user") or "",
+                                   strict=True, single=bool(payload.get("single")))
         if hit is None:
-            return why
+            done = _replace_already_written(rows, payload)
+            return done or why
     else:
         hit = _find_keyed_row(rows, payload.get("row"), payload.get("key") or "")
         if hit is None:
+            done = _replace_already_written(rows, payload)
+            if done:
+                return done
             return (f"row {payload.get('row')} changed: it isn't in the sheet as it was when you picked it (or is "
                     "there twice), so nothing was written")
     row = clean_cells(rows[hit])

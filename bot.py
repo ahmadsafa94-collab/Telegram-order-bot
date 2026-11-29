@@ -1560,6 +1560,7 @@ def db_init():
             notified_at TEXT,
             notify_error TEXT,
             notify_tries INTEGER NOT NULL DEFAULT 0,
+            told TEXT,
             sheet_oid INTEGER,
             sheet_note TEXT,
             created_at TEXT,
@@ -2016,7 +2017,13 @@ def _queue_replacement_sheet(rep: dict, item_id: str, message: str, access, old_
         cells = json.loads(rep.get("sheet_cells") or "[]")
     except ValueError:
         cells = []
-    payload = {"rep": rep["id"], "carrier": rep["order_id"],
+    single = False
+    if rep.get("target") != "sheet" and rep.get("orig_order_id"):
+        conn = sqlite3.connect(DB_PATH)   # an order with one subscription: its only row in the sheet is this one's
+        single = conn.execute("SELECT COUNT(*) FROM deliveries WHERE order_id = ?", (rep["orig_order_id"],)).fetchone()[0] <= 1 \
+            and conn.execute("SELECT COUNT(*) FROM fulfilment WHERE order_id = ?", (rep["orig_order_id"],)).fetchone()[0] <= 1
+        conn.close()
+    payload = {"rep": rep["id"], "carrier": rep["order_id"], "single": single,
                "order_id": "" if rep.get("target") == "sheet" else str(rep.get("orig_order_id") or ""),
                "old_user": dsheet.credentials(old_message or "")[0] or (cells[5] if len(cells) > 5 else ""),
                "row": rep.get("sheet_row"), "key": dsheet.row_key(cells) if cells else "", "tab_key": tab_key,
@@ -15166,6 +15173,10 @@ class ReplacementRefused(Exception):
 
 def _can_register_again(item_id) -> bool:
     """🔁 offered for a product the bot registers or delivers itself (not a book or a manual-access product)."""
+    if item_id in UPTODATE_AI_BUNDLE_ITEMS:
+        # a bundle delivers twice (its Telegram code at payment, then the account): the code message would overwrite
+        # the old login and the account would be dropped (review, 29 Nov 2026). ✏️ Edit instead.
+        return False
     return bool(item_id) and item_id in MENU and (_register_kind(item_id) is not None or item_id in UPTODATE_AI_TRIGGER_ITEMS)
 
 
@@ -15315,9 +15326,9 @@ async def create_replacement_order(app, target: dict, item_id: str, details, dat
         raise ReplacementRefused("Pick the subscription it is registered again as.")
     if dates not in ("keep", "fresh"):
         raise ReplacementRefused("Pick the dates: keep the original ones or a fresh period from today.")
-    kind = _register_kind(item_id)
-    if kind is None and item_id not in UPTODATE_AI_TRIGGER_ITEMS:
-        raise ReplacementRefused("This subscription is delivered by hand: change its delivery with ✏️ Edit instead.")
+    if not _can_register_again(item_id):
+        raise ReplacementRefused("This subscription is delivered by hand (or in two parts): change its delivery with "
+                                 "✏️ Edit instead.")
     info, problem = _admin_order_details(item_id, details, user_id=target.get("user_id") or ADMIN_ORDER_USER_ID,
                                          allow=target["allow"])
     if problem:
@@ -15430,7 +15441,10 @@ async def _http_replacement_retarget(request, data: dict, headers):
         conn.row_factory = sqlite3.Row
         row = conn.execute("SELECT * FROM replacements WHERE id = ?", (rid,)).fetchone()
         conn.close()
-        if not row or row["state"] != "applied" or row["sheet_oid"] is None:
+        note = row["sheet_note"] if row else None
+        if (not row or row["state"] != "applied" or row["sheet_oid"] is None or not note
+                or re.match(r"row \d+: registered again", note)):
+            # only a write that failed and isn't queued again: never a second row for one registration again
             raise ReplacementRefused("That registration again isn't waiting for its sheet row.", 404)
         rep = dict(row)
         sheet = data.get("sheet") or {}
@@ -15448,10 +15462,17 @@ async def _http_replacement_retarget(request, data: dict, headers):
         payload.update(order_id="", row=target["sheet_row"], key=dsheet.row_key(target["cells"]),
                        tab_key=target["sheet_tab"], old_user=target["cells"][5])
         tab = dsheet.IMD_TAB if target["sheet_tab"] == "imd" else dsheet.MAIN_TAB
+        conn = sqlite3.connect(DB_PATH)   # taken once (two taps, two rows picked: only the first is queued)
+        taken = conn.execute("UPDATE replacements SET sheet_tab = ?, sheet_row = ?, sheet_note = NULL WHERE id = ? "
+                             "AND sheet_note = ? AND sheet_oid = ?",
+                             (target["sheet_tab"], target["sheet_row"], rid, note, rep["sheet_oid"])).rowcount
+        conn.commit()
+        conn.close()
+        if not taken:
+            raise ReplacementRefused("That registration again isn't waiting for its sheet row.", 404)
         oid = dsheet.enqueue_replace(DB_PATH, tab, payload)
         conn = sqlite3.connect(DB_PATH)
-        conn.execute("UPDATE replacements SET sheet_oid = ?, sheet_tab = ?, sheet_row = ?, sheet_note = NULL WHERE id = ?",
-                     (oid, target["sheet_tab"], target["sheet_row"], rid))
+        conn.execute("UPDATE replacements SET sheet_oid = ? WHERE id = ?", (oid, rid))
         conn.commit()
         conn.close()
     except ReplacementRefused as exc:
@@ -20421,6 +20442,9 @@ def _change_item_problem(row, new_item=None):
         return "That's already its subscription."
     if new_item.startswith("book_"):
         return "A book can't be chosen here."
+    if db_replacement_for_order(order_id) is not None and new_item not in _replacement_products(item_id):
+        # 🔁 a registration again stays the product it replaces (iMD: any iMD duration); review, 29 Nov 2026
+        return "This order registers a subscription again: it keeps its subscription. Delete it and start 🔁 Register again anew."
     if new_item in UPTODATE_AI_ADDONS:
         return "An Uptodate AI add-on goes on an Uptodate plan: pick the plan + the add-on (🔗)."
     conn = sqlite3.connect(DB_PATH)
@@ -22427,6 +22451,10 @@ async def send_uptodate_ai_bundle_code(context: ContextTypes.DEFAULT_TYPE, order
     sent_key = f"bundle_code_sent:{fulfilment_id}"
     if db_get_meta(sent_key):
         return
+    if db_replacement_for_order(order_id) is not None:
+        # 🔁 a registration again never takes a second Telegram code, and its only delivery is the account (a code
+        # message here would overwrite the old login; review, 29 Nov 2026)
+        return
     frow = db_get_fulfilment(fulfilment_id)
     item_id = frow[3] if frow and frow[3] in UPTODATE_AI_BUNDLE_ITEMS else "uptodate_ai_bundle_3m"
     pool = UPTODATE_AI_CODE_POOL[item_id]
@@ -23836,7 +23864,7 @@ async def credentials_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"✅ {name} delivered to the customer (Order #{order_id}).",
             reply_markup=InlineKeyboardMarkup(
                 [[InlineKeyboardButton("✏️ Edit credentials", callback_data=f"editdeliv:{delivery_id}")]]
-            ),
+            ) if delivery_id else None,   # 🔁 a registration again of a sheet-only row has no delivery in the bot
         )
 
     try:
@@ -23990,11 +24018,18 @@ async def _replacement_notify_one(bot, rep: dict) -> bool:
     except (TypeError, ValueError):
         targets = []
     told, not_told, problems = [], [], []
+    try:   # the deliveries whose customer has the new details already: a retry never sends them twice
+        told_ids = {int(x) for x in json.loads(rep.get("told") or "[]")}
+    except (TypeError, ValueError):
+        told_ids = set()
     for did in targets:
         d = db_get_delivery_admin(did)
         if not d:
             continue
         _, d_order, uid, item_id, _msg, message_id, _at = d
+        if did in told_ids:
+            told.append(f"@{db_get_username(uid)}" if db_get_username(uid) else str(uid))
+            continue
         if not rep.get("notify"):
             not_told.append("switched off")
             continue
@@ -24025,8 +24060,10 @@ async def _replacement_notify_one(bot, rep: dict) -> bool:
             problems.append(f"⚠️ couldn't message {'@' + db_get_username(uid) if db_get_username(uid) else uid} "
                             f"({str(exc)[:120]}): forward them the details")
             continue
+        told_ids.add(did)
         conn = sqlite3.connect(DB_PATH)
         conn.execute("UPDATE deliveries SET message_id = ? WHERE id = ?", (sent.message_id, did))
+        conn.execute("UPDATE replacements SET told = ? WHERE id = ?", (json.dumps(sorted(told_ids)), rid))
         conn.commit()
         conn.close()
         told.append(f"@{db_get_username(uid)}" if db_get_username(uid) else str(uid))
