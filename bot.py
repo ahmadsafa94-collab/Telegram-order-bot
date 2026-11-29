@@ -498,6 +498,10 @@ UPTODATE_PLAN_ITEMS = {"up_online_app", "up_online_web", "up_offline_app", "up_o
 # Every UpToDate account product @Utdreg_bot registers or renews: today's plans, plus the old "Uptodate Online" /
 # "Uptodate Online + Offline" (item1, item3), still sold through 🧾 New order (by admin) (owner, 23 Nov 2026).
 UTD_AUTOMATION_ITEMS = UPTODATE_PLAN_ITEMS | {"item1", "item3"}
+# Owner, 30 Nov 2026: every UpToDate account order can be sent to @Utdreg_bot BY HAND (🤖 Send to @Utdreg_bot), also the
+# Uptodate AI (Official) 3-month accounts, which aren't sent automatically. @Utdreg_bot registers an UpToDate account
+# whatever the product; its result is delivered back through /api/deliver_unit like a plan's.
+UTD_PUSH_ITEMS = UTD_AUTOMATION_ITEMS | {"uptodate_ai_official_3m", "uptodate_ai_bundle_3m"}
 UPTODATE_AI_ADDONS = {"uptodate_ai_expert_1y", "uptodate_ai_tg_1y", "uptodate_ai_both_1y"}
 
 
@@ -14870,7 +14874,7 @@ def db_admin_pending() -> list:
             "can_change": _change_item_problem(db_get_fulfilment(fid)) is None,
             "admin_note": notes.get(oid, ""),   # 📝 (24 Nov 2026)
             # 🤖 Send to @Utdreg_bot by hand (24 Nov 2026)
-            "can_utd_push": iid in UTD_AUTOMATION_ITEMS and bool(AUTOMATION_API_URL),
+            "can_utd_push": iid in UTD_PUSH_ITEMS and bool(AUTOMATION_API_URL),
             # 🔁 Register again (29 Nov 2026): tagged "🔁 replaces #N"
             "replaces": _pending_replaces_tag(oid),
         })
@@ -19652,7 +19656,7 @@ async def admin_pending_detail(update: Update, context: ContextTypes.DEFAULT_TYP
     if edit_url:
         # ✏️ Edit details (23 Nov 2026): the Mini App's sheet, not a second chat form
         buttons.append([InlineKeyboardButton("✏️ Edit details", web_app=WebAppInfo(url=edit_url))])
-    if item_id in UTD_AUTOMATION_ITEMS and AUTOMATION_API_URL and state != "delivered":
+    if item_id in UTD_PUSH_ITEMS and AUTOMATION_API_URL and state != "delivered":
         # 🤖 Send to @Utdreg_bot by hand (24 Nov 2026): a pending order there, as the push job sends it
         buttons.append([InlineKeyboardButton("🤖 Send to @Utdreg_bot", callback_data=f"utdpush:{fulfilment_id}")])
     if item_id not in IMD_TRIGGER_ITEMS and AUTOMATION_API_URL:
@@ -25994,8 +25998,8 @@ def _utd_push_problem(row, order) -> str:
     """Why this unit can't be sent to @Utdreg_bot by hand, or ''."""
     if not row:
         return "That item no longer exists."
-    if row[3] not in UTD_AUTOMATION_ITEMS:
-        return "Only an UpToDate plan goes to @Utdreg_bot."
+    if row[3] not in UTD_PUSH_ITEMS:
+        return "Only an UpToDate account goes to @Utdreg_bot."
     if not order or order[5] not in ("paid", "delivered"):
         return "This order isn't paid."
     if row[5] == "delivered":
@@ -26145,8 +26149,8 @@ async def http_deliver_unit(request):
     row = db_get_fulfilment(fid)
     if not row or row[1] != order_id:
         return web.json_response({"error": "no such order unit"}, status=404)
-    if row[3] not in UTD_AUTOMATION_ITEMS:
-        return web.json_response({"error": "not an UpToDate plan"}, status=409)
+    if row[3] not in UTD_PUSH_ITEMS:
+        return web.json_response({"error": "not an UpToDate account"}, status=409)
     order = db_get_order(order_id)
     if not order or order[5] not in ("paid", "delivered"):
         return web.json_response({"error": "the order isn't paid"}, status=409)
@@ -26283,7 +26287,7 @@ async def automation_run_callback(update: Update, context: ContextTypes.DEFAULT_
         info = json.loads(row[6]) if row[6] else {}
     except ValueError:
         info = {}
-    payload = _utd_order_payload(row, info) if row[3] in UTD_AUTOMATION_ITEMS else {
+    payload = _utd_order_payload(row, info) if row[3] in UTD_PUSH_ITEMS else {
         "fulfilment_id": fid, "order_id": row[1], "user_id": row[2], "item_id": row[3],
         "item_name": MENU.get(row[3], (row[3],))[0], "info": info,
         **({"customer_label": _admin_order_customer_label(row[1])} if row[2] == ADMIN_ORDER_USER_ID else {})}
