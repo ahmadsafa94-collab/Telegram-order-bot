@@ -1276,6 +1276,9 @@ def db_init():
         # the delivered sheet's D/E, My Subscriptions and the Delivered list date it from here, not from the delivery.
         # NULL (every other order): the delivery's day, as before.
         ("start_date", "TEXT"),
+        # 🔁 Register again (owner, 29 Nov 2026): set on the order that registers a delivered subscription again (the
+        # "carrier"): the order it replaces, 0 for a row of the delivered sheet with no bot order. Never a sale.
+        ("replaces_id", "INTEGER"),
     ]:
         try:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {coltype}")
@@ -1533,6 +1536,41 @@ def db_init():
         )
         """
     )
+    # 🔁 Register again (owner, 29 Nov 2026): one row per carrier order; the partial unique indexes are the lock (one
+    # open registration again per delivered subscription / sheet row).
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS replacements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id INTEGER NOT NULL UNIQUE,
+            target TEXT NOT NULL,
+            delivery_id INTEGER,
+            orig_order_id INTEGER,
+            sheet_tab TEXT,
+            sheet_row INTEGER,
+            sheet_ref TEXT,
+            sheet_cells TEXT,
+            dates TEXT NOT NULL DEFAULT 'keep',
+            notify INTEGER NOT NULL DEFAULT 1,
+            state TEXT NOT NULL DEFAULT 'open',
+            customer TEXT,
+            old_message TEXT,
+            new_message TEXT,
+            targets TEXT,
+            notified_at TEXT,
+            notify_error TEXT,
+            notify_tries INTEGER NOT NULL DEFAULT 0,
+            sheet_oid INTEGER,
+            sheet_note TEXT,
+            created_at TEXT,
+            applied_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS replacements_open_delivery ON replacements (delivery_id) "
+                 "WHERE state = 'open' AND delivery_id IS NOT NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS replacements_open_sheet ON replacements (sheet_tab, sheet_ref) "
+                 "WHERE state = 'open' AND sheet_ref IS NOT NULL")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS fulfilment (
@@ -1754,7 +1792,13 @@ def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, mes
     message_id is the id of the Telegram message sent to the customer,
     stored so an admin can later edit it in place. Returns the new
     delivery row's id. delivered_at (UTC) and coworker_name (column I of the delivered sheet) are for an order the
-    admin enters for a sale made outside the bot (http_admin_create_order)."""
+    admin enters for a sale made outside the bot (http_admin_create_order).
+
+    🔁 A carrier order (orders.replaces_id, Register again, 29 Nov 2026) never gets a row here: its delivery overwrites
+    the subscription it replaces (apply_replacement), and the target's delivery id is returned (None: nothing written)."""
+    carrier = db_replacement_for_order(order_id)
+    if carrier is not None:
+        return apply_replacement(carrier, item_id, message, access)
     when = delivered_at or datetime.utcnow()
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute(
@@ -1930,9 +1974,7 @@ def db_update_delivery_message(delivery_id: int, message: str):
 
 def sheet_row_ref(tab_key: str, cells) -> str:
     """'main:…' / 'imd:…': the tab and a hash of A, B, D, F, G (trimmed, lower case)."""
-    c = dsheet.clean_cells(cells)
-    key = "\x1f".join(c[i].lower() for i in (0, 1, 3, 5, 6))
-    return f"{'imd' if tab_key == 'imd' else 'main'}:" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:24]
+    return dsheet.row_ref(tab_key, cells)
 
 
 def db_import_sheet_delivery(user_id: int, item_id: str, message: str, start_date, sheet_ref: str) -> int:
@@ -2666,6 +2708,8 @@ def db_user_delivered_units(user_id: int):
 
 # An order a postpaid coworker placed on credit is not income until the owner marks it paid.
 NOT_OWED_SQL = "NOT (COALESCE(on_credit, 0) = 1 AND settled_at IS NULL)"
+# What counts as a sale: not owed, and not a 🔁 registration again (owner, 29 Nov 2026: "not a sale anywhere").
+SALE_SQL = NOT_OWED_SQL + " AND replaces_id IS NULL"
 
 
 def db_get_coworker_mode(coworker_id: int) -> str:
@@ -2730,7 +2774,7 @@ def db_sales_since(since_iso: str):
     rows = conn.execute(
         "SELECT items_json, total FROM orders "
         "WHERE COALESCE(settled_at, created_at) >= ? AND status NOT IN ('awaiting_payment', 'awaiting_receipt', "
-        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {NOT_OWED_SQL}",
+        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {SALE_SQL}",
         (since_iso,),
     ).fetchall()
     conn.close()
@@ -2756,7 +2800,7 @@ def db_sales_by_method_since(since_iso: str):
     rows = conn.execute(
         "SELECT COALESCE(payment_method, 'Unknown'), SUM(total), COUNT(*) FROM orders "
         "WHERE COALESCE(settled_at, created_at) >= ? AND status NOT IN ('awaiting_payment', 'awaiting_receipt', "
-        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {NOT_OWED_SQL} "
+        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {SALE_SQL} "
         "GROUP BY COALESCE(payment_method, 'Unknown') ORDER BY SUM(total) DESC",
         (since_iso,),
     ).fetchall()
@@ -2792,7 +2836,7 @@ def db_daily_sales(until_local_day):
     rows = conn.execute(
         "SELECT items_json, total, COALESCE(settled_at, paid_at, created_at), costs_json FROM orders "
         "WHERE status NOT IN ('awaiting_payment', 'awaiting_receipt', "
-        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {NOT_OWED_SQL}"
+        f"'awaiting_confirmation', 'cancelled', 'rejected') AND {SALE_SQL}"
     ).fetchall()
     conn.close()
 
@@ -12753,7 +12797,7 @@ async def http_sales_export(request):
     rows = conn.execute(
         "SELECT id, user_id, username, items_json, total, status, created_at, paid_at, delivered_at, "
         "payment_method, discount_code, credits_applied FROM orders "
-        f"WHERE status IN ('paid', 'delivered') AND {NOT_OWED_SQL} AND COALESCE(settled_at, paid_at, created_at) >= ? ORDER BY id",
+        f"WHERE status IN ('paid', 'delivered') AND {SALE_SQL} AND COALESCE(settled_at, paid_at, created_at) >= ? ORDER BY id",
         (since,),
     ).fetchall()
     conn.close()

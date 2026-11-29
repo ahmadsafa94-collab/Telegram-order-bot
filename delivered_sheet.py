@@ -402,26 +402,36 @@ async def _apply_transfer(tab: str, payload: dict) -> str:
     return f"row {n}: moved to {payload.get('new_id')}"
 
 
+def _find_order_row(rows: list, order: str, old_user: str, shown_user: str = "") -> tuple:
+    """(index in rows, None) of an order's row: J = the order and F = the old username (the newest such row); the
+    order's only row; else the single row with that username. (None, why not) otherwise. Used by ✏️ edits and by 🔁
+    Register again (29 Nov 2026)."""
+    order, old = str(order or ""), (old_user or "").strip().lower()
+    cell = lambda r, i: (r[i] if len(r) > i else "").strip()
+    same_order = [i for i, r in enumerate(rows) if i > 0 and order and cell(r, 9) == order]
+    hit = next((i for i in reversed(same_order) if old and cell(rows[i], 5).lower() == old), None)
+    if hit is None and len(same_order) == 1:
+        hit = same_order[0]
+    if hit is None and old:
+        same_user = [i for i, r in enumerate(rows) if i > 0 and cell(r, 5).lower() == old]
+        if len(same_user) > 1:
+            return None, (f"order #{order} isn't in the sheet (rows {', '.join(str(i + 1) for i in same_user[::-1][:6])} have the username "
+                          f"{shown_user or old_user}, {len(same_user)} in all; change the right one by hand)")
+        hit = same_user[0] if same_user else None
+    if hit is None:
+        return None, f"order #{order} isn't in the sheet"
+    return hit, ""
+
+
 async def _apply_edit(tab: str, payload: dict) -> str:
     """The row of that order (column J), the one with the old username if the order has several; else the newest
     row with the old username, only if just one row has it (18 Nov 2026: with the owner's own rows a username can be on
     several products; guessing could change the wrong one). F and G get the new username and password (an empty one is
     left as it is)."""
     rows = await read_tab(tab)
-    order, old = str(payload.get("order_id") or ""), (payload.get("old_user") or "").strip().lower()
-    cell = lambda r, i: (r[i] if len(r) > i else "").strip()
-    same_order = [i for i, r in enumerate(rows) if i > 0 and cell(r, 9) == order]
-    hit = next((i for i in reversed(same_order) if cell(rows[i], 5).lower() == old), None)
-    if hit is None and len(same_order) == 1:
-        hit = same_order[0]
-    if hit is None and old:
-        same_user = [i for i, r in enumerate(rows) if i > 0 and cell(r, 5).lower() == old]
-        if len(same_user) > 1:
-            return (f"order #{order} isn't in the sheet (rows {', '.join(str(i + 1) for i in same_user[::-1][:6])} have the username "
-                    f"{payload.get('old_user')}, {len(same_user)} in all; change the right one by hand)")
-        hit = same_user[0] if same_user else None
+    hit, why = _find_order_row(rows, payload.get("order_id"), payload.get("old_user"), payload.get("old_user") or "")
     if hit is None:
-        return f"order #{order} isn't in the sheet"
+        return why
     n, data = hit + 1, []
     if payload.get("user"):
         data.append({"range": f"'{tab}'!F{n}", "values": [[payload["user"]]]})
@@ -430,6 +440,91 @@ async def _apply_edit(tab: str, payload: dict) -> str:
     if data:
         await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
     return f"row {n}: username/password updated"
+
+
+# ── 🔁 Register again (owner, 29 Nov 2026) ──────────────────────────
+# A delivered subscription registered again: its row gets the new account in place (F, G, H; an UpToDate row's C is 90
+# days after the new registration and M is cleared; D/E only with a fresh period), no new row. The row of a bot order
+# is found like an ✏️ edit's; a row the owner typed (no order) by its content key A, B, D, F, G: row n while it still
+# has that key, else the single row that has it (moved by an insert or a sort); none or several → nothing written.
+
+def row_key(cells) -> str:
+    """What identifies a hand-typed row: A, B, D, F, G trimmed, lower case (the bot's sheet_row_ref hashes the same)."""
+    c = clean_cells(cells)
+    return "\x1f".join(c[i].lower() for i in (0, 1, 3, 5, 6))
+
+
+def row_ref(tab_key: str, cells) -> str:
+    """'main:…' / 'imd:…': the tab and a hash of row_key (a ➕ import's deliveries.sheet_ref)."""
+    return f"{'imd' if tab_key == 'imd' else 'main'}:" + hashlib.sha1(row_key(cells).encode("utf-8")).hexdigest()[:24]
+
+
+def _find_keyed_row(rows: list, n, key: str):
+    """Index in rows of the hand-typed row: row n if it still has the key, else the only row with it; None otherwise."""
+    if isinstance(n, int) and 2 <= n <= len(rows) and row_key(rows[n - 1]) == key:
+        return n - 1
+    hits = [i for i, r in enumerate(rows) if i > 0 and row_key(r) == key]
+    return hits[0] if len(hits) == 1 else None
+
+
+def enqueue_replace(db_path: str, tab: str, payload: dict) -> int:
+    """payload: {rep, order_id ('' for a hand-typed row), old_user, row, key, tab_key, set: {letter: value}, utd (True /
+    False / None = by column A), today (YYYY-MM-DD), fresh_dur}. Returns the outbox id."""
+    conn = sqlite3.connect(db_path)
+    cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('replace', ?, ?, ?)",
+                       (tab, json.dumps(payload), datetime.utcnow().isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+    return cur.lastrowid
+
+
+async def _apply_replace(db_path: str, tab: str, payload: dict) -> str:
+    rows = await read_tab(tab)
+    if payload.get("order_id"):
+        hit, why = _find_order_row(rows, payload["order_id"], payload.get("old_user"), payload.get("old_user") or "")
+        if hit is None:
+            return why
+    else:
+        hit = _find_keyed_row(rows, payload.get("row"), payload.get("key") or "")
+        if hit is None:
+            return (f"row {payload.get('row')} changed: it isn't in the sheet as it was when you picked it (or is "
+                    "there twice), so nothing was written")
+    row = clean_cells(rows[hit])
+    sets = dict(payload.get("set") or {})
+    today = datetime.strptime(payload["today"], "%Y-%m-%d").date() if payload.get("today") else date.today()
+    if payload.get("fresh_dur") is not None:
+        # a fresh period from today (the owner's switch): D today, E from B (the new duration when one was picked)
+        dur = payload.get("fresh_dur") or (row[1] if re.fullmatch(r"\d+[ymwd]", row[1]) else duration_code(row[1]))
+        sets["D"] = today.strftime("%d/%m/%y")
+        end = expiry_date(today, dur)
+        if end:
+            sets["E"] = end.strftime("%d/%m/%y")
+    utd = payload.get("utd")
+    if utd is None:
+        utd = row_kind(row[0]) == "utd"
+    if utd:
+        expiry = parse_sheet_date(sets.get("E", row[4]))
+        sets["C"] = next_renewal(today, expiry)
+        sets["M"] = ""     # a new account: the old one's renewals are cleared (owner's decision 3)
+    n = hit + 1
+    data = [{"range": f"'{tab}'!{col}{n}", "values": [[str(v)]]} for col, v in sorted(sets.items())
+            if col in "ABCDEFGHIJKLM" and len(col) == 1 and (v or col in ("M",))]
+    if data:
+        await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
+    new = list(row)
+    for col, v in sets.items():
+        if len(col) == 1 and col in "ABCDEFGHIJKLM" and (v or col == "M"):
+            new[ord(col) - 65] = str(v)
+    old_ref, new_ref = row_ref(payload.get("tab_key") or "main", row), row_ref(payload.get("tab_key") or "main", new)
+    if old_ref != new_ref:
+        try:   # a ➕ import of this row stays linked to it
+            conn = sqlite3.connect(db_path)
+            conn.execute("UPDATE OR IGNORE deliveries SET sheet_ref = ? WHERE sheet_ref = ?", (new_ref, old_ref))
+            conn.commit()
+            conn.close()
+        except sqlite3.Error:
+            pass
+    return f"row {n}: registered again ({', '.join(sorted(c for c in sets if (sets[c] or c == 'M')))})"
 
 
 # ── the owner's own rows from the Mini App (18 Nov 2026) ─────────────
@@ -740,7 +835,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
         header_ok = False
         held_back = False
         for oid, kind, tab, payload, tries in pending:
-            if held_back and kind in ("edit", "renewal", "row_below", "transfer"):
+            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace"):
                 break   # it may change a row that is still waiting: keep the order, try again later
             try:
                 if not header_ok:
@@ -749,6 +844,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                 data = json.loads(payload)
                 note = (await _apply_renewal(tab, data) if kind == "renewal" else await _apply_edit(tab, data) if kind == "edit"
                         else await _apply_transfer(tab, data) if kind == "transfer"
+                        else await _apply_replace(db_path, tab, data) if kind == "replace"
                         else await _insert_below(db_path, oid, tab, data, retry=tries > 0) if kind == "row_below"
                         else await _send_rows(db_path, oid, tab, data, retry=tries > 0) if kind == "rows"
                         else await _send_rows(db_path, oid, tab, [data], retry=tries > 0))
@@ -763,6 +859,19 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                                  "there. Enter its renewal date in the sheet yourself.")
                 if kind == "edit" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the edited details of {note}, so they weren't changed there.")
+                if kind == "replace":
+                    try:
+                        conn = sqlite3.connect(db_path)
+                        conn.execute("UPDATE replacements SET sheet_note = ? WHERE id = ?", (note, data.get("rep")))
+                        conn.commit()
+                        conn.close()
+                    except sqlite3.Error:
+                        pass
+                    if notify and "registered again" not in note:
+                        creds = "\n".join(f"{k}: {v}" for k, v in (("Username", (data.get("set") or {}).get("F")),
+                                                                   ("Password", (data.get("set") or {}).get("G"))) if v)
+                        await notify(f"⚠️ 📑 Delivered sheet: 🔁 the registration again (order #{data.get('carrier')}): "
+                                     f"{note}. Put the new account in the right row yourself (📑 Excel → ✏️ Edit):\n\n{creds}")
                 if kind == "transfer" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the transfer of {note}, so its Telegram ID and username (K, L) "
                                  "weren't changed there.")
