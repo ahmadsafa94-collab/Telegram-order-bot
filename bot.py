@@ -14791,6 +14791,11 @@ def uptodate_delivery_form(item_id: str, username: str, password: str, day=None)
                  "✅ Website Credentials through utd.libook.xyz ", f"Username: {username}{UTD_WEB_SUFFIX}",
                  f"Password: {password}", "", "", "", "Remarks:", "", UTD_WARN_WEB, "", "", UTD_RENEW_NOTE, "",
                  guarantee, "", UTD_LOSE_NOTE]
+    elif not delivery_template_kind(item_id).startswith("uptodate"):
+        # Uptodate AI (Official), sent to @Utdreg_bot by hand (30 Nov 2026): the Mini App's default form for it,
+        # without the plans' app-only and 3-monthly renewal remarks
+        lines = [f"Subscription: {title} - {duration.lower()}", f"Date: {date}", "", f"Username: {username}",
+                 f"Password: {password}", "", "", "", "Remarks:", "", guarantee, "", UTD_LOSE_NOTE]
     else:
         lines = [f"Subscription: {title} - {duration.lower()}", f"Date: {date}", "", f"Username: {username}",
                  f"Password: {password}", "", "", "", "Remarks:", "", UTD_WARN_APP, "", "", UTD_RENEW_NOTE, "",
@@ -20007,6 +20012,12 @@ async def ask_resend_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=result.get("note") or f"⚠️ {result['error']}")
 
 
+def _utd_followed(fulfilment_id, item_id) -> bool:
+    """@Utdreg_bot is kept up to date on this unit (edits, ask-again, the push job, not closed as 'changed'): an
+    UpToDate plan, or another UpToDate account once it was sent there by hand (meta utd_hand:<fid>; 30 Nov 2026)."""
+    return item_id in UTD_AUTOMATION_ITEMS or (item_id in UTD_PUSH_ITEMS and bool(db_get_meta(f"utd_hand:{fulfilment_id}")))
+
+
 def _utd_unit_sent(fulfilment_id) -> bool:
     conn = sqlite3.connect(DB_PATH)
     try:
@@ -20059,7 +20070,7 @@ async def reask_unit(application, fulfilment_id: int, ask_type: str = "any", not
         return {"ok": False, "error": f"The note is {len(note)} characters; it can be at most {REASK_NOTE_MAX}."}
     superseded = ""
     told = None   # @Utdreg_bot: True heard it, False to be told by automation_push_job, None not involved
-    if item_id in UTD_AUTOMATION_ITEMS and _utd_unit_sent(fulfilment_id) and AUTOMATION_API_URL and CATALOG_API_KEY:
+    if _utd_followed(fulfilment_id, item_id) and _utd_unit_sent(fulfilment_id) and AUTOMATION_API_URL and CATALOG_API_KEY:
         # noted before asking, so a restart in between is sorted out by automation_push_job (applied: false)
         _set_reask_pending(fulfilment_id, {"kind": ask_type, "applied": False,
                                            "at": datetime.utcnow().isoformat(timespec="seconds")})
@@ -20214,7 +20225,7 @@ async def _save_unit_edit(application, row, info: dict, by: str, force: bool = F
     fid, order_id, user_id, item_id = row[0], row[1], row[2], row[3]
     order = db_get_order(order_id)
     told, utd_note = None, ""   # @Utdreg_bot: True heard it, False to be told by automation_push_job, None not involved
-    if item_id in UTD_AUTOMATION_ITEMS and order and order[5] in ("paid", "delivered") and _utd_unit_sent(fid) \
+    if _utd_followed(fid, item_id) and order and order[5] in ("paid", "delivered") and _utd_unit_sent(fid) \
             and AUTOMATION_API_URL and CATALOG_API_KEY:
         payload = _utd_order_payload(row[:7], info)
         payload.update(update=True, edit=True, force=bool(force and by == "admin"))
@@ -20790,6 +20801,8 @@ async def change_unit_item(application, fulfilment_id: int, new_item: str, mode:
     if not same and UPTODATE_AI_CODE_POOL.get(old_item) != UPTODATE_AI_CODE_POOL.get(new_item):
         # a bundle's Telegram code from another pool (or none): the new product's own code is sent
         db_del_meta(f"bundle_code_sent:{fid}")
+    if not same and (old_item in UTD_AUTOMATION_ITEMS or new_item not in UTD_PUSH_ITEMS - UTD_AUTOMATION_ITEMS):
+        db_del_meta(f"utd_hand:{fid}")   # 🤖 sent by hand as another product: followed again only when sent again
     if fill and info and info.get("account_type") == "new" and (info.get("email") or info.get("username")):
         db_record_used_credentials(user_id, new_item, info.get("email"), info.get("username"))
     if fill and new_item in UTD_AUTOMATION_ITEMS and _utd_closed_already(fid):
@@ -25787,17 +25800,19 @@ def _utd_digest(info_json: str, addons_json=None) -> str:
 def _utd_units_to_push() -> list:
     """Paid UpToDate plan units with their details given, not yet sent to @Utdreg_bot (or changed since)."""
     start = int(db_get_meta("automation_push_from") or 0)
-    marks = ",".join("?" * len(UTD_AUTOMATION_ITEMS))
+    marks = ",".join("?" * len(UTD_PUSH_ITEMS))
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         f"SELECT f.id, f.order_id, f.user_id, f.item_id, f.unit_no, f.state, f.info_json, a.info_hash, a.tries, a.alerted, "
         f"f.addons_json FROM fulfilment f JOIN orders o ON o.id = f.order_id LEFT JOIN automation_outbox a ON a.fulfilment_id = f.id "
         f"WHERE f.id > ? AND f.item_id IN ({marks}) AND f.state = 'awaiting_delivery' AND o.status IN ('paid', 'delivered') "
         f"AND COALESCE(f.info_json, '') NOT IN ('', '{{}}') AND a.reask_pending IS NULL ORDER BY f.id",
-        (start, *sorted(UTD_AUTOMATION_ITEMS))).fetchall()
+        (start, *sorted(UTD_PUSH_ITEMS))).fetchall()
     conn.close()
     out = []
     for r in rows:
+        if not _utd_followed(r[0], r[3]):
+            continue   # an Uptodate AI (Official) account goes there only by hand; once sent, its changes follow
         digest = _utd_digest(r[6], r[10])
         if digest != r[7]:
             out.append((r, digest))
@@ -25829,13 +25844,14 @@ def _utd_units_closed() -> list:
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         "SELECT f.id, f.order_id, CASE WHEN f.state = 'delivered' THEN 'delivered' "
-        f"WHEN o.status NOT IN ('paid', 'delivered') THEN 'cancelled' ELSE 'changed' END FROM automation_outbox a "
+        f"WHEN o.status NOT IN ('paid', 'delivered') THEN 'cancelled' ELSE 'changed' END, f.item_id FROM automation_outbox a "
         "JOIN fulfilment f ON f.id = a.fulfilment_id JOIN orders o ON o.id = f.order_id "
         "WHERE a.sent_at IS NOT NULL AND a.closed_sent IS NULL "
         f"AND (f.state = 'delivered' OR o.status NOT IN ('paid', 'delivered') OR f.item_id NOT IN ({marks}))",
         sorted(UTD_AUTOMATION_ITEMS)).fetchall()
     conn.close()
-    return rows
+    # 🤖 an Uptodate AI (Official) account sent by hand stays on its list (30 Nov 2026)
+    return [r[:3] for r in rows if not (r[2] == "changed" and _utd_followed(r[0], r[3]))]
 
 
 async def automation_push_job(context: ContextTypes.DEFAULT_TYPE):
@@ -26045,6 +26061,8 @@ async def utd_push_unit(fid: int, force: bool = False) -> dict:
         payload.update(update=sent, reopen=True, edit=sent, force=bool(force))
         status, body = await _automation_post("/api/order_pending", payload)
         if status == 200 and body.get("ok"):
+            if row[3] not in UTD_AUTOMATION_ITEMS:
+                db_set_meta(f"utd_hand:{fid}", "1")   # followed from now on (_utd_followed)
             now_row = db_get_fulfilment(fid)
             same = bool(now_row) and now_row[6] == row[6] and now_row[5] == "awaiting_delivery" \
                 and db_units_addons([fid]).get(fid) == adds
@@ -26078,7 +26096,7 @@ async def utd_push_unit(fid: int, force: bool = False) -> dict:
                     "needs_force": bool(body.get("needs_force")) and not force, "error": error}
         if status in (502, 503, 504):
             # the job sends it by itself only when it's new to it or changed since (and new enough for the job)
-            retried = fid > int(db_get_meta("automation_push_from") or 0) and \
+            retried = _utd_followed(fid, row[3]) and fid > int(db_get_meta("automation_push_from") or 0) and \
                 (not ob or ob[0] != _utd_digest(row[6], adds))
             return {"ok": False, "status": 502, "error": (
                 f"Couldn't reach @Utdreg_bot: {error}. Nothing was changed; " +
