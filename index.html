@@ -2250,10 +2250,17 @@ async function loadAdminDelivered(reset){
           (i.delivery_id?'<button class="tk-btn" onclick="openEditDelivery('+n+')">✏️ Edit</button>':'')+
           (i.delivery_id?'<button class="tk-btn" onclick="adminChat(\'editdeliv\','+i.delivery_id+')">💬 In chat</button>':'')+
           (i.can_transfer?'<button class="tk-btn" onclick="openTransferDelivered('+n+')">🔁 Transfer</button>':'')+
-        '</div></div></div>').join('')+
+        '</div>'+
+        (i.can_reregister?'<button class="tk-btn" style="margin-top:8px" onclick="openReregDelivered('+n+')">🔁 Register again</button>':'')+
+        ((i.rereg_open||(i.rereg&&i.rereg.length))?'<div class="adm-rereg t-meta" data-n="'+n+'" style="margin-top:8px;white-space:pre-wrap"></div>':'')+
+        '</div></div>').join('')+
       (adminDel.items.length<adminDel.total?'<button class="btn sec" style="margin:4px 0 8px" onclick="loadAdminDelivered(false)">Show more</button>':'');
     // 📝 the admin's note, read-only here, only through textContent
     el.querySelectorAll('.adm-note[data-n]').forEach(d=>{ const i=adminDel.items[+d.dataset.n]; d.textContent='📝 '+(i?i.admin_note:''); });
+    // 🔁 being registered again / registered again before (old logins kept in the bot only), through textContent
+    el.querySelectorAll('.adm-rereg[data-n]').forEach(d=>{ const i=adminDel.items[+d.dataset.n]; if(!i) return;
+      d.textContent=[i.rereg_open?'🔁 Being registered again (order #'+i.rereg_open+' in Pending)':'']
+        .concat((i.rereg||[]).map(h=>'🔁 Registered again '+h.date+' (order #'+h.order_id+')'+(h.old_user?' · old login: '+h.old_user:''))).filter(Boolean).join('\n'); });
   }catch(e){ if(seq===adminDelSeq) el.innerHTML=failHtml(e); }
 }
 // 🔁 Transfer (owner, 23 Nov 2026): a delivered subscription moves to another customer. The customer typed is
@@ -2352,7 +2359,7 @@ function drawAdminPending(){
       o.units.map(i=>
         '<div class="t-card" id="ap-'+i.fid+'"><div class="t-top"><div class="t-title">'+escHtml(i.name)+(i.unit>1?' #'+i.unit:'')+'</div>'+
         '<span class="t-pill '+(i.state==='needs_info'?'open':'ok')+'">'+(i.asked_again?'⌛ Asked again':i.state==='needs_info'?'⌛ Waiting for customer':'📤 Ready')+'</span></div>'+
-        '<div style="margin-top:6px">'+(i.admin?adminTag(i.admin):viaTag(i.via))+'</div>'+
+        '<div style="margin-top:6px">'+(i.admin?adminTag(i.admin):viaTag(i.via))+repTag(i.replaces)+'</div>'+
         fieldsHtml(i)+
         (i.admin_note?'<div class="adm-note" data-fid="'+i.fid+'" style="font-size:12px;margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(234,179,8,.12);white-space:pre-wrap;word-break:break-word"></div>':'')+
         // a plan's add-on code the customer already has (an order from before the merge, 24 Nov 2026)
@@ -2739,6 +2746,8 @@ function copyText(text,okMsg){
   const fallback=()=>{ try{ const t=document.createElement('textarea'); t.value=text; t.style.position='fixed'; t.style.opacity='0'; document.body.appendChild(t); t.select(); const ok=document.execCommand('copy'); t.remove(); showToast(ok?okMsg:'Select the text and copy it'); }catch(e){ showToast('Select the text and copy it'); } };
   try{ navigator.clipboard.writeText(text).then(()=>showToast(okMsg)).catch(fallback); }catch(e){ fallback(); }
 }
+// 🔁 Register again (29 Nov 2026): a carrier in Pending is tagged with what it replaces
+function repTag(r){ return r?'<span class="via adm">🔁 replaces '+(r.order_id?'#'+(+r.order_id):'row '+(+r.row||''))+'</span>':''; }
 function adminTag(a){ return '<span class="via adm">🧾 by admin</span>'+(a.coworker&&a.coworker!=='Me'?'<span class="via cw">🤝 for '+escHtml(a.coworker)+'</span>':'')+(a.start?'<span class="via adm">📅 starts '+escHtml(a.start)+'</span>':''); }
 function viaTag(v){
   if(!v) return '<span class="via direct">👤 Direct</span>';
@@ -2838,14 +2847,29 @@ async function sendDeliverNow(fid,text,msg,btn,access){
 let aoForm=null;
 // the 🧾 form's detail block is emptied on close, so nothing of it is left in the page (23 Nov 2026)
 function closeAdminOrder(){ document.getElementById('aoOverlay').classList.remove('on'); const b=document.getElementById('aoDetails'); if(b) b.innerHTML=''; }
-async function openAdminOrder(){
+// 🔁 Register again (owner, 29 Nov 2026): a delivered subscription with a problem gets a new account that overwrites
+// the old one (the delivery's text and its sheet row), not a new subscription and not a sale. The same 🧾 form in
+// "replacement mode": the product is locked (iMD: any iMD duration), no price / sale date / customer, two switches.
+let aoReplaces=null;
+function openReregDelivered(n){ const i=adminDel.items[n]; if(i&&i.delivery_id) openAdminOrder({replaces:{delivery_id:i.delivery_id}}); }
+function openReregSheet(n){ const old=sheetShown[n]; if(!old) return; closeSheet(); openAdminOrder({replaces:{sheet:{tab:sheetTab,n:n,expect:old}}}); }
+// the 🧾 form's "Replaces a row of your Excel": the row is picked in 📑 Excel (its password / fingerprint), then the
+// form comes back in replacement mode
+function aoPickSheetRow(){ closeAdminOrder(); openSheet(); showToast('Tap 🔁 Register again on the row it replaces.'); }
+async function openAdminOrder(opts){
   const box=document.getElementById('aoContent');
   document.getElementById('aoOverlay').classList.add('on');
+  aoReplaces=(opts&&opts.replaces)||null;
+  document.querySelector('#aoOverlay .sheet-title').textContent=aoReplaces?'🔁 Register again':'🧾 New order (by admin)';
   box.innerHTML=loadingHtml;
-  try{ aoForm=await adminPost('/api/admin_create_order',{action:'form'}); }
+  try{ aoForm=await adminPost('/api/admin_create_order',Object.assign({action:'form'},aoReplaces?{replaces:aoReplaces}:{},aoReplaces&&aoReplaces.sheet?(sheetCred||{}):{})); }
   catch(e){ box.innerHTML='<div class="search-empty"></div><button class="btn sec" onclick="closeAdminOrder()">Close</button>'; box.firstChild.textContent=e.message; return; }
   const lbl=t=>'<div style="font-size:12px;color:var(--hint);margin:6px 0 3px">'+t+'</div>';
+  if(aoReplaces) return drawReplaceForm(box,lbl);
   box.innerHTML='<div class="t-meta" style="margin:6px 0 8px">Saved as paid; waits in Pending like any order. What the customer would get comes to your chat to forward.</div>'
+    +lbl('🔁 Replaces an existing subscription (optional)')
+    +'<button class="tk-btn" id="aoRepPick" onclick="aoPickSheetRow()" style="margin-bottom:4px">📑 Pick the row in your Excel</button>'
+    +'<div class="t-meta" style="margin-bottom:4px">For a subscription only in your Excel. One the bot delivered: 🔁 Register again on its Delivered card.</div>'
     +lbl('Subscription')
     +'<input id="aoSearch" class="cw-input" type="text" autocomplete="off" placeholder="🔎 Search subscriptions" aria-label="Search subscriptions" style="margin-bottom:6px">'
     +'<select id="aoItem" class="cw-input" aria-label="Subscription" style="margin-bottom:4px"></select>'
@@ -2924,7 +2948,8 @@ function aoItemChanged(newPrice){
   const box=document.getElementById('aoDetails'); if(!box) return;
   box.innerHTML='';
   if(!p) return;
-  if(newPrice) document.getElementById('aoPrice').value=p.price;
+  const pr=document.getElementById('aoPrice');
+  if(newPrice&&pr) pr.value=p.price;
   // the cart's own detail block (same fields, New / Renewal toggle), without its × remove button
   // a 🔗 plan + AI add-on (24 Nov 2026) takes the plan's fields; the add-on gets them from it
   const bid=p.combo?p.combo.plan:p.id;
@@ -2932,6 +2957,58 @@ function aoItemChanged(newPrice){
   const rm=block.querySelector('.rm'); if(rm) rm.style.display='none';
   if(p.addon){ const n=document.createElement('div'); n.style.cssText='font-size:12px;color:#dc2626;padding:0 2px 8px'; n.textContent='An Uptodate AI add-on comes with an Uptodate plan: it can\'t be ordered alone.'; block.appendChild(n); }
   box.appendChild(block);
+}
+function drawReplaceForm(box,lbl){
+  const r=aoForm.replace||{};
+  aoForm.products=(aoForm.products||[]).map(p=>Object.assign({},p,{price:0}));   // never a sale
+  box.innerHTML='<div class="t-meta" id="aoRepWhat" style="margin:6px 0 8px;white-space:pre-wrap"></div>'
+    +lbl('Registered again as')
+    +'<select id="aoItem" class="cw-input" aria-label="Subscription" style="margin-bottom:4px"></select>'
+    +lbl('New account details')
+    +'<div id="aoDetails"></div>'
+    +lbl('Dates')
+    +'<label class="t-meta" style="display:block;margin:4px 0"><input type="radio" name="aoDates" value="keep" checked> Keep the original start and expiry</label>'
+    +'<label class="t-meta" style="display:block;margin:4px 0"><input type="radio" name="aoDates" value="fresh"> Fresh period from today</label>'
+    +'<label class="t-meta" style="display:block;margin:8px 0 4px"><input type="checkbox" id="aoNotify" checked> Send the new details to the customer</label>'
+    +'<div id="aoMsg" style="font-size:12px;margin-top:8px;min-height:16px"></div>'
+    +'<button class="btn" id="aoSave" onclick="saveAdminReplace()">🔁 Register again</button>'
+    +'<button class="btn sec" style="margin-top:8px" onclick="closeAdminOrder()">Cancel</button>';
+  // what it replaces, through textContent only
+  document.getElementById('aoRepWhat').textContent='🔁 Replaces '+(r.order_id?'order #'+r.order_id:'row '+r.row+(r.tab==='imd'?' (iMD tab)':''))
+    +' · '+(r.name||'')+' · '+(r.customer||'')+(r.old_user?'\nOld login: '+r.old_user:'')+(r.start?' · started '+r.start:'')
+    +'\nNot a sale: no price, nothing in the sales. The old login stays until the new one is delivered; then it is overwritten in the bot and in your sheet.';
+  const sel=document.getElementById('aoItem');
+  (aoForm.products||[]).forEach(p=>{ const o=document.createElement('option'); o.value=p.id; o.textContent=p.name; sel.appendChild(o); });
+  if((aoForm.products||[]).some(p=>p.id===r.item_id)) sel.value=r.item_id;
+  sel.onchange=()=>{ aoItemChanged(false); aoReplacePrefill(); };
+  aoItemChanged(false); aoReplacePrefill();
+}
+// a new account only (no 🔄 Renewal); the old account's details prefilled (never its password)
+function aoReplacePrefill(){
+  const box=document.getElementById('aoDetails'); if(!box) return;
+  box.querySelectorAll('.toggle').forEach(t=>{ t.style.display='none'; });
+  const pre=(aoForm.replace&&aoForm.replace.prefill)||{};
+  box.querySelectorAll('input').forEach(inp=>{ if(inp.name!=='password'&&pre[inp.name]) inp.value=pre[inp.name]; });
+}
+async function saveAdminReplace(){
+  const msg=document.getElementById('aoMsg'), btn=document.getElementById('aoSave');
+  const bad=t=>{ msg.style.color='#dc2626'; msg.textContent=t; };
+  const item=document.getElementById('aoItem').value;
+  if(!item) return bad('Pick the subscription.');
+  const box=document.getElementById('aoDetails');
+  if(!validateDetails(box)) return bad('Fix the highlighted account details.');
+  const details=collectDetails(box)[0]||{};
+  const dates=(document.querySelector('input[name="aoDates"]:checked')||{}).value||'keep';
+  const notify=document.getElementById('aoNotify').checked;
+  btn.disabled=true; msg.style.color='var(--hint)'; msg.textContent='Saving…';
+  try{
+    const d=await adminPost('/api/admin_create_order',Object.assign({replaces:aoReplaces,item_id:item,details:details,dates:dates,notify:notify},
+      aoReplaces&&aoReplaces.sheet?(sheetCred||{}):{}));
+    closeAdminOrder(); showToast('🔁 Registering again · '+d.name+' · Order #'+d.order_id+(d.state==='delivered'?' · delivered':' · in Pending'));
+    if(ADMIN_EDIT&&document.getElementById('pSubs').classList.contains('on')) loadAdminDelivered(true);
+    if(ADMIN_EDIT&&document.getElementById('pPending').classList.contains('on')) renderAdminPending();
+  }catch(e){ bad(e.message); }
+  finally{ btn.disabled=false; }
 }
 async function saveAdminOrder(){
   const msg=document.getElementById('aoMsg'), btn=document.getElementById('aoSave');
@@ -5187,6 +5264,10 @@ buildAdBanner();
 if (_qs.get('open') === 'imdsearch') {
   try { switchCat('imd'); imdWhatsIncluded(); } catch(e) {}
 }
+// 🔁 Register again in the admin's chat order view opens the form with &open=rereg<delivery id> (29 Nov 2026)
+if (/^rereg\d+$/.test(_qs.get('open') || '')) {
+  try { openAdminOrder({replaces:{delivery_id:Number(_qs.get('open').slice(5))}}); } catch(e) {}
+}
 // ✏️ Edit details in the admin's Pending Orders (chat) opens the Mini App with &open=edit<fulfilment id>
 if (/^edit\d+$/.test(_qs.get('open') || '')) {
   try { openEdit(Number(_qs.get('open').slice(4))); } catch(e) {}
@@ -5481,12 +5562,14 @@ async function loadSheetRows(){
     +d.orphans.map(x=>'<div class="t-meta" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px"><span>'
       +escHtml(x.name)+' · from '+escHtml(x.date)+' · in '+escHtml(x.customer)+'\'s subscriptions</span>'
       +'<button class="tk-btn" style="width:auto;padding:6px 10px" onclick="undoSheetImport('+(+x.delivery_id)+')">↩️ Undo</button></div>').join('')+'</div>':'';
-  if(!d.rows.length){ rowsEl.innerHTML=orph+'<div class="search-empty">Nothing found.</div>'; return; }
+  sheetRetarget=d.retarget||[];
+  const rt=sheetRetarget.length?'<div class="t-card"><div class="t-title">🔁 Waiting for their row (it changed since it was picked)</div><div class="t-meta rt-list" style="white-space:pre-wrap;margin-top:6px"></div><div class="t-meta" style="margin-top:6px">Find the right row and tap 📌 on it.</div></div>':'';
+  if(!d.rows.length){ rowsEl.innerHTML=rt+orph+'<div class="search-empty">Nothing found.</div>'; drawRetargetList(rowsEl); return; }
   const H=d.header||[];
   sheetHeader=H; sheetShown={}; d.rows.forEach(r=>{ sheetShown[r.n]=r.cells; });
   const cell=(r,i)=>escHtml((r.cells[i]||'').trim());
   d.rows.forEach(r=>(r.imported||[]).forEach(x=>{ trImports[x.delivery_id]=x; }));
-  rowsEl.innerHTML=orph+d.rows.map(r=>{
+  rowsEl.innerHTML=rt+orph+d.rows.map(r=>{
     const extra=[[2,'Renewal'],[3,'Created'],[4,'Ends'],[7,'Access'],[8,'Coworker'],[9,'Order'],[10,'Telegram'],[11,'@'],[12,'Renewals']]
       .filter(([i])=>(r.cells[i]||'').trim()).map(([i,l])=>'<span><b>'+escHtml(H[i]||l)+':</b> '+cell(r,i)+'</span>').join(' · ');
     return '<div class="t-card"><div class="t-top"><div class="t-title">'+cell(r,0)+(cell(r,1)?' · '+cell(r,1):'')+'</div><span class="t-meta">row '+r.n+'</span></div>'
@@ -5497,9 +5580,24 @@ async function loadSheetRows(){
       +(r.imported||[]).map(x=>'<div class="t-meta" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px"><span>✅ In '+escHtml(x.customer)+'\'s subscriptions</span>'
         +'<span style="display:flex;gap:6px"><button class="tk-btn" style="width:auto;padding:6px 10px" onclick="openTransferImport('+(+x.delivery_id)+')">🔁 Transfer</button>'
         +'<button class="tk-btn" style="width:auto;padding:6px 10px" onclick="undoSheetImport('+(+x.delivery_id)+')">↩️ Undo</button></span></div>').join('')
-      +'<button class="tk-btn" style="margin-top:8px" onclick="openSheetImport('+r.n+')">➕ Add to delivered subscriptions</button></div>';
+      +'<button class="tk-btn" style="margin-top:8px" onclick="openSheetImport('+r.n+')">➕ Add to delivered subscriptions</button>'
+      +'<button class="tk-btn" style="margin-top:8px" onclick="openReregSheet('+r.n+')">🔁 Register again</button>'
+      +sheetRetarget.map(x=>'<button class="tk-btn" style="margin-top:8px" onclick="retargetRereg('+(+x.rep)+','+r.n+')">📌 Write 🔁 order #'+(+x.carrier)+' here</button>').join('')
+      +'</div>';
   }).join('');
+  drawRetargetList(rowsEl);
 }
+// 🔁 a registration again whose row wasn't found (changed or moved since it was picked): 📌 on the right row writes it
+let sheetRetarget=[];
+async function retargetRereg(rep,n){
+  const old=sheetShown[n]; if(!old) return;
+  askConfirm('Write the new account of this registration again into row '+n+'?',async()=>{
+    try{ await adminPost('/api/admin_create_order',Object.assign({action:'retarget',rep:rep,sheet:{tab:sheetTab,n:n,expect:old}},sheetCred||{}));
+      showToast('📌 Queued for row '+n+'.'); loadSheetRows(); }
+    catch(e){ showToast(e.message); }
+  });
+}
+function drawRetargetList(el){ const l=el.querySelector('.rt-list'); if(l) l.textContent=sheetRetarget.map(x=>'Order #'+x.carrier+' · '+x.customer+' · new login '+x.user+'\n  '+x.note).join('\n'); }
 // ➕ Add to delivered subscriptions (owner, 21 Nov 2026): a subscription from before the bot, in that customer's
 // 📋 My Subscriptions with the sheet's start date (column D). Nothing is sent to the customer unless ticked.
 let sheetImp=null;

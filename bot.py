@@ -2031,6 +2031,18 @@ def _queue_replacement_sheet(rep: dict, item_id: str, message: str, access, old_
     conn.close()
 
 
+def db_replacements_to_retarget() -> list:
+    """🔁 Registrations again whose sheet row wasn't found (changed, moved twice, not in the sheet): the Excel tab offers
+    📌 Write it here on a row (POST /api/admin_create_order {action: retarget})."""
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, order_id, orig_order_id, customer, sheet_note, new_message FROM replacements "
+                        "WHERE state = 'applied' AND sheet_note IS NOT NULL AND sheet_note NOT LIKE 'row %: registered again%' "
+                        "ORDER BY id DESC LIMIT 20").fetchall()
+    conn.close()
+    return [{"rep": r[0], "carrier": r[1], "order_id": r[2], "customer": r[3] or "", "note": r[4],
+             "user": dsheet.credentials(r[5] or "")[0]} for r in rows]
+
+
 def db_cancel_replacement(order_id: int, conn=None) -> int:
     """The carrier was deleted (or its unit removed): its open registration again is cancelled (frees the lock)."""
     own = conn is None
@@ -15765,7 +15777,7 @@ async def http_admin_sheet(request):
             orphans = [{k: x[k] for k in ("delivery_id", "customer", "name", "date")}
                        for ref, lst in imports.items() if ref.startswith(key + ":") and ref not in current for x in lst]
             return web.json_response({"ok": True, "tab": tab, "header": header, "total": len(body), "matches": len(hits),
-                                      "orphans": orphans,
+                                      "orphans": orphans, "retarget": db_replacements_to_retarget(),
                                       "rows": [{"n": n, "cells": r, "imported": [
                                           {"delivery_id": x["delivery_id"], "customer": x["customer"]}
                                           for x in imports.get(sheet_row_ref(key, r), [])]} for n, r in shown]},
@@ -24575,6 +24587,10 @@ def _build_order_lookup_view(order_id: int):
         buttons.append(
             [InlineKeyboardButton(f"✏️ Edit {name}", callback_data=f"editdeliv:{delivery_id}")]
         )
+        # 🔁 Register again (29 Nov 2026): the Mini App's form for this delivery, not a second chat state machine
+        if item_id in MENU and MINI_APP_URL and not db_open_replacement_for_delivery(delivery_id):
+            buttons.append([InlineKeyboardButton(f"🔁 Register again {name}", web_app=WebAppInfo(
+                url=_shop_url(ADMIN_CHAT_ID, open_view=f"rereg{delivery_id}")))])
     for fulfilment_id, item_id, unit_no, fstate in pending_imd_rows:
         if item_id not in IMD_TRIGGER_ITEMS:
             continue
