@@ -1272,6 +1272,10 @@ def db_init():
         # the ends_utc of the promo whose prices the order was made with (owner, 26 Nov 2026): unpaid at its end, it
         # is cancelled (promo_end_job)
         ("promo_ends", "TEXT"),
+        # 🧾 the subscription's own starting day (local YYYY-MM-DD) of an order by the admin (owner, 29 Nov 2026):
+        # the delivered sheet's D/E, My Subscriptions and the Delivered list date it from here, not from the delivery.
+        # NULL (every other order): the delivery's day, as before.
+        ("start_date", "TEXT"),
     ]:
         try:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {coltype}")
@@ -1768,6 +1772,19 @@ def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, mes
     return delivery_id
 
 
+def _parse_start_day(text):
+    """orders.start_date ('YYYY-MM-DD') as a date; None when unset or unreadable."""
+    try:
+        return datetime.strptime(str(text)[:10], "%Y-%m-%d").date() if text else None
+    except ValueError:
+        return None
+
+
+# A delivery's start for the lists that date a subscription: the 🧾 admin order's starting date, else the delivery
+# (owner, 29 Nov 2026). `{d}` is the deliveries table's alias; sliced [:10] like delivered_at.
+_DELIVERY_START_SQL = "COALESCE((SELECT o_s.start_date FROM orders o_s WHERE o_s.id = {d}.order_id), {d}.delivered_at)"
+
+
 def _sheet_row_for(order_id: int, user_id: int, item_id: str, message: str, access: str = None,
                    delivered_utc: datetime = None, serials: list = None, coworker_name: str = None,
                    addons=None) -> tuple:
@@ -1778,10 +1795,11 @@ def _sheet_row_for(order_id: int, user_id: int, item_id: str, message: str, acce
     if serials is None:
         serials = [r[0] for r in conn.execute(
             "SELECT code FROM serials WHERE used_for_order = ? AND status = 'used' ORDER BY used_at, id", (order_id,)).fetchall()]
-    row = conn.execute("SELECT coworker_id, source, admin_label, admin_coworker FROM orders WHERE id = ?",
+    row = conn.execute("SELECT coworker_id, source, admin_label, admin_coworker, start_date FROM orders WHERE id = ?",
                        (order_id,)).fetchone()
     conn.close()
     by_admin = bool(row) and row[1] == ADMIN_ORDER_SOURCE
+    start = _parse_start_day(row[4]) if by_admin else None   # 🧾 its starting date: D/E count from it (29 Nov 2026)
     no_customer = by_admin and user_id == ADMIN_ORDER_USER_ID   # 👤 one for a customer has their K/L (24 Nov 2026)
     if coworker_name is None and by_admin:
         coworker_name = row[3] or "Me"
@@ -1793,7 +1811,7 @@ def _sheet_row_for(order_id: int, user_id: int, item_id: str, message: str, acce
                                                                  or item_id == "uptodate_ai_bundle_3m") else "")
     sheet_row = dsheet.build_row(name, item_id or "", (delivered_utc or datetime.utcnow()) + timedelta(hours=REPORT_UTC_OFFSET),
                                  message, h_value, coworker_col, order_id, "" if no_customer else user_id,
-                                 (row[2] or "") if no_customer else (db_get_username(user_id) or ""))
+                                 (row[2] or "") if no_customer else (db_get_username(user_id) or ""), start=start)
     return (dsheet.IMD_TAB if imd else dsheet.MAIN_TAB), sheet_row
 
 
@@ -1855,8 +1873,8 @@ def backfill_imd_sheet_rows() -> int:
 def db_user_deliveries(user_id: int):
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT id, order_id, item_id, message, delivered_at FROM deliveries "
-        "WHERE user_id = ? ORDER BY delivered_at DESC, id DESC",   # by date: one added from the sheet goes by its start
+        "SELECT d.id, d.order_id, d.item_id, d.message, " + _DELIVERY_START_SQL.format(d="d") + " FROM deliveries d "
+        "WHERE d.user_id = ? ORDER BY d.delivered_at DESC, d.id DESC",   # by date: one added from the sheet goes by its start
         (user_id,),
     ).fetchall()
     conn.close()
@@ -5355,7 +5373,7 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
         if cw_scope:
             # Deliveries with credentials message for the "tap to see details" feature
             del_rows = conn.execute(
-                "SELECT d.id, d.item_id, d.delivered_at, d.message, d.order_id FROM deliveries d "
+                "SELECT d.id, d.item_id, " + _DELIVERY_START_SQL.format(d="d") + ", d.message, d.order_id FROM deliveries d "
                 "JOIN orders o ON o.id = d.order_id WHERE o.coworker_id = ? ORDER BY d.delivered_at DESC, d.id DESC",
                 (cw_scope,),
             ).fetchall()
@@ -5374,8 +5392,8 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
         else:
             # Deliveries with credentials message for the "tap to see details" feature
             del_rows = conn.execute(
-                "SELECT id, item_id, delivered_at, message, order_id FROM deliveries "
-                "WHERE user_id = ? ORDER BY delivered_at DESC, id DESC",
+                "SELECT d.id, d.item_id, " + _DELIVERY_START_SQL.format(d="d") + ", d.message, d.order_id FROM deliveries d "
+                "WHERE d.user_id = ? ORDER BY d.delivered_at DESC, d.id DESC",
                 (user_id,),
             ).fetchall()
             ful_rows = conn.execute(
@@ -6441,7 +6459,8 @@ async def show_ticket_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     routes to a tailored set of choices) plus three generic options."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT id, item_id, delivered_at FROM deliveries WHERE user_id = ? ORDER BY delivered_at DESC, id DESC",
+        "SELECT d.id, d.item_id, " + _DELIVERY_START_SQL.format(d="d") + " FROM deliveries d WHERE d.user_id = ? "
+        "ORDER BY d.delivered_at DESC, d.id DESC",
         (update.effective_user.id,),
     ).fetchall()
     conn.close()
@@ -6474,8 +6493,8 @@ async def uptodate_renewal_menu(update: Update, context: ContextTypes.DEFAULT_TY
     conn = sqlite3.connect(DB_PATH)
     placeholders = ",".join("?" for _ in UPTODATE_TICKET_ITEMS)
     rows = conn.execute(
-        f"SELECT id, item_id, delivered_at FROM deliveries "
-        f"WHERE user_id = ? AND item_id IN ({placeholders}) ORDER BY delivered_at DESC, id DESC",
+        f"SELECT d.id, d.item_id, {_DELIVERY_START_SQL.format(d='d')} FROM deliveries d "
+        f"WHERE d.user_id = ? AND d.item_id IN ({placeholders}) ORDER BY d.delivered_at DESC, d.id DESC",
         (query.from_user.id, *UPTODATE_TICKET_ITEMS),
     ).fetchall()
     conn.close()
@@ -14354,7 +14373,7 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
     ful = conn.execute(
         "SELECT f.id, f.order_id, f.item_id, f.user_id, CASE WHEN f.user_id = o.user_id THEN o.username ELSE "
         "(SELECT u.username FROM users u WHERE u.user_id = f.user_id) END, o.created_at, o.source, o.admin_label, "
-        "o.admin_coworker FROM fulfilment f JOIN orders o ON o.id = f.order_id WHERE f.state = 'delivered' "
+        "o.admin_coworker, o.start_date FROM fulfilment f JOIN orders o ON o.id = f.order_id WHERE f.state = 'delivered' "
         "ORDER BY f.id").fetchall()   # a unit transferred without its order (🔁, 23 Nov 2026) shows its own customer
     dels = conn.execute("SELECT id, order_id, item_id, message, delivered_at, addons FROM deliveries ORDER BY id").fetchall()
     conn.close()
@@ -14362,19 +14381,21 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
     for did, oid, iid, msg, dat, adds in dels:
         by_key.setdefault((oid, iid), []).append((did, msg, dat, adds))
     seen, items = {}, []
-    for fid, oid, iid, uid, uname, created, source, alabel, acw in ful:   # oldest first: the nth unit gets the nth delivery
+    for fid, oid, iid, uid, uname, created, source, alabel, acw, start in ful:   # oldest first: the nth unit gets the nth delivery
         n = seen.get((oid, iid), 0)
         seen[(oid, iid)] = n + 1
         lst = by_key.get((oid, iid), [])
         did, msg, dat, adds = lst[n] if n < len(lst) else (None, "", created, None)
         by_admin = source == ADMIN_ORDER_SOURCE
+        start = (start or "")[:10] if by_admin else ""   # 🧾 the admin's starting date dates it (29 Nov 2026)
         items.append({
             "fid": fid, "order_id": oid, "item_id": iid, "name": unit_title(iid, adds),
             "user_id": uid, "customer": (alabel or "🧾 by admin") if by_admin and uid == ADMIN_ORDER_USER_ID
             else (f"@{uname}" if uname else str(uid)),
-            "date": (dat or created or "")[:10], "text": (msg or "")[:2000], "delivery_id": did,
+            "date": start or (dat or created or "")[:10], "text": (msg or "")[:2000], "delivery_id": did,
             # 🧾 an order the admin entered for a sale made outside the bot (23 Nov 2026)
-            "admin": {"label": alabel or "", "coworker": acw or "Me"} if by_admin else None,
+            "admin": {"label": alabel or "", "coworker": acw or "Me", **({"start": start} if start else {})}
+            if by_admin else None,
         })
     items.reverse()
     q = (query or "").strip().lower()
@@ -14514,6 +14535,7 @@ def db_admin_pending() -> list:
     addons = db_units_addons(r[0] for r in rows)
     for fid, oid, uid, uname, iid, unit_no, state, created in rows:
         alabel, acw = _admin_order_info(oid)
+        a_start = _admin_order_start(oid) if acw is not None else ""   # 🧾 its starting date, when set (29 Nov 2026)
         title = unit_title(iid, addons.get(fid))   # a plan + its AI add-on: one card (24 Nov 2026)
         # 👤 an order by the admin for a customer (24 Nov 2026) keeps its 🧾 tag but is theirs like any order
         by_admin = acw is not None and uid == ADMIN_ORDER_USER_ID
@@ -14524,7 +14546,8 @@ def db_admin_pending() -> list:
             "user_id": uid, "customer": (alabel or "🧾 by admin") if by_admin else (f"@{uname}" if uname else str(uid)),
             "state": state, "date": (created or "")[:10],
             # 🧾 an order by the admin (23 Nov 2026): tagged like the Delivered tab; no customer to ask again
-            "admin": {"label": alabel or "", "coworker": acw or "Me", "customer": not by_admin} if acw is not None else None,
+            "admin": {"label": alabel or "", "coworker": acw or "Me", "customer": not by_admin,
+                      **({"start": a_start} if a_start else {})} if acw is not None else None,
             "info": format_fulfilment_info(iid, info.get(fid)) if info.get(fid) else "",
             "fields": [{"label": l, "value": v} for l, v in fulfilment_info_fields(info.get(fid))],
             "imd": iid in IMD_TRIGGER_ITEMS, "template": delivery_template_kind(iid), "via": via.get(oid), "order_done": done.get(oid, 0),
@@ -14636,6 +14659,32 @@ def _admin_order_info(order_id: int) -> tuple:
                        (order_id, ADMIN_ORDER_SOURCE)).fetchone()
     conn.close()
     return (row[0] or "", row[1] or "Me") if row else (None, None)
+
+
+def _admin_order_start(order_id: int) -> str:
+    """The 🧾 order's starting date ('YYYY-MM-DD', 29 Nov 2026), or '' when it has none (dated from its delivery)."""
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT start_date FROM orders WHERE id = ? AND source = ?", (order_id, ADMIN_ORDER_SOURCE)).fetchone()
+    conn.close()
+    return (row[0] or "")[:10] if row else ""
+
+
+def _admin_order_start_day(day_text):
+    """The starting date the admin picked (local YYYY-MM-DD) as a date: same window as the sale date (≤ today, ≤
+    ADMIN_ORDER_MAX_DAYS_BACK days back), before or after the sale's day. None when not sent (an older Mini App): the
+    order is then dated from its delivery as before. ValueError with what to tell the admin."""
+    if day_text in (None, ""):
+        return None
+    try:
+        day = datetime.strptime(str(day_text).strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError("Pick a valid starting date.")
+    today = (datetime.utcnow() + timedelta(hours=REPORT_UTC_OFFSET)).date()
+    if day > today:
+        raise ValueError("The starting date can't be after today.")
+    if day < today - timedelta(days=ADMIN_ORDER_MAX_DAYS_BACK):
+        raise ValueError(f"The starting date can be at most {ADMIN_ORDER_MAX_DAYS_BACK} days back.")
+    return day
 
 
 def _admin_order_who(order_id: int) -> str:
@@ -14787,7 +14836,8 @@ def _admin_order_customer(text) -> tuple:
 async def http_admin_create_order(request):
     """🧾 New order (by admin) in the admin Mini App: {item_id, price, details (the product's account details, as the
     cart collects them: account_type new|renew + its fields), coworker_id (0 = Me, -1 = coworker_name typed by the
-    admin), label, date (YYYY-MM-DD, local, ≤ today, ≤ 365 days back: the sale's day)}. Saved as a PAID order waiting
+    admin), label, date (YYYY-MM-DD, local, ≤ today, ≤ 365 days back: the sale's day), start_date (same rules: the
+    subscription's first day, from which the delivered sheet's D/E and the lists date it; absent = the delivery's day)}. Saved as a PAID order waiting
     for delivery that follows the normal path (start_order_fulfilment); what the customer would get goes to the admin."""
     from aiohttp import web
     headers = _post_cors_headers()
@@ -14872,6 +14922,7 @@ async def http_admin_create_order(request):
         coworker_name = cw[1]
     try:
         when = _admin_order_when(data.get("date"))
+        start_day = _admin_order_start_day(data.get("start_date"))
     except ValueError as exc:
         return bad(str(exc))
     info, problem = _admin_order_details(item_id, data.get("details"), user_id=owner)
@@ -14883,8 +14934,10 @@ async def http_admin_create_order(request):
     stamp = when.isoformat()
     conn = sqlite3.connect(DB_PATH)
     # created_at/paid_at on the sale's day (the sales, the daily Excel, 📈); delivery and its sheet row use the real day
-    conn.execute("UPDATE orders SET source = ?, admin_label = ?, admin_coworker = ?, created_at = ?, paid_at = ? "
-                 "WHERE id = ?", (ADMIN_ORDER_SOURCE, label.strip()[:100] or None, coworker_name, stamp, stamp, order_id))
+    # start_date: the subscription's own first day (29 Nov 2026): the sheet's D/E and the lists date it from there
+    conn.execute("UPDATE orders SET source = ?, admin_label = ?, admin_coworker = ?, created_at = ?, paid_at = ?, "
+                 "start_date = ? WHERE id = ?", (ADMIN_ORDER_SOURCE, label.strip()[:100] or None, coworker_name, stamp,
+                                                 stamp, start_day.isoformat() if start_day else None, order_id))
     conn.commit()
     conn.close()
     db_set_payment_method(order_id, ADMIN_ORDER_METHOD)
@@ -14898,8 +14951,8 @@ async def http_admin_create_order(request):
     db_set_fulfilment_info(fid, info)
     db_update_status(order_id, "paid")          # paid_at set above stays (COALESCE)
     local_day = (when + timedelta(hours=REPORT_UTC_OFFSET)).date()
-    logger.info("Admin order #%s: %s, %s USD, for %s (%s), %s", order_id, item_id, price, coworker_name, local_day,
-                info.get("account_type"))
+    logger.info("Admin order #%s: %s, %s USD, for %s (%s, starts %s), %s", order_id, item_id, price, coworker_name,
+                local_day, start_day or "on delivery", info.get("account_type"))
     told = None
     if owner:
         # one message first; the normal path then asks for what's missing or delivers
@@ -17141,7 +17194,7 @@ async def delivered_subscriptions_menu(update: Update, context: ContextTypes.DEF
 
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT d.item_id, d.delivered_at, d.user_id, u.username, d.addons "
+        "SELECT d.item_id, " + _DELIVERY_START_SQL.format(d="d") + ", d.user_id, u.username, d.addons "
         "FROM deliveries d "
         "LEFT JOIN users u ON u.user_id = d.user_id "
         "WHERE d.sheet_ref IS NULL "   # not the subscriptions from before the bot, added from the Excel tab

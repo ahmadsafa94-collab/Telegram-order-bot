@@ -2739,7 +2739,7 @@ function copyText(text,okMsg){
   const fallback=()=>{ try{ const t=document.createElement('textarea'); t.value=text; t.style.position='fixed'; t.style.opacity='0'; document.body.appendChild(t); t.select(); const ok=document.execCommand('copy'); t.remove(); showToast(ok?okMsg:'Select the text and copy it'); }catch(e){ showToast('Select the text and copy it'); } };
   try{ navigator.clipboard.writeText(text).then(()=>showToast(okMsg)).catch(fallback); }catch(e){ fallback(); }
 }
-function adminTag(a){ return '<span class="via adm">🧾 by admin</span>'+(a.coworker&&a.coworker!=='Me'?'<span class="via cw">🤝 for '+escHtml(a.coworker)+'</span>':''); }
+function adminTag(a){ return '<span class="via adm">🧾 by admin</span>'+(a.coworker&&a.coworker!=='Me'?'<span class="via cw">🤝 for '+escHtml(a.coworker)+'</span>':'')+(a.start?'<span class="via adm">📅 starts '+escHtml(a.start)+'</span>':''); }
 function viaTag(v){
   if(!v) return '<span class="via direct">👤 Direct</span>';
   return '<span class="via cw">🤝 via '+escHtml(v.name)+'</span>'+(v.pay?'<span class="via '+(v.pay==='paid'?'ok':'owed')+'">📒 '+(v.pay==='paid'?'paid':'unpaid')+'</span>':'');
@@ -2858,6 +2858,8 @@ async function openAdminOrder(){
     +'<input id="aoCwName" class="cw-input" type="text" maxlength="60" autocomplete="off" placeholder="Type the name" aria-label="Other name" style="display:none;margin-top:6px">'
     +lbl('Sale date (counts in the sales on this day)')
     +'<input id="aoDate" class="cw-input" type="date" aria-label="Sale date">'
+    +lbl('Starting date (column D of your delivered sheet; the expiry counts from it)')
+    +'<input id="aoStart" class="cw-input" type="date" aria-label="Starting date">'
     +lbl('Customer name / note (optional, only in your lists)')
     +'<input id="aoLabel" class="cw-input" type="text" maxlength="100" autocomplete="off" placeholder="e.g. Ahmad (WhatsApp)" aria-label="Customer name or note">'
     +lbl('Customer (optional: Telegram ID or @username; the order becomes theirs)')
@@ -2873,6 +2875,12 @@ async function openAdminOrder(){
   opt(cw,'-1','✏️ Other name…');   // a name typed by the admin, for the sheet only (owner, 23 Nov 2026)
   const cwName=document.getElementById('aoCwName');
   const d=document.getElementById('aoDate'); d.max=aoForm.today; if(aoForm.earliest) d.min=aoForm.earliest; d.value=aoForm.today;
+  // 📅 the starting date (29 Nov 2026): same range as the sale date; follows it until the admin changes it
+  const st=document.getElementById('aoStart'); st.max=aoForm.today; if(aoForm.earliest) st.min=aoForm.earliest; st.value=d.value;
+  let stTouched=false;
+  st.oninput=()=>{ stTouched=true; }; st.onchange=st.oninput;
+  d.addEventListener('input',()=>{ if(!stTouched) st.value=d.value; });
+  d.addEventListener('change',()=>{ if(!stTouched) st.value=d.value; });
   drawAdminOrderItems('');
   document.getElementById('aoSearch').oninput=e=>drawAdminOrderItems(e.target.value);
   document.getElementById('aoItem').onchange=()=>aoItemChanged(true);
@@ -2938,6 +2946,10 @@ async function saveAdminOrder(){
   if(!day) return bad('Pick the date.');
   if(day>aoForm.today) return bad("The date can't be after today.");
   if(aoForm.earliest&&day<aoForm.earliest) return bad('The date can be at most 365 days back.');
+  const start=document.getElementById('aoStart').value;
+  if(!start) return bad('Pick the starting date.');
+  if(start>aoForm.today) return bad("The starting date can't be after today.");
+  if(aoForm.earliest&&start<aoForm.earliest) return bad('The starting date can be at most 365 days back.');
   const cwId=+document.getElementById('aoCw').value, cwOther=document.getElementById('aoCwName').value.trim();
   if(cwId===-1&&!cwOther){ document.getElementById('aoCwName').focus(); return bad('Type the name it was registered for.'); }
   const custTxt=document.getElementById('aoCustomer').value.trim();
@@ -2946,7 +2958,7 @@ async function saveAdminOrder(){
   btn.disabled=true; msg.style.color='var(--hint)'; msg.textContent='Saving…';
   try{
     const d=await adminPost('/api/admin_create_order',{item_id:item,price:price,details:details,
-      coworker_id:cwId,coworker_name:cwId===-1?cwOther:'',label:document.getElementById('aoLabel').value.trim(),date:day,
+      coworker_id:cwId,coworker_name:cwId===-1?cwOther:'',label:document.getElementById('aoLabel').value.trim(),date:day,start_date:start,
       customer:custTxt?String(aoCust.user_id):'',customer_id:custTxt?aoCust.user_id:null});
     const unreached=d.customer&&d.customer.told===false;
     closeAdminOrder(); showToast('🧾 Saved · '+d.name+' · Order #'+d.order_id+(d.customer?' · for '+d.customer.label:'')+

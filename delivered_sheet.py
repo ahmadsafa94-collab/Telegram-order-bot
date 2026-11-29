@@ -281,12 +281,20 @@ def title_only(name: str) -> str:
 
 
 def build_row(name: str, item_id: str, delivered: datetime, message: str, access: str, coworker: str,
-              order_id: int, user_id: int, username: str) -> list:
-    d = delivered.date()
+              order_id: int, user_id: int, username: str, start: date = None) -> list:
+    """start: the subscription's own starting day (🧾 New order by admin, owner 29 Nov 2026). D and the expiry in E
+    count from it; C (UpToDate's next renewal) still counts from the delivery, the day the account was really
+    registered/renewed, and is "End" when that falls within 10 days of the expiry. None: everything from the delivery."""
+    d = start or delivered.date()
     dur = duration_code(name)
     end = expiry_date(d, dur)
     user, password = credentials(message)
-    renew = (d + timedelta(days=UPTODATE_RENEW_DAYS)).strftime("%d%m%y") if is_uptodate(item_id, name) else "Auto"
+    if not is_uptodate(item_id, name):
+        renew = "Auto"
+    elif start:
+        renew = next_renewal(delivered.date(), end)
+    else:
+        renew = (d + timedelta(days=UPTODATE_RENEW_DAYS)).strftime("%d%m%y")
     return [title_only(name), dur, renew, d.strftime("%d/%m/%y"), end.strftime("%d/%m/%y") if end else "", user, password,
             access or "", coworker or "Me", str(order_id), str(user_id), (username or "").lstrip("@"), ""]
 
