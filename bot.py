@@ -14707,7 +14707,7 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
     for i in items:
         i["rereg_open"] = open_by.get(i["delivery_id"])
         i["rereg"] = history.get(i["delivery_id"], [])
-        i["can_reregister"] = bool(i["delivery_id"]) and not i["rereg_open"] and i["item_id"] in MENU
+        i["can_reregister"] = bool(i["delivery_id"]) and not i["rereg_open"] and _can_register_again(i["item_id"])
     if q.startswith("#") and q[1:].isdigit():          # "#12" is order 12, nothing else
         items = [i for i in items if i["order_id"] == int(q[1:])]
     elif q:
@@ -15164,6 +15164,11 @@ class ReplacementRefused(Exception):
         self.status, self.extra = status, extra
 
 
+def _can_register_again(item_id) -> bool:
+    """🔁 offered for a product the bot registers or delivers itself (not a book or a manual-access product)."""
+    return bool(item_id) and item_id in MENU and (_register_kind(item_id) is not None or item_id in UPTODATE_AI_TRIGGER_ITEMS)
+
+
 def _replacement_products(item_id: str) -> list:
     """What a subscription can be registered again as: the same product; iMD any iMD duration (owner's decision 2: a
     shorter serial may be chosen)."""
@@ -15198,9 +15203,10 @@ def _replacement_delivery_target(delivery_id) -> dict:
                                  "(🔁 Register again on the row).")
     if not o:
         raise ReplacementRefused(f"Order #{d[1]} no longer exists.", 404)
-    products = _replacement_products(d[3])
+    products = _replacement_products(d[3]) if _can_register_again(d[3]) else []
     if not products:
-        raise ReplacementRefused("This subscription isn't sold any more, so it can't be registered again here.")
+        raise ReplacementRefused("This subscription can't be registered again here (not sold any more, or delivered by hand): "
+                                 "change its delivery with ✏️ Edit.")
     if o[0]:
         cw = db_get_coworker(o[0])
         coworker = cw[1] if cw else "Me"
@@ -24588,7 +24594,7 @@ def _build_order_lookup_view(order_id: int):
             [InlineKeyboardButton(f"✏️ Edit {name}", callback_data=f"editdeliv:{delivery_id}")]
         )
         # 🔁 Register again (29 Nov 2026): the Mini App's form for this delivery, not a second chat state machine
-        if item_id in MENU and MINI_APP_URL and not db_open_replacement_for_delivery(delivery_id):
+        if _can_register_again(item_id) and MINI_APP_URL and not db_open_replacement_for_delivery(delivery_id):
             buttons.append([InlineKeyboardButton(f"🔁 Register again {name}", web_app=WebAppInfo(
                 url=_shop_url(ADMIN_CHAT_ID, open_view=f"rereg{delivery_id}")))])
     for fulfilment_id, item_id, unit_no, fstate in pending_imd_rows:
