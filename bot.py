@@ -1816,6 +1816,233 @@ def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, mes
     return delivery_id
 
 
+# ── 🔁 Register again (owner, 29 Nov 2026) ──────────────────────────
+# A delivered subscription (in the bot, in the delivered sheet, or both) that has a problem is registered again: the
+# new account overwrites the old one (the delivery's text, the sheet row) instead of adding a subscription. It runs as
+# a "carrier": a normal 🧾 admin order (user 0, total 0, orders.replaces_id set, a `replacements` row) that follows the
+# unchanged path (UpToDate → @Utdreg_bot, iMD → its automation, others → Pending → 📤); only the last step, recording
+# the delivery (db_add_delivery), is redirected here. Never a sale (SALE_SQL, no DAILY_SALES line, no credits, no
+# referral, no coworker figures). The partial unique indexes on `replacements` are the lock: one open registration
+# again per delivery / sheet row.
+
+def db_replacement_for_order(order_id) -> dict:
+    """The replacement a carrier order carries (any state), None for every other order. An order with replaces_id
+    but no replacements row (should not happen) still never gets a deliveries row: {"id": None, "state": "orphaned"}."""
+    if not order_id:
+        return None
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute("SELECT * FROM replacements WHERE order_id = ?", (order_id,)).fetchone()
+        if row is not None:
+            return dict(row)
+        flag = conn.execute("SELECT replaces_id FROM orders WHERE id = ?", (order_id,)).fetchone()
+    finally:
+        conn.close()
+    if flag is not None and flag[0] is not None:
+        return {"id": None, "order_id": order_id, "state": "orphaned"}
+    return None
+
+
+def db_open_replacement_for_delivery(delivery_id) -> dict:
+    if not delivery_id:
+        return None
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM replacements WHERE delivery_id = ? AND state = 'open'", (delivery_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def db_replacements_history(delivery_ids) -> dict:
+    """{delivery_id: [{order_id, date, old_user, state}]}: the registrations again applied to these deliveries."""
+    ids = sorted({int(d) for d in delivery_ids if d})
+    if not ids:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT targets, order_id, applied_at, old_message FROM replacements "
+                        "WHERE state = 'applied' ORDER BY id").fetchall()
+    conn.close()
+    out, want = {}, set(ids)
+    for targets, oid, applied, old in rows:
+        try:
+            dids = [int(x) for x in json.loads(targets or "[]")]
+        except (TypeError, ValueError):
+            dids = []
+        for did in dids:
+            if did in want:
+                out.setdefault(did, []).append({"order_id": oid, "date": (applied or "")[:10],
+                                                "old_user": dsheet.credentials(old or "")[0]})
+    return out
+
+
+def _replacement_reaches_customer(rep: dict) -> bool:
+    """Whether replacement_notify_job sends the new details to a Telegram customer (notify on, a delivery of a real
+    user; an ➕ import of a sheet row counts too)."""
+    if not rep or not rep.get("notify"):
+        return False
+    conn = sqlite3.connect(DB_PATH)
+    if rep.get("target") == "sheet":
+        row = conn.execute("SELECT 1 FROM deliveries WHERE sheet_ref = ? AND user_id > 0 LIMIT 1",
+                           (rep.get("sheet_ref") or "",)).fetchone()
+    else:
+        row = conn.execute("SELECT 1 FROM deliveries WHERE id = ? AND user_id > 0", (rep.get("delivery_id"),)).fetchone()
+    conn.close()
+    return row is not None
+
+
+def _replacement_today():
+    return (datetime.utcnow() + timedelta(hours=REPORT_UTC_OFFSET)).date()
+
+
+def _replacement_carrier_unit(order_id: int) -> tuple:
+    """(item_id, info) of the carrier's unit."""
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT item_id, info_json FROM fulfilment WHERE order_id = ? ORDER BY id LIMIT 1",
+                       (order_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None, {}
+    try:
+        info = json.loads(row[1]) if row[1] else {}
+    except ValueError:
+        info = {}
+    return row[0], (info if isinstance(info, dict) else {})
+
+
+def apply_replacement(rep: dict, item_id: str, message: str, access: str = None):
+    """The carrier's delivery overwrites what it replaces (sync, DB only; called by db_add_delivery for a carrier).
+    Applied once (compare-and-set on state 'open'); never INSERTs a deliveries row. Returns the target's delivery id,
+    None when nothing was written (not open any more, the target vanished, a sheet-only row)."""
+    rid = rep.get("id")
+    if not rid:
+        logger.warning("🔁 Carrier order #%s has no replacements row: its delivery was not recorded anywhere",
+                       rep.get("order_id"))
+        return None
+    now = datetime.utcnow()
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.execute("UPDATE replacements SET state = 'applied', applied_at = ?, new_message = ? "
+                           "WHERE id = ? AND state = 'open'", (now.isoformat(timespec="seconds"), message, rid))
+        if cur.rowcount == 0:
+            # applied already (a second delivery), or cancelled: nothing is overwritten; the text is kept
+            conn.execute("UPDATE replacements SET new_message = COALESCE(new_message, ?) WHERE id = ?", (message, rid))
+            conn.commit()
+            logger.warning("🔁 Replacement %s (carrier #%s) is %s: the delivery overwrote nothing", rid,
+                           rep.get("order_id"), rep.get("state"))
+            return None
+        if rep.get("target") == "sheet":
+            targets = [r[0] for r in conn.execute("SELECT id FROM deliveries WHERE sheet_ref = ? ORDER BY id",
+                                                  (rep.get("sheet_ref"),)).fetchall()] if rep.get("sheet_ref") else []
+        else:
+            targets = [rep["delivery_id"]] if conn.execute("SELECT 1 FROM deliveries WHERE id = ?",
+                                                           (rep.get("delivery_id"),)).fetchone() else []
+        fresh = rep.get("dates") == "fresh"
+        old_message, first = None, None
+        users, orig_item = [], None
+        for did in targets:
+            d = conn.execute("SELECT message, user_id, item_id, order_id FROM deliveries WHERE id = ?", (did,)).fetchone()
+            if not d:
+                continue
+            if old_message is None:
+                old_message, first = d[0] or "", did
+            users.append((d[1], d[2]))
+            orig_item = orig_item or d[2]
+            sets, args = ["message = ?"], [message]
+            if access:
+                sets.append("access = ?"); args.append(access)
+            if fresh:   # a fresh period from today (the owner's switch): dated from now, the chosen duration
+                sets += ["delivered_at = ?", "item_id = ?"]; args += [now.isoformat(), item_id]
+                conn.execute("UPDATE orders SET start_date = ? WHERE id = ? AND source = ? AND start_date IS NOT NULL",
+                             (_replacement_today().isoformat(), d[3], ADMIN_ORDER_SOURCE))
+            conn.execute(f"UPDATE deliveries SET {', '.join(sets)} WHERE id = ?", (*args, did))
+        if rep.get("target") == "delivery" and not targets:
+            conn.execute("UPDATE replacements SET state = 'orphaned' WHERE id = ?", (rid,))
+        conn.execute("UPDATE replacements SET old_message = ?, targets = ? WHERE id = ?",
+                     (old_message if old_message is not None else rep.get("old_message"), json.dumps(targets), rid))
+        conn.commit()
+    finally:
+        conn.close()
+    orig = rep.get("orig_order_id")
+    if orig and targets:
+        db_update_order_credentials(orig, message)
+    _c_item, info = _replacement_carrier_unit(rep["order_id"])
+    if info.get("account_type") == "new" and (info.get("email") or info.get("username")):
+        for uid, iid in users or []:
+            try:
+                db_record_used_credentials(uid or 0, iid, info.get("email"), info.get("username"))
+            except Exception:
+                logger.exception("🔁 couldn't record the new login of replacement %s", rid)
+    # the delivered sheet: the row is overwritten in place (never a new row)
+    if rep.get("target") == "delivery" and not targets:
+        return None
+    try:
+        _queue_replacement_sheet(rep, item_id, message, access, old_message if old_message is not None
+                                 else (rep.get("old_message") or ""), orig_item)
+    except Exception:
+        logger.exception("🔁 couldn't queue the delivered-sheet update of replacement %s", rid)
+    logger.info("🔁 Replacement %s: carrier #%s overwrote %s (order #%s, %s)", rid, rep.get("order_id"),
+                targets or "a sheet row", orig, rep.get("dates"))
+    return first
+
+
+def _queue_replacement_sheet(rep: dict, item_id: str, message: str, access, old_message: str, orig_item: str = None):
+    """One `replace` entry in the sheet outbox: F/G the new login, H the new access (an iMD serial), and with a fresh
+    period D today and E from the duration (A/B follow a different product). UpToDate: C 90 days after today and M
+    cleared (owner's decision 3)."""
+    imd = item_id in IMD_TRIGGER_ITEMS
+    if rep.get("target") == "sheet":
+        tab_key = rep.get("sheet_tab") or "main"
+    else:
+        tab_key = "imd" if imd else "main"
+    tab = dsheet.IMD_TAB if tab_key == "imd" else dsheet.MAIN_TAB
+    user, password = dsheet.credentials(message)
+    sets = {"F": user, "G": password}
+    h = access
+    if not h and (imd or item_id in UPTODATE_AI_TRIGGER_ITEMS):
+        conn = sqlite3.connect(DB_PATH)
+        h = ", ".join(r[0] for r in conn.execute(
+            "SELECT code FROM serials WHERE used_for_order = ? AND status IN ('used', 'held') ORDER BY used_at, id",
+            (rep["order_id"],)).fetchall())
+        conn.close()
+    if h:
+        sets["H"] = h
+    fresh = rep.get("dates") == "fresh"
+    name = MENU.get(item_id, (item_id,))[0]
+    if fresh and orig_item and orig_item != item_id:
+        sets["A"], sets["B"] = dsheet.title_only(name), dsheet.duration_code(name)
+    cells = []
+    try:
+        cells = json.loads(rep.get("sheet_cells") or "[]")
+    except ValueError:
+        cells = []
+    payload = {"rep": rep["id"], "carrier": rep["order_id"],
+               "order_id": "" if rep.get("target") == "sheet" else str(rep.get("orig_order_id") or ""),
+               "old_user": dsheet.credentials(old_message or "")[0] or (cells[5] if len(cells) > 5 else ""),
+               "row": rep.get("sheet_row"), "key": dsheet.row_key(cells) if cells else "", "tab_key": tab_key,
+               "set": sets, "utd": True if item_id in UTD_AUTOMATION_ITEMS else (None if rep.get("target") == "sheet" else False),
+               "today": _replacement_today().isoformat(),
+               # a fresh period: E from the chosen duration ("" = the row's own B)
+               "fresh_dur": (dsheet.duration_code(name) if item_id in MENU else "") if fresh else None}
+    oid = dsheet.enqueue_replace(DB_PATH, tab, payload)
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("UPDATE replacements SET sheet_oid = ? WHERE id = ?", (oid, rep["id"]))
+    conn.commit()
+    conn.close()
+
+
+def db_cancel_replacement(order_id: int, conn=None) -> int:
+    """The carrier was deleted (or its unit removed): its open registration again is cancelled (frees the lock)."""
+    own = conn is None
+    conn = conn or sqlite3.connect(DB_PATH)
+    n = conn.execute("UPDATE replacements SET state = 'cancelled' WHERE order_id = ? AND state = 'open'",
+                     (order_id,)).rowcount
+    if own:
+        conn.commit()
+        conn.close()
+    return n
+
+
 def _parse_start_day(text):
     """orders.start_date ('YYYY-MM-DD') as a date; None when unset or unreadable."""
     try:
@@ -2558,6 +2785,7 @@ def db_delete_order(order_id: int, snapshot: bool = True):
         db_snapshot_order(order_id)
     conn = sqlite3.connect(DB_PATH)
     _release_admin_credentials(conn, order_id)
+    db_cancel_replacement(order_id, conn)   # 🔁 a deleted carrier frees its target (29 Nov 2026)
     conn.execute("DELETE FROM fulfilment WHERE order_id = ?", (order_id,))
     conn.execute("DELETE FROM deliveries WHERE order_id = ?", (order_id,))
     cur = conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
@@ -9290,10 +9518,15 @@ async def post_subscription_to_channel(context: ContextTypes.DEFAULT_TYPE, order
     name = title or MENU.get(item_id, (item_id or "Subscription",))[0]
     who = (_admin_order_who(order_id) if user_id == ADMIN_ORDER_USER_ID
            else f"@{username_tg}" if username_tg else str(user_id))
+    rep = db_replacement_for_order(order_id)
+    heading = "📦 Subscription Delivered"
+    if rep is not None:   # 🔁 owner's decision 6: posted like a delivery, marked, with the real customer
+        heading = f"📦 Subscription Delivered · 🔁 replaces #{rep.get('orig_order_id') or 'a sheet row'}"
+        who = rep.get("customer") or who
     date_str = datetime.now().strftime("%Y-%m-%d")
     login_username, login_password = extract_login_from_delivery_message(delivery_message)
 
-    lines = [f"📦 Subscription Delivered", "", f"Subscription: {name}"]
+    lines = [heading, "", f"Subscription: {name}"]
     if login_username:
         lines.append(f"Username: {login_username}")
     if login_password:
@@ -14418,6 +14651,7 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         "SELECT f.id, f.order_id, f.item_id, f.user_id, CASE WHEN f.user_id = o.user_id THEN o.username ELSE "
         "(SELECT u.username FROM users u WHERE u.user_id = f.user_id) END, o.created_at, o.source, o.admin_label, "
         "o.admin_coworker, o.start_date FROM fulfilment f JOIN orders o ON o.id = f.order_id WHERE f.state = 'delivered' "
+        "AND o.replaces_id IS NULL "   # 🔁 a carrier's delivery overwrote its target: it has no deliveries row (29 Nov 2026)
         "ORDER BY f.id").fetchall()   # a unit transferred without its order (🔁, 23 Nov 2026) shows its own customer
     dels = conn.execute("SELECT id, order_id, item_id, message, delivered_at, addons FROM deliveries ORDER BY id").fetchall()
     conn.close()
@@ -14452,6 +14686,16 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         i["via"] = via.get(i["order_id"])
         i["transfer"] = transfers.get(i["delivery_id"])   # 🔁 from @old (date)
         i["can_transfer"] = bool(i["delivery_id"]) and not i["via"]   # not a coworker's order
+    # 🔁 Register again (29 Nov 2026): the button, the open one ("being registered again"), the history (old logins)
+    history = db_replacements_history(i["delivery_id"] for i in items)
+    conn = sqlite3.connect(DB_PATH)
+    open_by = dict(conn.execute("SELECT delivery_id, order_id FROM replacements WHERE state = 'open' "
+                                "AND delivery_id IS NOT NULL").fetchall())
+    conn.close()
+    for i in items:
+        i["rereg_open"] = open_by.get(i["delivery_id"])
+        i["rereg"] = history.get(i["delivery_id"], [])
+        i["can_reregister"] = bool(i["delivery_id"]) and not i["rereg_open"] and i["item_id"] in MENU
     if q.startswith("#") and q[1:].isdigit():          # "#12" is order 12, nothing else
         items = [i for i in items if i["order_id"] == int(q[1:])]
     elif q:
@@ -14608,8 +14852,18 @@ def db_admin_pending() -> list:
             "admin_note": notes.get(oid, ""),   # 📝 (24 Nov 2026)
             # 🤖 Send to @Utdreg_bot by hand (24 Nov 2026)
             "can_utd_push": iid in UTD_AUTOMATION_ITEMS and bool(AUTOMATION_API_URL),
+            # 🔁 Register again (29 Nov 2026): tagged "🔁 replaces #N"
+            "replaces": _pending_replaces_tag(oid),
         })
     return out
+
+
+def _pending_replaces_tag(order_id: int):
+    rep = db_replacement_for_order(order_id)
+    if rep is None:
+        return None
+    return {"order_id": rep.get("orig_order_id") or None, "customer": rep.get("customer") or "",
+            "row": rep.get("sheet_row") if rep.get("target") == "sheet" else None}
 
 
 async def http_admin_delivered(request):
@@ -14740,12 +14994,22 @@ def _admin_order_who(order_id: int) -> str:
 def _admin_order_customer_label(order_id: int) -> str:
     """How @Utdreg_bot names an order by the admin (instead of a @username): '🧾 admin order · <label>'."""
     label = _admin_order_info(order_id)[0]
+    if label and label.startswith("🔁") and db_replacement_for_order(order_id) is not None:
+        return label   # 🔁 replaces #N · @customer (29 Nov 2026)
     return "🧾 admin order" + (f" · {label}" if label else "")
 
 
 def _admin_fwd(order_id: int) -> str:
     """The header of what the normal flow would have sent the customer of an order by the admin."""
     label = _admin_order_info(order_id)[0]
+    rep = db_replacement_for_order(order_id)
+    if rep is not None:   # 🔁 a registration again: the customer is told by replacement_notify_job (29 Nov 2026)
+        told = ("the customer gets it automatically" if _replacement_reaches_customer(rep)
+                else "the customer isn't told: forward it" if rep.get("target") == "delivery" and not rep.get("notify")
+                else "forward it to the customer")
+        return f"🔁 Registered again for order #{rep.get('orig_order_id') or 'a sheet row'}" + \
+            (f" · {label}" if label else "") + f" (order #{order_id}; {told}):\n\n"
+
     return f"🧾 Admin order #{order_id}" + (f" · {label}" if label else "") + ": forward it to the customer\n\n"
 
 
@@ -14783,10 +15047,11 @@ def _admin_order_when(day_text) -> datetime:
     return datetime.combine(day, dt_time(12, 0)) - offset
 
 
-def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_ID) -> tuple:
+def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_ID, allow=()) -> tuple:
     """The account details of an order by the admin, checked like a cart order's (the Mini App's validateDetails, and
     the server's rules for new accounts: a real email, the username/password rules, an email or username not used for
-    this subscription before by `user_id`; 🔀 Change subscription passes the order's customer). (info, None) or (None,
+    this subscription before by `user_id`; 🔀 Change subscription passes the order's customer). allow: emails /
+    usernames (lower case) that may be used again (🔁 Register again: the old account's). (info, None) or (None,
     what to tell the admin)."""
     kind = _register_kind(item_id)
     if kind not in ("imd", "generic"):
@@ -14806,6 +15071,8 @@ def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_
         if len(info["username"]) < 6:
             return None, "The username needs at least 6 characters."
         for field in ("email", "username"):
+            if str(info[field]).lower() in allow:
+                continue
             if db_credential_already_used(user_id, item_id, field, info[field]):
                 return None, f"This {field} was already used to register for this subscription. Choose a different one."
     return info, None
@@ -14877,6 +15144,303 @@ def _admin_order_customer(text) -> tuple:
     return uid, label, warning
 
 
+# ── 🔁 Register again: the two doors (Delivered card / chat → a delivery; 🧾 New order / 📑 Excel → a sheet row) ──
+
+class ReplacementRefused(Exception):
+    def __init__(self, message, status=400, **extra):
+        super().__init__(message)
+        self.status, self.extra = status, extra
+
+
+def _replacement_products(item_id: str) -> list:
+    """What a subscription can be registered again as: the same product; iMD any iMD duration (owner's decision 2: a
+    shorter serial may be chosen)."""
+    if item_id in IMD_TRIGGER_ITEMS:
+        return sorted(i for i in IMD_TRIGGER_ITEMS if i in MENU)
+    return [item_id] if item_id in MENU else []
+
+
+def _replacement_customer_label(order_id: int, user_id: int) -> str:
+    if not user_id or user_id == ADMIN_ORDER_USER_ID:
+        return _admin_order_info(order_id)[0] or "🧾 by admin"
+    uname = db_get_username(user_id)
+    return f"@{uname}" if uname else str(user_id)
+
+
+def _replacement_delivery_target(delivery_id) -> dict:
+    """A delivered subscription in the bot as a target. ReplacementRefused otherwise."""
+    if isinstance(delivery_id, bool) or not isinstance(delivery_id, int):
+        raise ReplacementRefused("Invalid request")
+    conn = sqlite3.connect(DB_PATH)
+    d = conn.execute("SELECT id, order_id, user_id, item_id, message, sheet_ref, delivered_at, addons, access "
+                     "FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
+    o = conn.execute("SELECT coworker_id, source, admin_label, admin_coworker, start_date FROM orders WHERE id = ?",
+                     (d[1],)).fetchone() if d else None
+    info_rows = conn.execute("SELECT info_json FROM fulfilment WHERE order_id = ? AND item_id = ?",
+                             (d[1], d[3])).fetchall() if d else []
+    conn.close()
+    if not d:
+        raise ReplacementRefused("That delivered subscription no longer exists.", 404)
+    if d[5] and not d[1]:
+        raise ReplacementRefused("This one was added from the Excel: register it again from its row in 📑 Excel "
+                                 "(🔁 Register again on the row).")
+    if not o:
+        raise ReplacementRefused(f"Order #{d[1]} no longer exists.", 404)
+    products = _replacement_products(d[3])
+    if not products:
+        raise ReplacementRefused("This subscription isn't sold any more, so it can't be registered again here.")
+    if o[0]:
+        cw = db_get_coworker(o[0])
+        coworker = cw[1] if cw else "Me"
+    elif o[1] == ADMIN_ORDER_SOURCE:
+        coworker = o[3] or "Me"
+    else:
+        coworker = "Me"
+    old_user, _ = dsheet.credentials(d[4] or "")
+    allow = {old_user.lower()} if old_user else set()
+    prefill = {}
+    for (raw,) in info_rows:
+        try:
+            info = json.loads(raw) if raw else {}
+        except ValueError:
+            info = {}
+        if isinstance(info, dict):
+            for k in ("email", "username", "login_username"):
+                if info.get(k):
+                    allow.add(str(info[k]).lower())
+            for k in ("first_name", "last_name", "email", "username", "university", "specialty", "phone"):
+                if info.get(k) and k not in prefill:
+                    prefill[k] = str(info[k])
+    try:
+        addon_ids = [a for a in json.loads(d[7] or "[]") if isinstance(a, str)]
+    except ValueError:
+        addon_ids = []
+    start = (o[4] or "")[:10] if o[1] == ADMIN_ORDER_SOURCE and o[4] else (d[6] or "")[:10]
+    return {"kind": "delivery", "delivery_id": d[0], "orig_order_id": d[1], "user_id": d[2], "item_id": d[3],
+            "message": d[4] or "", "customer": _replacement_customer_label(d[1], d[2]), "coworker": coworker,
+            "products": products, "allow": allow, "prefill": prefill, "addons": addon_ids, "start": start,
+            "old_user": old_user, "name": delivery_title(d[0], d[3])}
+
+
+async def _replacement_sheet_target(data: dict) -> dict:
+    """A row of the delivered sheet as a target ({tab: main|imd, n, expect: the row as shown}); a row whose J is a bot
+    order with exactly one delivery of that username becomes that delivery (both are updated)."""
+    sheet = data.get("sheet")
+    if not isinstance(sheet, dict) or not isinstance(sheet.get("expect"), list):
+        raise ReplacementRefused("Invalid request")
+    ok, why, _pw = _sheet_auth(data)
+    if not ok:
+        raise ReplacementRefused(why, 403)
+    if not dsheet.configured():
+        raise ReplacementRefused(dsheet.not_configured_reason(), 503)
+    key = "imd" if sheet.get("tab") == "imd" else "main"
+    tab = dsheet.IMD_TAB if key == "imd" else dsheet.MAIN_TAB
+    try:
+        n = int(sheet.get("n"))
+    except (TypeError, ValueError):
+        raise ReplacementRefused("Invalid request")
+    rows = await dsheet.read_tab(tab)
+    if n < 2 or n > len(rows):
+        raise ReplacementRefused(f"Row {n} isn't in the sheet any more. Search again.", 404)
+    cells = dsheet.clean_cells(rows[n - 1])
+    if dsheet.clean_cells(sheet["expect"]) != cells:
+        raise ReplacementRefused(f"Row {n} was changed in the sheet since you opened it. Search again.", 409)
+    if not (cells[0] or cells[5]):
+        raise ReplacementRefused(f"Row {n} has no subscription name or username.")
+    rkey = dsheet.row_key(cells)
+    same = [i + 1 for i, r in enumerate(rows) if i > 0 and dsheet.row_key(r) == rkey]
+    if len(same) > 1:
+        raise ReplacementRefused(f"Rows {', '.join(str(x) for x in same)} are identical (A, B, D, F, G): change one "
+                                 "first, so the right row is overwritten.", 409)
+    if re.fullmatch(r"\d{1,9}", cells[9] or ""):
+        conn = sqlite3.connect(DB_PATH)
+        ds_ = conn.execute("SELECT id, message FROM deliveries WHERE order_id = ? AND sheet_ref IS NULL",
+                           (int(cells[9]),)).fetchall()
+        conn.close()
+        mine = [did for did, msg in ds_ if cells[5] and dsheet.credentials(msg or "")[0].strip().lower() == cells[5].lower()]
+        if len(mine) == 1:
+            t = _replacement_delivery_target(mine[0])
+            t["upgraded_from_row"] = n
+            return t
+    suggested = sheet_import_suggest(cells[0], cells[1])
+    item_id = data.get("item_id") if isinstance(data.get("item_id"), str) else ""
+    item_id = parse_combo(item_id)[0] if parse_combo(item_id) else item_id
+    products = sorted(MENU)
+    return {"kind": "sheet", "sheet_tab": key, "sheet_row": n, "sheet_ref": sheet_row_ref(key, cells), "cells": cells,
+            "item_id": item_id if item_id in MENU else (suggested or ""), "suggested": suggested,
+            "customer": f"sheet row {n} · {cells[5] or cells[0]}", "coworker": cells[8] or "Me",
+            "products": products, "allow": {cells[5].lower()} if cells[5] else set(), "prefill": {},
+            "addons": [], "start": cells[3], "old_user": cells[5], "orig_order_id": None, "user_id": None,
+            "name": " · ".join(x for x in (cells[0], cells[1]) if x)}
+
+
+def _replacement_public(t: dict) -> dict:
+    """What the form shows of a target (never the old password)."""
+    out = {"kind": t["kind"], "customer": t["customer"], "name": t["name"], "item_id": t["item_id"],
+           "products": [{"id": i, "name": MENU[i][0]} for i in t["products"] if i in MENU],
+           "prefill": {k: v for k, v in t["prefill"].items() if k != "password"}, "old_user": t["old_user"],
+           "start": t["start"], "coworker": t["coworker"]}
+    if t["kind"] == "delivery":
+        out.update(delivery_id=t["delivery_id"], order_id=t["orig_order_id"])
+        if t.get("upgraded_from_row"):
+            out["row"] = t["upgraded_from_row"]
+    else:
+        out.update(tab=t["sheet_tab"], row=t["sheet_row"], suggested=t.get("suggested") or "")
+    return out
+
+
+async def create_replacement_order(app, target: dict, item_id: str, details, dates: str, notify: bool) -> dict:
+    """The carrier: a 🧾 admin order for user 0, total 0, tagged "🔁 replaces #N", with its replacements row in the
+    same transaction (the partial unique index refuses a second open one: ReplacementRefused 409 naming it). Then
+    the normal path. Nothing is sent to the customer here."""
+    if item_id not in target["products"]:
+        raise ReplacementRefused("Pick the subscription it is registered again as.")
+    if dates not in ("keep", "fresh"):
+        raise ReplacementRefused("Pick the dates: keep the original ones or a fresh period from today.")
+    kind = _register_kind(item_id)
+    if kind is None and item_id not in UPTODATE_AI_TRIGGER_ITEMS:
+        raise ReplacementRefused("This subscription is delivered by hand: change its delivery with ✏️ Edit instead.")
+    info, problem = _admin_order_details(item_id, details, user_id=target.get("user_id") or ADMIN_ORDER_USER_ID,
+                                         allow=target["allow"])
+    if problem:
+        raise ReplacementRefused(problem)
+    if info.get("account_type") != "new":
+        raise ReplacementRefused("A registration again is always a new account: pick New account.")
+    orig = target.get("orig_order_id")
+    label = (f"🔁 replaces #{orig} · {target['customer']}" if orig else f"🔁 replaces {target['customer']}")[:100]
+    now = datetime.utcnow().isoformat()
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "INSERT INTO orders (user_id, username, items_json, total, status, created_at, source, admin_label, "
+            "admin_coworker, replaces_id) VALUES (?, NULL, ?, 0, 'awaiting_payment', ?, ?, ?, ?, ?)",
+            (ADMIN_ORDER_USER_ID, json.dumps({item_id: 1}), now, ADMIN_ORDER_SOURCE, label, target["coworker"],
+             orig or 0))
+        order_id = cur.lastrowid
+        is_sheet = target["kind"] == "sheet"
+        conn.execute(
+            "INSERT INTO replacements (order_id, target, delivery_id, orig_order_id, sheet_tab, sheet_row, sheet_ref, "
+            "sheet_cells, dates, notify, state, customer, old_message, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+            (order_id, target["kind"], None if is_sheet else target["delivery_id"], orig,
+             target.get("sheet_tab"), target.get("sheet_row"), target.get("sheet_ref"),
+             json.dumps(target["cells"]) if is_sheet else None, dates, 1 if notify else 0, target["customer"],
+             None if is_sheet else target["message"], now))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        conn.close()
+        conn = sqlite3.connect(DB_PATH)
+        q = ("SELECT order_id FROM replacements WHERE state = 'open' AND delivery_id = ?" if target["kind"] == "delivery"
+             else "SELECT order_id FROM replacements WHERE state = 'open' AND sheet_tab = ? AND sheet_ref = ?")
+        row = conn.execute(q, (target["delivery_id"],) if target["kind"] == "delivery"
+                           else (target["sheet_tab"], target["sheet_ref"])).fetchone()
+        conn.close()
+        x = row[0] if row else None
+        raise ReplacementRefused(f"Already being registered again: order #{x} is in Pending." if x
+                                 else "Already being registered again.", 409, order_id=x)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    db_set_payment_method(order_id, ADMIN_ORDER_METHOD)
+    db_add_fulfilment_items(order_id, ADMIN_ORDER_USER_ID, {item_id: 1})
+    conn = sqlite3.connect(DB_PATH)
+    fid = conn.execute("SELECT id FROM fulfilment WHERE order_id = ? ORDER BY id", (order_id,)).fetchone()[0]
+    conn.close()
+    db_set_fulfilment_info(fid, info)
+    if target["addons"]:   # the plan's AI add-on is already the customer's: no second code (flagged for review)
+        db_set_unit_addons(fid, [{"id": a, "sent": True} for a in target["addons"] if a in MENU])
+    db_update_status(order_id, "paid")
+    logger.info("🔁 Register again: carrier #%s for %s (%s, dates %s, notify %s)", order_id,
+                f"order #{orig}" if orig else target["customer"], item_id, dates, bool(notify))
+    await start_order_fulfilment(_HttpContext(app, ADMIN_CHAT_ID), order_id, ADMIN_ORDER_USER_ID, {item_id: 1})
+    state = (db_get_fulfilment(fid) or (None,) * 6)[5]
+    return {"order_id": order_id, "fulfilment_id": fid, "state": state, "name": fid_title(fid, item_id),
+            "replaces": {"order_id": orig, "customer": target["customer"]}}
+
+
+async def _http_replacement(request, data: dict, headers):
+    """POST /api/admin_create_order with `replaces`: {delivery_id} | {sheet: {tab, n, expect}} (+ the sheet password /
+    bio). action form → the target as the form shows it; otherwise {item_id, details, dates: keep|fresh, notify} saves
+    the carrier. price, date, customer, coworker and start_date are ignored (never a sale)."""
+    from aiohttp import web
+    rp = data.get("replaces")
+    try:
+        if not isinstance(rp, dict):
+            raise ReplacementRefused("Invalid request")
+        if "delivery_id" in rp:
+            target = _replacement_delivery_target(rp.get("delivery_id"))
+        else:
+            target = await _replacement_sheet_target({**data, "sheet": rp.get("sheet")})
+        if data.get("action") == "form":
+            products = [p for p in _admin_order_products() if p["id"] in target["products"]]
+            today = _replacement_today().isoformat()
+            return web.json_response({"ok": True, "replace": _replacement_public(target), "products": products,
+                                      "coworkers": [], "today": today, "earliest": today}, headers=headers)
+        notify = data.get("notify", True)
+        if not isinstance(notify, bool):
+            raise ReplacementRefused("Invalid request")
+        item_id = data.get("item_id")
+        combo = parse_combo(item_id)
+        if combo:
+            item_id = combo[0]
+        if not isinstance(item_id, str):
+            raise ReplacementRefused("Pick the subscription.")
+        out = await create_replacement_order(request.app["application"], target, item_id, data.get("details"),
+                                             data.get("dates") or "keep", notify)
+    except ReplacementRefused as exc:
+        return web.json_response({"ok": False, "error": str(exc), **exc.extra}, status=exc.status, headers=headers)
+    except Exception as exc:
+        logger.exception("🔁 Register again failed")
+        return web.json_response({"ok": False, "error": f"Couldn't start it: {str(exc)[:200]}"}, status=502,
+                                 headers=headers)
+    return web.json_response({"ok": True, **out, "coworker": target["coworker"]}, headers=headers)
+
+
+async def _http_replacement_retarget(request, data: dict, headers):
+    """📑 Pick the row again: a sheet write that found its row changed is sent again for the row picked now
+    ({rep, sheet: {tab, n, expect}} + the sheet password / bio)."""
+    from aiohttp import web
+    rid = data.get("rep")
+    try:
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            raise ReplacementRefused("Invalid request")
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM replacements WHERE id = ?", (rid,)).fetchone()
+        conn.close()
+        if not row or row["state"] != "applied" or row["sheet_oid"] is None:
+            raise ReplacementRefused("That registration again isn't waiting for its sheet row.", 404)
+        rep = dict(row)
+        sheet = data.get("sheet") or {}
+        target = await _replacement_sheet_target({**data, "sheet": sheet, "item_id": ""})
+        if target["kind"] != "sheet":   # a bot order's row: found by its order number, no hint needed
+            target = {"sheet_tab": "imd" if sheet.get("tab") == "imd" else "main", "sheet_row": int(sheet.get("n")),
+                      "cells": dsheet.clean_cells(sheet.get("expect")),
+                      "sheet_ref": sheet_row_ref("imd" if sheet.get("tab") == "imd" else "main", sheet.get("expect"))}
+        conn = sqlite3.connect(DB_PATH)
+        old = conn.execute("SELECT tab, payload FROM sheet_outbox WHERE id = ?", (rep["sheet_oid"],)).fetchone()
+        conn.close()
+        if not old:
+            raise ReplacementRefused("Its sheet entry is gone.", 404)
+        payload = json.loads(old[1])
+        payload.update(order_id="", row=target["sheet_row"], key=dsheet.row_key(target["cells"]),
+                       tab_key=target["sheet_tab"], old_user=target["cells"][5])
+        tab = dsheet.IMD_TAB if target["sheet_tab"] == "imd" else dsheet.MAIN_TAB
+        oid = dsheet.enqueue_replace(DB_PATH, tab, payload)
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("UPDATE replacements SET sheet_oid = ?, sheet_tab = ?, sheet_row = ?, sheet_note = NULL WHERE id = ?",
+                     (oid, target["sheet_tab"], target["sheet_row"], rid))
+        conn.commit()
+        conn.close()
+    except ReplacementRefused as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=exc.status, headers=headers)
+    return web.json_response({"ok": True, "queued": oid}, headers=headers)
+
+
 async def http_admin_create_order(request):
     """🧾 New order (by admin) in the admin Mini App: {item_id, price, details (the product's account details, as the
     cart collects them: account_type new|renew + its fields), coworker_id (0 = Me, -1 = coworker_name typed by the
@@ -14897,6 +15461,10 @@ async def http_admin_create_order(request):
     def bad(msg):
         return web.json_response({"ok": False, "error": msg}, status=400, headers=headers)
 
+    if data.get("action") == "retarget":   # 🔁 📑 Pick the row again (29 Nov 2026)
+        return await _http_replacement_retarget(request, data, headers)
+    if data.get("replaces") is not None:   # 🔁 Register again (29 Nov 2026)
+        return await _http_replacement(request, data, headers)
     if data.get("action") == "form":
         # what the form offers: every subscription (regular price, which details it takes) and the coworkers
         products = _admin_order_products()
@@ -20535,6 +21103,7 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
         db_add_delivery(order_id, user_id, item_id, message)
         await post_subscription_to_channel(context, order_id, item_id, message)
         db_use_held_serials(order_id)
+        _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
 
@@ -20779,6 +21348,7 @@ async def _finish_imd_manual_delivery(context: ContextTypes.DEFAULT_TYPE, order_
         db_add_delivery(order_id, user_id, item_id, message)
         await post_subscription_to_channel(context, order_id, item_id, message)
         db_use_held_serials(order_id)
+        _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
 
@@ -22690,6 +23260,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
 
         db_save_delivery(order_id, delivery_message)
         db_add_delivery(order_id, customer_user_id, data.get("item_id"), delivery_message)
+        _kick_replacement_notify(context, order_id)   # 🔁 a registration again (29 Nov 2026)
         # Delivered as soon as iMD confirmed and the delivery is saved; a message that fails below must never leave
         # the unit pending or stop the queue (audit, 26 Nov 2026).
         if data.get("fulfilment_id"):
@@ -23315,6 +23886,7 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
         await post_subscription_to_channel(context, order_id, item_id, credentials_text, title=name)
         if item_id in IMD_TRIGGER_ITEMS:
             db_use_held_serials(order_id)
+        _kick_replacement_notify(context, order_id)   # 🔁 a registration again: the customer is told now
         for a in no_code:   # the pool was empty: delivered anyway, the admin sends the code (24 Nov 2026)
             await _tell_admin_addon_pool_empty(context, order_id, user_id, a)
     if on_delivered:
@@ -23334,6 +23906,140 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
         customer_data.pop(key, None)
     await process_next_in_queue(context, user_id, order_id)
     return name, order_id, delivery_id
+
+
+# ── 🔁 Register again: telling the customer and the admin (owner's decision 7, 29 Nov 2026) ──
+_REPLACEMENT_NOTIFY_LOCK = asyncio.Lock()
+REPLACEMENT_NOTIFY_TRIES = 3
+
+
+def _kick_replacement_notify(context, order_id: int):
+    """Right after a carrier's delivery: tell the customer and the admin now instead of at the next job run."""
+    try:
+        if db_replacement_for_order(order_id) is not None:
+            asyncio.ensure_future(replacement_notify_once(context.bot))
+    except Exception:
+        logger.exception("🔁 couldn't start the notification of carrier #%s", order_id)
+
+
+async def replacement_notify_job(context: ContextTypes.DEFAULT_TYPE):
+    await replacement_notify_once(context.bot)
+
+
+async def replacement_notify_once(bot) -> int:
+    """Every applied (or orphaned / cancelled-but-delivered) registration again not told yet: the customer gets the new
+    details (unless switched off; their old delivery message is marked as replaced, the new message's id is kept for
+    ✏️ Edit), the admin one summary. A failed message to the customer is retried REPLACEMENT_NOTIFY_TRIES times, then
+    the admin gets the text to forward. Returns how many were finished."""
+    async with _REPLACEMENT_NOTIFY_LOCK:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        reps = [dict(r) for r in conn.execute(
+            "SELECT * FROM replacements WHERE notified_at IS NULL AND new_message IS NOT NULL "
+            "AND state IN ('applied', 'orphaned', 'cancelled') ORDER BY id").fetchall()]
+        conn.close()
+        done = 0
+        for rep in reps:
+            try:
+                if await _replacement_notify_one(bot, rep):
+                    done += 1
+            except Exception:
+                logger.exception("🔁 notification of replacement %s failed", rep.get("id"))
+        return done
+
+
+def _replacement_mark(rep_id: int, **cols):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(f"UPDATE replacements SET {', '.join(f'{k} = ?' for k in cols)} WHERE id = ?", (*cols.values(), rep_id))
+    conn.commit()
+    conn.close()
+
+
+async def _replacement_notify_one(bot, rep: dict) -> bool:
+    rid, carrier, orig = rep["id"], rep["order_id"], rep.get("orig_order_id")
+    what = f"order #{orig}" if orig else f"sheet row {rep.get('sheet_row') or ''}".strip()
+    new_text = rep.get("new_message") or ""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    if rep["state"] != "applied":
+        why = ("the subscription it replaces no longer exists" if rep["state"] == "orphaned"
+               else "its registration again had been cancelled")
+        await _replacement_admin(bot, f"⚠️ 🔁 Order #{carrier} was delivered, but {why} ({what}): nothing was "
+                                      f"overwritten and the customer wasn't told. The new details:\n\n{new_text}")
+        _replacement_mark(rid, notified_at=now)
+        return True
+    try:
+        targets = [int(x) for x in json.loads(rep.get("targets") or "[]")]
+    except (TypeError, ValueError):
+        targets = []
+    told, not_told, problems = [], [], []
+    for did in targets:
+        d = db_get_delivery_admin(did)
+        if not d:
+            continue
+        _, d_order, uid, item_id, _msg, message_id, _at = d
+        if not rep.get("notify"):
+            not_told.append("switched off")
+            continue
+        if not uid or uid == ADMIN_ORDER_USER_ID:
+            not_told.append("no Telegram customer: forward it")
+            continue
+        name = delivery_title(did, item_id)
+        shown_order = d_order or orig
+        num = f" (Order #{shown_order})" if shown_order else ""
+        day = _replacement_today().strftime("%d/%m/%Y")
+        if message_id:
+            try:   # the old delivery message, marked as replaced (failure ignored)
+                await bot.edit_message_text(chat_id=uid, message_id=message_id,
+                                            text=f"🔑 {name}{num}: these details were replaced on {day}. "
+                                                 "The new ones are in the message below.")
+            except Exception:
+                logger.info("🔁 replacement %s: the old message of delivery %s couldn't be marked", rid, did)
+        try:
+            sent = await bot.send_message(chat_id=uid, text=(
+                f"🔁 Your {name} account{num} was registered again. Here are your new account details:\n\n"
+                f"{new_text}\n\nThe old login no longer works."))
+        except Exception as exc:
+            tries = (rep.get("notify_tries") or 0) + 1
+            rep["notify_tries"] = tries
+            _replacement_mark(rid, notify_tries=tries, notify_error=str(exc)[:300])
+            if tries < REPLACEMENT_NOTIFY_TRIES:
+                return False   # tried again at the next run
+            problems.append(f"⚠️ couldn't message {'@' + db_get_username(uid) if db_get_username(uid) else uid} "
+                            f"({str(exc)[:120]}): forward them the details")
+            continue
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("UPDATE deliveries SET message_id = ? WHERE id = ?", (sent.message_id, did))
+        conn.commit()
+        conn.close()
+        told.append(f"@{db_get_username(uid)}" if db_get_username(uid) else str(uid))
+    old_user = dsheet.credentials(rep.get("old_message") or "")[0]
+    sheet = rep.get("sheet_note")
+    lines = [f"🔁 {what.capitalize()} ({rep.get('customer') or 'by admin'}): registered again (order #{carrier})."]
+    if not targets:
+        lines.append("Only the delivered sheet's row is changed (no subscription in the bot).")
+    if told:
+        lines.append("Customer told: " + ", ".join(told) + ".")
+    if not_told:
+        lines.append("Customer not told: " + ", ".join(sorted(set(not_told))) + ".")
+    lines += problems
+    if old_user:
+        lines.append(f"Old login: {old_user}")
+    lines.append(f"📑 Sheet: {sheet}" if sheet else "📑 Sheet: the row is being updated (you're told if it isn't found).")
+    if problems or (not_told and "no Telegram customer: forward it" in not_told):
+        lines += ["", new_text]
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("✏️ Edit", callback_data=f"editdeliv:{targets[0]}")]]) if targets else None
+    await _replacement_admin(bot, "\n".join(lines), reply_markup=kb)
+    _replacement_mark(rid, notified_at=now)
+    return True
+
+
+async def _replacement_admin(bot, text: str, **kwargs):
+    if not ADMIN_CHAT_ID:
+        return
+    try:
+        await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text[:4000], **kwargs)
+    except Exception:
+        logger.exception("🔁 couldn't tell the admin: %s", text[:80])
 
 
 ADDON_EXPERT_NOTE = "🤖 {name}: included with this account (use Expert AI in the UpToDate app)."
@@ -25424,6 +26130,10 @@ async def http_deliver_unit(request):
     if not result:
         return web.json_response({"error": "no such order unit"}, status=404)
     logger.info("Order #%s unit %s delivered for @Utdreg_bot (%s %s)", order_id, fid, kind, str(body.get("number") or "")[:20])
+    rep = db_replacement_for_order(order_id)
+    if rep is not None:   # 🔁 a registration again: @Utdreg_bot says so (29 Nov 2026)
+        return web.json_response({"ok": True, "status": "delivered", "delivery_id": result[2],
+                                  "replaced": {"order_id": rep.get("orig_order_id") or None, "carrier": order_id}})
     return web.json_response({"ok": True, "status": "delivered", "delivery_id": result[2]})
 
 
@@ -25592,6 +26302,15 @@ async def http_order_logins(request):
     })
 
 
+def _restore_refusal(rows: dict) -> str:
+    """🔁 A deleted carrier (a registration again) is never restored: it would deliver as a new subscription."""
+    for o in (rows or {}).get("orders") or []:
+        if isinstance(o, dict) and o.get("replaces_id") is not None:
+            return (f"Order #{o.get('id')} was a 🔁 registration again of order #{o.get('replaces_id') or 'a sheet row'}: "
+                    "it isn't restored. Start 🔁 Register again anew.")
+    return ""
+
+
 def _order_restore_report(order_id: int, added: dict, source: str) -> str:
     note = db_reconcile_restored_order(order_id)
     return (
@@ -25615,6 +26334,9 @@ async def restoreorder_start(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(f"Order #{order_id} exists already, nothing to restore.")
         return
     snapshot = db_latest_order_snapshot(order_id)
+    if snapshot and _restore_refusal(snapshot):
+        await update.message.reply_text(_restore_refusal(snapshot))
+        return
     if snapshot:
         added = db_restore_order_rows(snapshot)
         await update.message.reply_text(_order_restore_report(order_id, added, "the copy taken when it was deleted"))
@@ -25651,6 +26373,9 @@ async def restoreorder_file_received(update: Update, context: ContextTypes.DEFAU
                 f"Order #{order_id} isn't in that backup. Try an older one (it has to be from after the order "
                 "was placed and before it was deleted)."
             )
+            return
+        if _restore_refusal(rows):
+            await update.message.reply_text(_restore_refusal(rows))
             return
         added = db_restore_order_rows(rows)
         await update.message.reply_text(_order_restore_report(order_id, added, "that backup"))
@@ -26064,6 +26789,8 @@ def main():
         )
         # The delivered-subscriptions sheet: queued rows and renewals go to Google every 30 s.
         app.job_queue.run_repeating(sheet_outbox_job, interval=30, first=20, name="delivered_sheet")
+        # 🔁 Register again: the customer and the admin are told of each applied one (29 Nov 2026)
+        app.job_queue.run_repeating(replacement_notify_job, interval=60, first=50, name="replacement_notify")
         # Paid UpToDate orders go to @Utdreg_bot's 📥 Pending orders by themselves (18 Nov 2026).
         app.job_queue.run_repeating(automation_push_job, interval=60, first=45, name="automation_push")
         # unpaid promo-priced orders are cancelled once, at the promo's end (owner, 26 Nov 2026); a start after the

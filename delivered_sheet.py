@@ -871,7 +871,8 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                         creds = "\n".join(f"{k}: {v}" for k, v in (("Username", (data.get("set") or {}).get("F")),
                                                                    ("Password", (data.get("set") or {}).get("G"))) if v)
                         await notify(f"⚠️ 📑 Delivered sheet: 🔁 the registration again (order #{data.get('carrier')}): "
-                                     f"{note}. Put the new account in the right row yourself (📑 Excel → ✏️ Edit):\n\n{creds}")
+                                     f"{note}. In 📑 Excel, tap 📌 Write it here on the right row (or ✏️ Edit it "
+                                     f"yourself):\n\n{creds}")
                 if kind == "transfer" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the transfer of {note}, so its Telegram ID and username (K, L) "
                                  "weren't changed there.")
