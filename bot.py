@@ -103,6 +103,9 @@ PAYMENTS_CHANNEL_ID = int(PAYMENTS_CHANNEL_ID_RAW) if PAYMENTS_CHANNEL_ID_RAW.st
 # Format: https://<github-username>.github.io/<repo-name>/
 # Example: https://ahmadsafa94-collab.github.io/Telegram-order-bot/
 MINI_APP_URL = os.environ.get("MINI_APP_URL", "")
+# The support chatbot (A), which also takes orders in its chat: the welcome's fallback for a customer whose Shop
+# (Mini App) won't open, e.g. when telegram.org or github.io is blocked on their network (B6, 29 Nov 2026).
+SUPPORT_CHATBOT_USERNAME = os.environ.get("SUPPORT_CHATBOT_USERNAME", "MedicAccounts_chatbot").lstrip("@")
 
 # Cache-buster for the Mini App URL — Telegram's client caches the Mini App
 # page by URL and does NOT reliably refetch index.html just because GitHub
@@ -5682,7 +5685,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     await update.message.reply_text(
-        "Welcome! Open the Shop with the button next to the message box, or tap below."
+        "Welcome! Tap 🛒 Open Shop below (or the Shop button next to the message box)."
         if MINI_APP_URL else "Welcome! Use the buttons below any time.",
         reply_markup=main_menu_keyboard(update.effective_user.id),
     )
@@ -5691,13 +5694,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # how /start was reached (plain, a referral link, or anything else) —
     # Telegram won't let the bot auto-open a WebApp itself, so this is the
     # closest thing to automatic right after the welcome message.
+    # Under it, a way to order for a customer whose Shop doesn't open (keeps loading, no buttons: telegram.org or
+    # github.io blocked or slow on their network, 29 Nov 2026): the support chatbot takes the order in its chat.
     shop_url = _shop_url(user_id)
     if shop_url:
         await update.message.reply_text(
             "🛒 Tap below to open the Shop:",
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🛒 Open Shop", web_app=WebAppInfo(url=shop_url))]]
-            ),
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🛒 Open Shop", web_app=WebAppInfo(url=shop_url))],
+                [InlineKeyboardButton("💬 Shop not opening? Order in chat", url=f"https://t.me/{SUPPORT_CHATBOT_USERNAME}")],
+            ]),
         )
 
 async def main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
