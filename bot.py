@@ -1915,6 +1915,30 @@ def _replacement_carrier_unit(order_id: int) -> tuple:
     return row[0], (info if isinstance(info, dict) else {})
 
 
+_DATE_LINE_RE = re.compile(r"^(?P<head>[^\n]*?\bDate:[ \t]*)(?P<date>[^\n(]*?)(?P<tail>[ \t]*\([^\n]*\))?[ \t]*$",
+                           re.M)
+
+
+def keep_original_date(new_message: str, old_message: str, delivered_at: str = None) -> str:
+    """🔁 Registered again keeping the dates (owner, 30 Nov 2026: "the date has to be the initial date"): the new
+    delivery text's "Date:" shows the original delivery's date (as written in the old text, else its delivery day),
+    not the day of the new registration. Unchanged when the new text has no Date line or no original date is known."""
+    m = _DATE_LINE_RE.search(new_message or "")
+    if not m:
+        return new_message
+    old = _DATE_LINE_RE.search(old_message or "")
+    original = old.group("date").strip() if old and old.group("date").strip() else ""
+    if not original and delivered_at:
+        try:
+            original = (datetime.fromisoformat(str(delivered_at)[:19])
+                        + timedelta(hours=REPORT_UTC_OFFSET)).strftime("%d/%m/%Y")   # the shop's day, as the forms write it
+        except ValueError:
+            original = ""
+    if not original:
+        return new_message
+    return new_message[:m.start("date")] + original + new_message[m.end("date"):]
+
+
 def apply_replacement(rep: dict, item_id: str, message: str, access: str = None):
     """The carrier's delivery overwrites what it replaces (sync, DB only; called by db_add_delivery for a carrier).
     Applied once (compare-and-set on state 'open'); never INSERTs a deliveries row. Returns the target's delivery id,
@@ -1943,6 +1967,15 @@ def apply_replacement(rep: dict, item_id: str, message: str, access: str = None)
             targets = [rep["delivery_id"]] if conn.execute("SELECT 1 FROM deliveries WHERE id = ?",
                                                            (rep.get("delivery_id"),)).fetchone() else []
         fresh = rep.get("dates") == "fresh"
+        if not fresh and targets:
+            # keep the dates: the text says the original delivery's date, not today's (owner, 30 Nov 2026)
+            d0 = conn.execute("SELECT message, delivered_at FROM deliveries WHERE id = ?", (targets[0],)).fetchone()
+            if d0:
+                message = keep_original_date(message, d0[0] or "", d0[1])
+                conn.execute("UPDATE replacements SET new_message = ? WHERE id = ?", (message, rid))
+        elif not fresh and rep.get("target") == "sheet" and rep.get("old_message"):
+            message = keep_original_date(message, rep.get("old_message") or "")
+            conn.execute("UPDATE replacements SET new_message = ? WHERE id = ?", (message, rid))
         old_message, first = None, None
         users, orig_item = [], None
         for did in targets:
