@@ -9550,8 +9550,9 @@ async def send_delivery_promo(context: ContextTypes.DEFAULT_TYPE, user_id: int):
     """Sent as a follow-up right after every account delivery, whichever
     path it came through. Isolated with its own error handling — a
     failure here must never affect the actual delivery, which has
-    already happened by the time this runs. Not for an order by the admin (no Telegram customer)."""
-    if user_id == ADMIN_ORDER_USER_ID:
+    already happened by the time this runs. Not for an order by the admin (no Telegram customer), nor for a website
+    customer (a Telegram bot's ad; slice 3)."""
+    if user_id == ADMIN_ORDER_USER_ID or is_web_user(user_id):
         return
     try:
         await context.bot.send_message(chat_id=user_id, text=DELIVERY_PROMO_MESSAGE)
