@@ -13717,6 +13717,14 @@ def _web_email_text(kind: str, link: str = "") -> tuple:
         return "Your password was changed", (
             "Hello,\n\nThe password of your account was just changed, and every other device was logged out.\n\n"
             f"If this wasn't you, reset your password now at {site}/#forgot and contact us." + sign)
+    if kind == "google_added":
+        return "Google sign-in was added to your account", (
+            "Hello,\n\nYou can now log in to your account with Google (\"Continue with Google\").\n\n"
+            f"If this wasn't you, reset your password now at {site}/#forgot and contact us." + sign)
+    if kind == "google_removed":
+        return "Google sign-in was removed from your account", (
+            "Hello,\n\nGoogle was disconnected from your account: log in with your email and password.\n\n"
+            f"If this wasn't you, reset your password now at {site}/#forgot and contact us." + sign)
     raise ValueError(kind)
 
 
@@ -14390,6 +14398,564 @@ async def web_me(request):
     return _web_reply(request, out)
 
 
+# ------------------------------------------------------------------
+# 🌐 Login providers (slices P + G, 1–2 Dec 2026): "Continue with Google" on medicaccounts.app. NOT LIVE: behind
+# WEB_LOGIN_GOOGLE (and GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET); off, the button is absent and these
+# endpoints answer 404 like an unknown path. A server-side OpenID Connect authorization-code flow with PKCE: the page
+# only navigates away and comes back (no Google script, no iframe, the CSP is unchanged). oauth_start makes a one-time
+# `state` (hashed in web_tokens, 10 min) bound to this browser by the __Host-mw_oauth cookie; Google sends the browser
+# to google_callback, which checks the cookie, spends the state, exchanges the code (client secret + PKCE verifier) and
+# verifies the ID token (RS256 against Google's JWKS, iss, aud, exp/iat, nonce, email_verified); then it hands a
+# 60-second one-time code to the page (#oauth=…), which trades it at oauth_finish (cookie again) for the usual ws_
+# session. Which account (owner, 1 Dec 2026): the Google `sub` first; else the email: none → a new account (invite /
+# registration rules apply); a confirmed one → joined at once for Gmail / Google Workspace addresses, after its
+# password once for other addresses; a never-confirmed one → handed to the Google owner, its old password removed.
+# Nothing secret is logged (no codes, states, tokens), and the callback only ever redirects to this site.
+# ------------------------------------------------------------------
+
+_OAUTH_COOKIE = "__Host-mw_oauth"
+_OAUTH_STATE_TTL = 600
+_OAUTH_DONE_TTL = 60
+_OAUTH_PASSWORD_TTL = 600           # the hand-off code that waits for the account's password
+_OIDC_JWKS: dict = {}               # url -> {"keys": {kid: public key}, "at": monotonic time of the fetch}
+_OIDC_JWKS_TTL = 3600
+_OIDC_JWKS_REFETCH = 60             # an unknown kid refetches at most once a minute
+_OIDC_MAX_AGE = 600                 # an ID token's iat at most 10 minutes old
+_OIDC_LEEWAY = 60
+_GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+_GOOGLE_MAILBOX_DOMAINS = ("gmail.com", "googlemail.com")
+_WEB_LOGIN_ROUTES = {"oauth_start", "google_callback", "oauth_finish", "unlink"}
+_WEB_LOGIN_WARNED: dict = {}
+
+
+class _OidcError(Exception):
+    """code: the short word the page shows a sentence for (#login_error=<code>)."""
+    def __init__(self, code: str, why: str = ""):
+        super().__init__(why or code)
+        self.code, self.why = code, why or code
+
+
+def _google_cfg() -> dict:
+    """Google's endpoints (the _URL variables exist for the tests' fake Google only) and this site's client."""
+    env = lambda k, d="": (os.environ.get(k) or d).strip()
+    return {"client_id": env("GOOGLE_OAUTH_CLIENT_ID"), "secret": env("GOOGLE_OAUTH_CLIENT_SECRET"),
+            "auth": env("GOOGLE_OAUTH_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth"),
+            "token": env("GOOGLE_OAUTH_TOKEN_URL", "https://oauth2.googleapis.com/token"),
+            "jwks": env("GOOGLE_OAUTH_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs"),
+            "redirect": _web_site_url() + "/api/web/google_callback"}
+
+
+def _web_login_google_on() -> bool:
+    """WEB_LOGIN_GOOGLE on and the client configured (the switch alone, without both values, says so once a day)."""
+    if not _web_env_on("WEB_LOGIN_GOOGLE"):
+        return False
+    cfg = _google_cfg()
+    if cfg["client_id"] and cfg["secret"]:
+        return True
+    if time.monotonic() - _WEB_LOGIN_WARNED.get("google", -1e9) > 86400:
+        _WEB_LOGIN_WARNED["google"] = time.monotonic()
+        logger.warning("web: WEB_LOGIN_GOOGLE is on but GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET are not "
+                       "both set: Google sign-in stays off")
+    return False
+
+
+def _b64url_decode(value) -> bytes:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]*", value):
+        raise ValueError("not base64url")
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _pkce_challenge(verifier: str) -> str:
+    """S256 (RFC 7636 §4.2)."""
+    return _b64url_encode(hashlib.sha256(verifier.encode("ascii")).digest())
+
+
+async def _oidc_http(method: str, url: str, **kw):
+    """One call to the provider: 8 s, no redirects followed. Any network trouble → _OidcError('unavailable')."""
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as http:
+            return await http.request(method, url, **kw)
+    except Exception as e:   # never the exception's text in a log line (it can carry the URL with the code)
+        raise _OidcError("unavailable", f"{type(e).__name__} calling the provider")
+
+
+def _oidc_rsa_key(jwk: dict):
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+    if not isinstance(jwk, dict) or jwk.get("kty") != "RSA" or not isinstance(jwk.get("kid"), str):
+        return None
+    if jwk.get("alg") not in (None, "RS256") or jwk.get("use") not in (None, "sig"):
+        return None
+    try:
+        n = int.from_bytes(_b64url_decode(jwk.get("n")), "big")
+        e = int.from_bytes(_b64url_decode(jwk.get("e")), "big")
+    except (ValueError, TypeError):
+        return None
+    if n.bit_length() < 2048 or e < 3:
+        return None
+    return RSAPublicNumbers(e, n).public_key()
+
+
+async def _oidc_key(jwks_url: str, kid: str):
+    """The provider's public key for `kid`: JWKS cached an hour; an unknown kid refetches at most once a minute."""
+    now = time.monotonic()
+    entry = _OIDC_JWKS.get(jwks_url)
+    fresh = entry is not None and now - entry["at"] < _OIDC_JWKS_TTL
+    if fresh and kid in entry["keys"]:
+        return entry["keys"][kid]
+    if fresh and now - entry["at"] < _OIDC_JWKS_REFETCH:
+        return None
+    r = await _oidc_http("GET", jwks_url, headers={"Accept": "application/json"})
+    if r.status_code != 200:
+        raise _OidcError("unavailable", f"JWKS answered {r.status_code}")
+    try:
+        keys = {k["kid"]: key for k in (r.json().get("keys") or []) for key in [_oidc_rsa_key(k)] if key is not None}
+    except (ValueError, AttributeError, TypeError):
+        raise _OidcError("unavailable", "JWKS was not JSON")
+    _OIDC_JWKS[jwks_url] = {"keys": keys, "at": now}
+    return keys.get(kid)
+
+
+async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonce: str) -> dict:
+    """The claims of a provider's ID token after every check, else _OidcError('invalid', why). Only RS256 (never the
+    token's own choice of algorithm: no 'none', no HS256 with the public key)."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    if not isinstance(id_token, str) or len(id_token) > 16384 or id_token.count(".") != 2:
+        raise _OidcError("invalid", "not a JWT")
+    head_b64, body_b64, sig_b64 = id_token.split(".")
+    try:
+        header = json.loads(_b64url_decode(head_b64))
+        claims = json.loads(_b64url_decode(body_b64))
+        signature = _b64url_decode(sig_b64)
+    except (ValueError, UnicodeDecodeError):
+        raise _OidcError("invalid", "undecodable")
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise _OidcError("invalid", "not objects")
+    if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str) or "crit" in header:
+        raise _OidcError("invalid", f"alg {str(header.get('alg'))[:10]}")
+    key = await _oidc_key(jwks_url, header["kid"])
+    if key is None:
+        raise _OidcError("invalid", "unknown kid")
+    try:
+        key.verify(signature, f"{head_b64}.{body_b64}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        raise _OidcError("invalid", "bad signature")
+    now = time.time()
+    if claims.get("iss") not in issuers:
+        raise _OidcError("invalid", "iss")
+    aud = claims.get("aud")
+    auds = aud if isinstance(aud, list) else [aud]
+    if client_id not in auds or (len(auds) > 1 and claims.get("azp") != client_id):
+        raise _OidcError("invalid", "aud")
+    exp, iat = claims.get("exp"), claims.get("iat")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp < now - _OIDC_LEEWAY:
+        raise _OidcError("invalid", "expired")
+    if not isinstance(iat, (int, float)) or isinstance(iat, bool) or iat > now + _OIDC_LEEWAY or \
+            iat < now - _OIDC_MAX_AGE:
+        raise _OidcError("invalid", "iat")
+    got = claims.get("nonce")
+    if not isinstance(got, str) or not hmac.compare_digest(got.encode(), nonce.encode()):
+        raise _OidcError("invalid", "nonce")
+    sub = claims.get("sub")
+    if not isinstance(sub, str) or not 1 <= len(sub) <= 255:
+        raise _OidcError("invalid", "sub")
+    return claims
+
+
+def db_web_put_token(raw: str, kind: str, ttl_seconds: int, payload: dict, account_id: int = None) -> None:
+    """A one-time token of the login flows (only its hash is stored). Unlike db_web_new_token, earlier ones stay."""
+    now = _web_now()
+    conn = _web_db()
+    conn.execute(
+        "INSERT INTO web_tokens (token_hash, account_id, kind, payload, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (_web_hash_token(raw), account_id, kind, json.dumps(payload), now, _web_at(ttl_seconds)))
+    conn.commit()
+    conn.close()
+
+
+def db_web_token_take(raw, kind: str, use: bool = True):
+    """{account_id, payload} of a live one-time token, or None; use=True spends it atomically (works once)."""
+    if not isinstance(raw, str) or not _WEB_TOKEN_RE.fullmatch(raw):
+        return None
+    token_hash, now = _web_hash_token(raw), _web_now()
+    conn = _web_db()
+    try:
+        if use:
+            cur = conn.execute("UPDATE web_tokens SET used_at = ? WHERE token_hash = ? AND kind = ? AND used_at IS NULL "
+                               "AND expires_at > ?", (now, token_hash, kind, now))
+            conn.commit()
+            if cur.rowcount != 1:
+                return None
+            row = conn.execute("SELECT account_id, payload FROM web_tokens WHERE token_hash = ?", (token_hash,)).fetchone()
+        else:
+            row = conn.execute("SELECT account_id, payload FROM web_tokens WHERE token_hash = ? AND kind = ? AND "
+                               "used_at IS NULL AND expires_at > ?", (token_hash, kind, now)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    try:
+        payload = json.loads(row["payload"] or "{}")
+    except ValueError:
+        payload = {}
+    return {"account_id": row["account_id"], "payload": payload if isinstance(payload, dict) else {}}
+
+
+def db_web_account_by_google(sub: str):
+    conn = _web_db()
+    row = conn.execute("SELECT * FROM web_accounts WHERE google_sub = ?", (sub,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def db_web_link_google(account_id: int, sub: str, google_email: str) -> bool:
+    """Puts Google on an account (if it has none and no other account has this sub). True when it did."""
+    conn = _web_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM web_accounts WHERE google_sub = ? AND id != ?", (sub, account_id)).fetchone():
+            conn.rollback()
+            return False
+        cur = conn.execute("UPDATE web_accounts SET google_sub = ?, google_email = ?, google_linked_at = ? WHERE id = ? "
+                           "AND (google_sub IS NULL OR google_sub = ?)",
+                           (sub, google_email, _web_now(), account_id, sub))
+        conn.commit()
+        return cur.rowcount == 1
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def db_web_create_google_account(email: str, sub: str):
+    """(account_id, user_id) of a new account made by a Google sign-in: verified, no password; None if the email or
+    the sub was taken meanwhile."""
+    conn = _web_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM web_accounts WHERE email = ? OR google_sub = ?", (email, sub)).fetchone():
+            conn.rollback()
+            return None
+        now = _web_now()
+        cur = conn.execute(
+            "INSERT INTO web_accounts (email, pw_hash, user_id, created_at, email_verified_at, google_sub, google_email, "
+            "google_linked_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)",
+            (email, -(secrets.randbelow(1 << 62) + 1), now, now, sub, email, now))
+        account_id = cur.lastrowid
+        user_id = WEB_UID_BASE + account_id
+        conn.execute("UPDATE web_accounts SET user_id = ? WHERE id = ?", (user_id, account_id))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return None
+    finally:
+        conn.close()
+    db_web_mark_verified(account_id)   # the users row
+    return account_id, user_id
+
+
+def db_web_google_takeover(account_id: int, sub: str, google_email: str) -> bool:
+    """An account whose email was never confirmed, claimed by a Google sign-in that proves that mailbox: its password
+    is removed (whoever registered it can't log in any more), its sessions and links end, Google is put on it and the
+    email counts as confirmed. Such an account can't have orders, so nothing is lost. True when it did."""
+    conn = _web_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM web_accounts WHERE google_sub = ? AND id != ?", (sub, account_id)).fetchone():
+            conn.rollback()
+            return False
+        now = _web_now()
+        cur = conn.execute(
+            "UPDATE web_accounts SET pw_hash = NULL, pw_changed_at = ?, email_verified_at = ?, google_sub = ?, "
+            "google_email = ?, google_linked_at = ?, failed_logins = 0, locked_until = NULL "
+            "WHERE id = ? AND email_verified_at IS NULL AND google_sub IS NULL", (now, now, sub, google_email, now,
+                                                                                 account_id))
+        if cur.rowcount != 1:
+            conn.rollback()
+            return False
+        conn.execute("DELETE FROM web_sessions WHERE account_id = ?", (account_id,))
+        conn.execute("UPDATE web_tokens SET used_at = ? WHERE account_id = ? AND used_at IS NULL", (now, account_id))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+    db_web_mark_verified(account_id)   # the users row
+    return True
+
+
+def _google_mailbox(email: str, hd) -> bool:
+    """Google is the mailbox's own provider: Gmail, or a Google Workspace domain (the token's hd is the address's
+    domain). Then Google's proof equals the power of "Forgot your password?" for that address."""
+    domain = email.rsplit("@", 1)[-1]
+    return domain in _GOOGLE_MAILBOX_DOMAINS or (isinstance(hd, str) and hd.strip().lower() == domain)
+
+
+def _web_login_methods(account) -> dict:
+    """The ways this account can log in (the account page's "Ways to log in")."""
+    google = None
+    if account.get("google_sub"):
+        google = {"email": _web_mask_email(account.get("google_email")) if account.get("google_email") else ""}
+    tg_id = account.get("tg_id")
+    return {"password": bool(account.get("pw_hash")), "email": _web_account_email(account),
+            "email_verified": bool(account.get("email_verified_at")), "google": google,
+            "telegram": {"username": account.get("tg_username") or ""} if tg_id and tg_id == account["user_id"] else None}
+
+
+def _web_oauth_redirect(fragment: str):
+    """The only way out of a callback: back to this site (never a URL from the request)."""
+    from aiohttp import web
+    return web.Response(status=302, headers={"Location": _web_site_url() + "/#" + fragment, "Cache-Control": "no-store",
+                                             "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})
+
+
+def _web_oauth_cookie(resp, value: str = "", max_age: int = 0):
+    resp.set_cookie(_OAUTH_COOKIE, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="Lax")
+    return resp
+
+
+async def web_oauth_start(request):
+    """{provider: "google", intent: "login" | "link", password?}: the provider's URL to go to, and the state cookie.
+    "link" (from My account) needs the session, and the account's password when it has one."""
+    data = await _web_body(request)
+    ip = _web_client_ip(request)
+    if not _web_rate(f"oauth:start:{ip}", 20, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    if data.get("provider") != "google":
+        raise _WebError(400, "Unknown sign-in method.")
+    intent = data.get("intent") or "login"
+    if intent not in ("login", "link"):
+        raise _WebError(400, "Invalid request.")
+    account_id = None
+    if intent == "link":
+        account = _web_session(request)
+        if not _web_account_trusted(account):
+            raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
+        if account.get("google_sub"):
+            raise _WebError(409, "Google is already connected to your account.")
+        if not _web_rate(f"oauth:link:{account['id']}", 5, 3600):
+            raise _WebError(429, _WEB_TOO_MANY)
+        if account["pw_hash"]:   # a fresh proof before a new way into the account is added
+            password = data.get("password")
+            if not isinstance(password, str) or not password or len(password) > 200:
+                raise _WebError(403, "Enter your password to connect Google.")
+            if not _web_rate(f"oauth:linkpw:{account['id']}", 5, 900) or \
+                    not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
+                raise _WebError(403, "Your password is incorrect.")
+        account_id = account["id"]
+    cfg = _google_cfg()
+    state, verifier, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(48), secrets.token_urlsafe(24)
+    db_web_put_token(state, "oauth_state", _OAUTH_STATE_TTL, {"p": "google", "i": intent, "v": verifier, "n": nonce},
+                     account_id)
+    from urllib.parse import urlencode
+    url = cfg["auth"] + "?" + urlencode({
+        "client_id": cfg["client_id"], "redirect_uri": cfg["redirect"], "response_type": "code",
+        "scope": "openid email", "state": state, "nonce": nonce, "code_challenge": _pkce_challenge(verifier),
+        "code_challenge_method": "S256", "prompt": "select_account"})
+    return _web_oauth_cookie(_web_reply(request, {"ok": True, "url": url}), state, _OAUTH_STATE_TTL)
+
+
+async def _google_identity(code: str, verifier: str, nonce: str) -> dict:
+    """The verified claims for an authorization code (token endpoint + ID token checks)."""
+    cfg = _google_cfg()
+    r = await _oidc_http("POST", cfg["token"], headers={"Accept": "application/json"}, data={
+        "code": code, "client_id": cfg["client_id"], "client_secret": cfg["secret"], "redirect_uri": cfg["redirect"],
+        "grant_type": "authorization_code", "code_verifier": verifier})
+    if r.status_code >= 500 or r.status_code == 429:
+        raise _OidcError("unavailable", f"token endpoint answered {r.status_code}")
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code != 200 or not isinstance(body, dict) or not isinstance(body.get("id_token"), str):
+        raise _OidcError("failed", f"token endpoint answered {r.status_code} "
+                                   f"({str(body.get('error') if isinstance(body, dict) else '')[:40]})")
+    return await _oidc_verify(body["id_token"], jwks_url=cfg["jwks"], issuers=_GOOGLE_ISSUERS,
+                              client_id=cfg["client_id"], nonce=nonce)
+
+
+def _web_google_login(sub: str, email: str, hd, ip: str):
+    """(action, account_id, how) for a proven Google identity logging in, or _OidcError. action: 'login' (a session
+    at oauth_finish) or 'password' (the account's password once, then joined)."""
+    account = db_web_account_by_google(sub)
+    if account:
+        if (account["status"] or "active") != "active":
+            raise _OidcError("blocked")
+        if account.get("google_email") != email:
+            conn = _web_db()
+            conn.execute("UPDATE web_accounts SET google_email = ? WHERE id = ?", (email, account["id"]))
+            conn.commit()
+            conn.close()
+        return "login", account["id"], "existing"
+    account = db_web_account(email=email)
+    if account is None:
+        if os.environ.get("WEB_REGISTRATION", "1").strip() == "0":
+            raise _OidcError("closed")
+        invite = {e.strip().lower() for e in os.environ.get("WEB_INVITE_ONLY", "").split(",") if e.strip()}
+        if invite and email not in invite:
+            raise _OidcError("invite")
+        if not _web_rate(f"reg:ip:{ip}", 5, 3600):
+            raise _OidcError("busy")
+        created = db_web_create_google_account(email, sub)
+        if created is None:
+            raise _OidcError("failed", "account taken meanwhile")
+        return "login", created[0], "new"
+    if (account["status"] or "active") != "active":
+        raise _OidcError("blocked")
+    if account.get("google_sub"):        # this address's account has another Google account on it
+        raise _OidcError("taken")
+    if not account["email_verified_at"]:
+        if not db_web_google_takeover(account["id"], sub, email):
+            raise _OidcError("failed", "takeover refused")
+        return "login", account["id"], "unconfirmed account taken over"
+    if _google_mailbox(email, hd):
+        if not db_web_link_google(account["id"], sub, email):
+            raise _OidcError("taken")
+        _web_send_auth_email(email, *_web_email_text("google_added"), ip=ip)
+        return "login", account["id"], "joined"
+    return "password", account["id"], "password needed"
+
+
+async def web_google_callback(request):
+    """GET from Google (a top-level navigation): always a redirect back to this site, #oauth=<code> or
+    #login_error=<word>."""
+    ip = _web_client_ip(request)
+    if not _web_rate(f"oauth:cb:{ip}", 30, 3600):
+        return _web_oauth_redirect("login_error=busy")
+    state = request.query.get("state", "")
+    cookie = request.cookies.get(_OAUTH_COOKIE, "")
+    if not _WEB_TOKEN_RE.fullmatch(state) or not isinstance(cookie, str) or \
+            not hmac.compare_digest(cookie.encode(), state.encode()):
+        logger.info("web: google callback refused (state missing or not this browser's)")
+        return _web_oauth_redirect("login_error=expired")
+    taken = db_web_token_take(state, "oauth_state", use=True)
+    if not taken or taken["payload"].get("p") != "google":
+        logger.info("web: google callback refused (state expired or used)")
+        return _web_oauth_redirect("login_error=expired")
+    if request.query.get("error"):
+        return _web_oauth_redirect("login_error=cancelled")
+    code = request.query.get("code", "")
+    if not code or len(code) > 2048:
+        return _web_oauth_redirect("login_error=failed")
+    st = taken["payload"]
+    try:
+        claims = await _google_identity(code, st.get("v", ""), st.get("n", ""))
+        email = _web_norm_email(claims.get("email"))
+        if not email or claims.get("email_verified") not in (True, "true"):
+            raise _OidcError("unverified")
+        sub = claims["sub"]
+        if st.get("i") == "link":
+            account = db_web_account(account_id=taken["account_id"]) if taken["account_id"] else None
+            if not account or (account["status"] or "active") != "active":
+                raise _OidcError("blocked")
+            if not db_web_link_google(account["id"], sub, email):
+                raise _OidcError("taken")
+            if _web_account_email(account):
+                _web_send_auth_email(_web_account_email(account), *_web_email_text("google_added"), ip=ip)
+            action, account_id, how = "linked", account["id"], "linked from My account"
+        else:
+            action, account_id, how = _web_google_login(sub, email, claims.get("hd"), ip)
+    except _OidcError as e:
+        logger.info("web: google sign-in refused (%s: %s)", e.code, e.why)
+        return _web_oauth_redirect("login_error=" + e.code)
+    logger.info("web: google sign-in account #%s (%s) %s", account_id, _web_mask_email(email), how)
+    code_out = secrets.token_urlsafe(32)
+    db_web_put_token(code_out, "oauth_done", _OAUTH_PASSWORD_TTL if action == "password" else _OAUTH_DONE_TTL,
+                     {"a": action, "s": _web_hash_token(state), "sub": sub, "email": email}, account_id)
+    return _web_oauth_redirect("oauth=" + code_out)
+
+
+async def web_oauth_finish(request):
+    """{code, password?}: the hand-off code from #oauth=… (with the same browser's state cookie) → a session; or
+    {need_password, email} when the account's password is needed once to join Google to it."""
+    data = await _web_body(request)
+    ip = _web_client_ip(request)
+    if not _web_rate(f"oauth:finish:{ip}", 10, 60):
+        raise _WebError(429, _WEB_TOO_MANY)
+    expired = "This sign-in has expired. Please try again."
+    code = data.get("code")
+    taken = db_web_token_take(code, "oauth_done", use=False)
+    cookie = request.cookies.get(_OAUTH_COOKIE, "")
+    if not taken or not isinstance(cookie, str) or not cookie or \
+            not hmac.compare_digest(_web_hash_token(cookie).encode(), str(taken["payload"].get("s", "")).encode()):
+        raise _WebError(400, expired)
+    st = taken["payload"]
+    account = db_web_account(account_id=taken["account_id"]) if taken["account_id"] else None
+    if not account or (account["status"] or "active") != "active":
+        raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
+    action = st.get("a")
+    if action == "password":
+        email = _web_account_email(account) or ""
+        if not account["pw_hash"]:
+            raise _WebError(409, "Log in the way you usually do, then connect Google under My account.")
+        password = data.get("password")
+        if not isinstance(password, str) or not password or len(password) > 200:
+            return _web_reply(request, {"ok": False, "need_password": True, "email": email,
+                                        "error": "You already have an account with this email. Enter its password "
+                                                 "to connect Google."}, 409)
+        if not _web_rate(f"oauthpw:{_web_hash_token(code)}", 5, 3600) or \
+                not _web_rate(f"loginfail:{email}:{ip}", 5, 900, record=False) or \
+                not _web_rate(f"loginfail:{email}", 20, 900, record=False):
+            raise _WebError(429, _WEB_TOO_MANY)
+        _web_rate(f"loginfail:{email}:{ip}", 5, 900)
+        _web_rate(f"loginfail:{email}", 20, 900)
+        if not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
+            db_web_login_failed(account["id"])
+            raise _WebError(403, "That isn't this account's password.")
+        _web_login_give_back(email, ip)
+    if db_web_token_take(code, "oauth_done", use=True) is None:
+        raise _WebError(400, expired)
+    if action == "password":
+        if not db_web_link_google(account["id"], st.get("sub", ""), st.get("email", "")):
+            raise _WebError(409, "That Google account is already connected to another account here.")
+        if _web_account_email(account):
+            _web_send_auth_email(_web_account_email(account), *_web_email_text("google_added"), ip=ip)
+        logger.info("web: google sign-in account #%s joined after its password", account["id"])
+    if action == "linked":
+        return _web_oauth_cookie(_web_reply(request, {"ok": True, "linked": True,
+                                                      "message": "Google is now connected to your account."}))
+    db_web_login_ok(account["id"])
+    account = db_web_account(account_id=account["id"])
+    token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""), via="google")
+    return _web_oauth_cookie(_web_reply(request, _web_logged_in(request, account, token)))
+
+
+async def web_unlink(request):
+    """{provider: "google"}: disconnects Google, never the last way to log in (a password, or Telegram, must remain).
+    Google's other sessions end; this one stays."""
+    data = await _web_body(request)
+    account = _web_session(request)
+    if not _web_rate(f"unlink:{account['id']}", 10, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    if data.get("provider") != "google":
+        raise _WebError(400, "Unknown sign-in method.")
+    if not account.get("google_sub"):
+        return _web_reply(request, {"ok": True, "message": "Google isn't connected to your account."})
+    methods = _web_login_methods(account)
+    if not methods["password"] and not methods["telegram"]:
+        raise _WebError(409, "Set a password first, so you can still log in once Google is disconnected.")
+    conn = _web_db()
+    conn.execute("UPDATE web_accounts SET google_sub = NULL, google_email = NULL, google_linked_at = NULL WHERE id = ?",
+                 (account["id"],))
+    conn.execute("DELETE FROM web_sessions WHERE account_id = ? AND via = 'google' AND token_hash != ?",
+                 (account["id"], account["session_hash"]))
+    conn.commit()
+    conn.close()
+    if _web_account_email(account):
+        _web_send_auth_email(_web_account_email(account), *_web_email_text("google_removed"),
+                             ip=_web_client_ip(request))
+    logger.info("web: account #%s disconnected Google", account["id"])
+    return _web_reply(request, {"ok": True, "message": "Google was disconnected from your account."})
+
+
 _WEB_ROUTES = {
     ("POST", "register"): web_register,
     ("POST", "verify"): web_verify,
@@ -14413,6 +14979,11 @@ _WEB_ROUTES = {
     # web chat (1–2 Dec 2026): only with WEB_CHAT_ENABLED too
     ("GET", "chat"): lambda request: web_chat(request),
     ("POST", "chat_send"): lambda request: web_chat_send(request),
+    # login providers (1–2 Dec 2026): only with WEB_LOGIN_GOOGLE too
+    ("POST", "oauth_start"): web_oauth_start,
+    ("GET", "google_callback"): web_google_callback,
+    ("POST", "oauth_finish"): web_oauth_finish,
+    ("POST", "unlink"): web_unlink,
 }
 
 
@@ -14426,7 +14997,8 @@ async def http_web_api(request):
     if "bot" not in _WEB_BOT:
         _WEB_BOT["bot"] = getattr(request.app.get("application"), "bot", None)
     methods = {m for m, n in _WEB_ROUTES if n == name}
-    if not methods or (name in _WEB_CHAT_ROUTES and not _web_chat_enabled()):
+    if not methods or (name in _WEB_CHAT_ROUTES and not _web_chat_enabled()) or \
+            (name in _WEB_LOGIN_ROUTES and not _web_login_google_on()):
         raise web.HTTPNotFound()
     origin = request.headers.get("Origin")
     if origin and origin.rstrip("/") not in _web_allowed_origins() and not _web_same_origin(request, origin):
@@ -14483,7 +15055,7 @@ def _web_config() -> dict:
             "telegram": (os.environ.get("WEB_TELEGRAM_URL") or "https://t.me/MedicAccounts_chatbot").strip(),
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
             "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
-            "chat": _web_chat_enabled()}
+            "chat": _web_chat_enabled(), "login_google": _web_login_google_on()}
 
 
 def _web_public_shop_data() -> dict:
@@ -15570,11 +16142,14 @@ def _web_head_tags() -> str:
     return "\n".join(tags) + "\n"
 
 
+_WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.js")   # website only, put in <head>
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
     path = os.path.join(_WEB_DIR, "index.html")
-    chat_files = [os.path.join(_WEB_DIR, n) for n in ("web_chat.css", "web_chat.js")]   # 🌐 web chat widget
+    chat_files = [os.path.join(_WEB_DIR, n) for n in _WEB_PAGE_EXTRAS]   # 🌐 web chat widget, login providers
     mtime = (os.path.getmtime(path), *(os.path.getmtime(f) for f in chat_files if os.path.exists(f)))
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
     key = (mtime, config, _web_site_url())
@@ -15592,7 +16167,9 @@ def _web_page_html() -> str:
                  f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>\n" + _web_head_tags())
         # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
         # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
-        for name, tag in (("web_chat.css", "style"), ("web_chat.js", "script")):
+        # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
+        for name in _WEB_PAGE_EXTRAS:
+            tag = "style" if name.endswith(".css") else "script"
             fpath = os.path.join(_WEB_DIR, name)
             if os.path.exists(fpath):
                 with open(fpath, encoding="utf-8") as fh:

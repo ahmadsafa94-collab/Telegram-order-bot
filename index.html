@@ -5998,13 +5998,14 @@ function webDrawAuth(){
     h=note+'<div style="font-size:14px;margin-bottom:6px">Logged in as <strong id="waMe"></strong></div>'
       +(v?'<div style="font-size:12.5px;color:#16a34a;margin-bottom:12px">✅ Email confirmed</div>'
          :'<div style="font-size:13px;line-height:1.6;margin-bottom:10px">📧 Confirm your email to order: open the link we emailed you.</div><button class="btn" id="waResend" style="margin-bottom:10px">Send the link again</button>')
-      +(v?'<button class="btn sec" id="waOrders" style="margin-bottom:8px">📦 My Orders</button><button class="btn sec" id="waInbox" style="margin-bottom:12px">✉️ Messages</button>'
-         +'<div class="sl" style="margin-top:2px">Change password</div>'+webField('waOld','Current password','password','current-password')
+      +(v?'<button class="btn sec" id="waOrders" style="margin-bottom:8px">📦 My Orders</button><button class="btn sec" id="waInbox" style="margin-bottom:12px">✉️ Messages</button>':'')
+      +(v&&!(WEB_ME&&WEB_ME.methods&&WEB_ME.methods.password===false)?'<div class="sl" style="margin-top:2px">Change password</div>'+webField('waOld','Current password','password','current-password')
          +webField('waNew','New password (at least 8 characters)','password','new-password')
          +'<button class="btn" id="waChg" style="margin:10px 0 12px">Change password</button>':'')
       +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:4px 2px"></div>'
       +'<button class="btn sec" id="waOut" style="margin-bottom:8px">Log out</button><button class="btn sec" id="waOutAll">Log out on every device</button>';
   }
+  if(window.wlAuthHtml) h=wlAuthHtml(webAuthView,h);   // web_login.js: Google button, ways to log in
   b.innerHTML=h;
   const n=b.querySelector('.web-note'); if(n) n.textContent=webAuthNote;
   const me=document.getElementById('waMe'); if(me) me.textContent=(WEB_SESSION&&WEB_SESSION.email)||'';
@@ -6022,6 +6023,7 @@ function webDrawAuth(){
   };
   const o1=document.getElementById('waOut'); if(o1) o1.onclick=()=>webLogout(false);
   const o2=document.getElementById('waOutAll'); if(o2) o2.onclick=()=>webLogout(true);
+  if(window.wlAuthWire) wlAuthWire(webAuthView,b);
 }
 const webVal=id=>{ const e=document.getElementById(id); return e?e.value:''; };
 async function webAuthSubmit(){
@@ -6397,7 +6399,7 @@ function webRoute(){
   else if(hsh==='#orders') switchTab('pending');           // the link in our order emails
   else if(hsh==='#messages') webOpenInbox();
   else if(hsh==='#chat'&&window.webChatToggle&&WEB.chat) webChatToggle(true);
-  else return false;
+  else if(!(window.wlRoute&&wlRoute(hsh))) return false;   // web_login.js: #oauth=, #login_error=, #privacy
   try{ history.replaceState(null,'',location.pathname); }catch(e){}
   return true;
 }
