@@ -65,6 +65,7 @@ html.web .hdr .wt-acc{width:auto;padding:0 12px;gap:8px;font-weight:650;font-fam
 html.web .hdr .wt-acc span{display:none}
 html.web .hdr .wt-cart{background:rgba(232,196,106,.14);color:var(--d-gold)}
 html.web .hdr .wt-cart:hover{background:rgba(232,196,106,.24)}
+@media (max-width:640px){html.web .hdr .wt-cart{display:none}}
 html.web .hdr .ico-badge{top:2px;right:0;background:var(--d-badge);border:2px solid var(--d-dark);min-width:20px;height:20px;font-size:11px}
 html.web .wt-mnav{display:none;position:relative}
 html.web .wt-mnav summary{list-style:none;display:grid;place-items:center;width:44px;height:44px;border-radius:14px;color:#fff;cursor:pointer}
@@ -89,7 +90,7 @@ html.web .wt-eyebrow{display:inline-flex;align-items:center;gap:8px;padding:7px 
   color:#eef5f1;font-size:13px;font-weight:600;margin-bottom:18px}
 html.web .wt-dot{width:8px;height:8px;border-radius:50%;background:var(--d-gold);box-shadow:0 0 0 4px rgba(232,196,106,.25);flex:none}
 html.web .wt-hero h1{font-size:40px;line-height:1.03;font-weight:800;letter-spacing:-.045em;color:#fff;margin:0}
-html.web .wt-gold{color:var(--d-gold)}
+html.web .wt-gold{color:var(--d-gold);display:block}
 html.web .wt-lede{margin:14px 0 24px;font-size:16px;line-height:1.55;color:#cfe0d7;max-width:52ch}
 html.web .wt-search{position:relative;display:flex;align-items:center;gap:8px;max-width:580px;padding:6px 6px 6px 44px;border-radius:20px;
   background:rgba(255,255,255,.10);border:1.5px solid rgba(255,255,255,.26);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:0 20px 60px -24px rgba(0,0,0,.5)}
@@ -172,6 +173,7 @@ html.web .wt-prod-head{display:flex;gap:16px;align-items:flex-start;margin:28px 
 html.web .wt-prod-logo{flex:none;display:grid;place-items:center;width:64px;height:64px;border-radius:18px;background:#f6efe1;border:1px solid var(--d-line)}
 html.web .wt-prod-logo img{width:44px;height:44px;object-fit:contain}
 html.web .wt-prod-title{min-width:0}
+html.web .wt-sl-dup{display:none}
 html.web .wt-prod-title h2{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.1;margin:2px 0 0}
 html.web .wt-prod-title p{color:var(--d-mid);margin:6px 0 12px;max-width:640px;font-size:15px;line-height:1.5}
 html.web .wt-prod-meta{list-style:none;display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;padding:0;font-size:14px;font-weight:600;color:var(--d-ink)}
@@ -532,7 +534,8 @@ html.web .wc-row textarea{border-color:var(--d-line2)}
   html.web .wt-foot-brand{grid-column:auto}
   html.web #p3.on{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);column-gap:28px;align-items:start;max-width:1100px}
   html.web #p3>*{grid-column:1/-1;min-width:0}
-  html.web #p3>#pmGrid{grid-column:1;grid-row:3/span 3}
+  html.web #p3.on{grid-template-rows:auto auto auto auto auto 1fr}
+  html.web #p3>#pmGrid{grid-column:1;grid-row:3/7}
   html.web #p3>#discountBox{grid-column:2;grid-row:3}
   html.web #p3>#sumCard{grid-column:2;grid-row:4}
   html.web #p3>.btn.sec{grid-column:2;grid-row:5;align-self:start}

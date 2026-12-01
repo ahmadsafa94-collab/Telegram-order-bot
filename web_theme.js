@@ -231,6 +231,10 @@ function wtBuildHome(){
       +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+(fast?'Delivered within minutes':(c.id==='panel'?'iMD in minutes · others in 24–48 h':'Delivered within 24–48 hours'))+'</li>'
       +'<li>'+wtIc('check')+'Guaranteed for the full duration</li></ul></div></div>'),sec.firstChild);
   });
+  CATALOG.forEach(c=>{   // a group label that only repeats the category's name (Uptodate) under its head
+    const sl=document.querySelector('#cat-'+c.id+' > .sl');
+    if(sl&&sl.textContent.trim().toLowerCase()===String(c.name||'').toLowerCase()) sl.classList.add('wt-sl-dup');
+  });
   const pays=wtPays();
   const chip=x=>'<li class="wt-pchip">'+(x[1]?'<img src="'+wtEsc(x[1])+'" alt="" width="40" height="20" loading="lazy">':'')+wtEsc(x[0])+'</li>';
   p1.appendChild(wtEl('<section id="webPays" class="wt-trust" aria-label="Ways to pay and guarantees">'
