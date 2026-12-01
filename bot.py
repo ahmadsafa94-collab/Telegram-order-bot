@@ -14914,13 +14914,47 @@ _WEB_LIGHT_THEME = ("--tg-theme-bg-color:#ffffff;--tg-theme-secondary-bg-color:#
                     "--tg-theme-link-color:#0f766e;--tg-theme-section-bg-color:#ffffff;color-scheme:light")
 
 
+_WEB_BRAND = "Medic Accounts"
+_WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and many more), delivered fast by email, "
+                    "guaranteed for the full duration, with support on WhatsApp and Telegram.")
+
+
+def _web_head_tags() -> str:
+    """The website's <head> extras: favicon, description and Open Graph / Twitter tags with absolute URLs."""
+    site = _web_site_url()
+    esc = lambda v: (str(v).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;"))
+    image = f"{site}/img/og-image.jpg"
+    tags = [
+        '<meta name="color-scheme" content="light">',
+        '<meta name="theme-color" content="#ffffff">',
+        f'<meta name="description" content="{esc(_WEB_DESCRIPTION)}">',
+        '<link rel="icon" type="image/jpeg" href="/img/bot-icon.jpg">',
+        '<link rel="apple-touch-icon" href="/img/bot-icon.jpg">',
+        f'<link rel="canonical" href="{esc(site + "/")}">',
+        '<meta property="og:type" content="website">',
+        f'<meta property="og:site_name" content="{_WEB_BRAND}">',
+        f'<meta property="og:title" content="{_WEB_BRAND}">',
+        f'<meta property="og:description" content="{esc(_WEB_DESCRIPTION)}">',
+        f'<meta property="og:url" content="{esc(site)}">',
+        f'<meta property="og:image" content="{esc(image)}">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        f'<meta property="og:image:alt" content="{_WEB_BRAND}: official medical subscriptions, delivered fast">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{_WEB_BRAND}">',
+        f'<meta name="twitter:description" content="{esc(_WEB_DESCRIPTION)}">',
+        f'<meta name="twitter:image" content="{esc(image)}">',
+    ]
+    return "\n".join(tags) + "\n"
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
     path = os.path.join(_WEB_DIR, "index.html")
     mtime = os.path.getmtime(path)
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
-    key = (mtime, config)
+    key = (mtime, config, _web_site_url())
     if _WEB_PAGE_CACHE.get("key") != key:
         with open(path, encoding="utf-8") as fh:
             page = fh.read()
@@ -14928,9 +14962,14 @@ def _web_page_html() -> str:
         safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
         # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
-        block = (f"<script>window.__WEB__={safe};</script>\n"
-                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>")
+        # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
+        # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
+        # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
+        block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');</script>\n"
+                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>\n" + _web_head_tags())
         page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+        page = re.sub(r"<title>[^<]*</title>", "<title>" + _WEB_BRAND + "</title>", page, count=1)
+        page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(page.encode()).hexdigest()[:32] + '"')
     return _WEB_PAGE_CACHE["html"]
 
