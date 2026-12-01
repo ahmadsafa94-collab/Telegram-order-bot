@@ -10,7 +10,7 @@ const WC_GREETING='Hi! Ask me about our subscriptions, prices, payment or your o
 let wcOpen=false, wcMsgs=[], wcLast=0, wcPending=false, wcPendingSince=0, wcState='bot', wcLeft=null, wcTimer=null,
     wcLoaded=false, wcBusy=false, wcRetry=null, wcLocal=[], wcUnread=0, wcMax=1000;
 function webChatInit(){
-  if(!WEB||!WEB.chat) return;
+  if(!WEB||!WEB.chat||(WEB_ME&&WEB_ME.chat===false)) return;   // a Telegram login chats in Telegram (slice T)
   const b=document.createElement('button'); b.id='wcBtn'; b.type='button'; b.setAttribute('aria-label','Chat with us'); b.title='Chat with us';
   b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="wc-badge" id="wcBadge"></span>';
   b.onclick=()=>webChatToggle(true); document.body.appendChild(b);

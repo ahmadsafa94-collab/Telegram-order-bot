@@ -893,6 +893,9 @@ html.web .w-foot a:hover{text-decoration:underline}
   <button class="contact-row" id="freeRow" onclick="openReferral('free')">
     <span class="ci-i">🎁</span><span class="ci-t"><div class="ci-n">How to get accounts for free</div><div class="ci-s">Share your link and earn credits</div></span><span class="ci-c">›</span>
   </button>
+  <button class="contact-row" id="webSiteRow" style="display:none" onclick="openWebsite()">
+    <span class="ci-i">🌐</span><span class="ci-t"><div class="ci-n">Open the website</div><div class="ci-s">medicaccounts.app · already logged in as you</div></span><span class="ci-c">›</span>
+  </button>
   <button class="contact-row" onclick="openAnnouncements()">
     <span class="ci-i">📢</span><span class="ci-t"><div class="ci-n">Announcements</div><div class="ci-s">News from us</div></span><span class="ci-dot" id="annDot"></span><span class="ci-c">›</span>
   </button>
@@ -2327,6 +2330,21 @@ if(ADMIN_EDIT){
   // the Support tab becomes the admin's: customers' tickets, serials and coworkers
   document.getElementById('tkSub').textContent='Tickets raised by customers';
   document.getElementById('adminRows').style.display='block';
+}
+// 🌐 "Open the website" (slice T, 1–2 Dec 2026; only when the bot says so: SUBS_DATA.wl): a one-time link from the
+// bot that opens medicaccounts.app logged in as this Telegram customer (60 seconds, works once).
+if(!WEB_MODE&&SUBS_DATA&&SUBS_DATA.wl&&!ADMIN_EDIT&&!PREVIEW_CW){ const r=document.getElementById('webSiteRow'); if(r) r.style.display=''; }
+async function openWebsite(){
+  const reason=ordersUnavailableReason(); if(reason){ showToast(reason); return; }
+  try{
+    const resp=await fetch(withAuth('/api/web_handoff'),{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const d=await resp.json().catch(()=>({}));
+    if(resp.ok&&d.ok&&typeof d.url==='string'&&/^https:\/\/medicaccounts\.app\/#oauth=[A-Za-z0-9_-]{43}$/.test(d.url)){
+      try{ tg.openLink(d.url); }catch(e){ window.open(d.url,'_blank'); }
+      return;
+    }
+    showToast(d.error||'The website isn\'t available right now.');
+  }catch(e){ showToast('Network error — please try again.'); }
 }
 if(IS_COWORKER){
   document.querySelector('.credits-btn').style.display='none';
@@ -5953,6 +5971,7 @@ function webRestoreCart(){
 function webLoggedIn(d){   // a session from /login or /reset: kept, then the page reloads with this customer's data
   WEB_SESSION={uid:d.uid,tok:d.tok,email:d.email,verified:!!d.verified};
   webStore(WEB_SESSION_KEY,WEB_SESSION); webSaveCart();
+  if(d.message){ try{ sessionStorage.setItem('medic_web_note',String(d.message)); }catch(e){} }   // shown after the reload (web_login.js)
   try{ history.replaceState(null,'',location.pathname); }catch(e){}
   location.reload();
 }
