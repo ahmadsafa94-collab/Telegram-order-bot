@@ -12991,6 +12991,7 @@ def _web_db_init(conn) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS web_link_log (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER, "
         "old_user_id INTEGER, new_user_id INTEGER, at TEXT, counts_json TEXT)")
+    _web_chat_db_init(conn)   # 🌐 web chat (1–2 Dec 2026)
 
 
 def _web_db():
@@ -13177,6 +13178,10 @@ def db_web_prune() -> None:
     conn = _web_db()
     conn.execute("DELETE FROM web_sessions WHERE expires_at <= ?", (now,))
     conn.execute("DELETE FROM web_tokens WHERE expires_at <= ?", (_web_at(-7 * 86400),))
+    try:
+        db_web_chat_prune(conn)   # web chat: 90 days
+    except sqlite3.OperationalError:
+        pass
     conn.commit()
     conn.close()
 
@@ -13629,6 +13634,8 @@ _WEB_ORDER_EMAILS = {
     "replacement": ("New login details for order {o}", "", "you placed order {o} at medicaccounts.app"),
     "order_cancelled": ("Order {o} was cancelled", "", "you placed order {o} at medicaccounts.app"),
     "ticket_answer": ("Reply to your support ticket", "", "you sent us a support ticket"),
+    "chat_reply": ("You have a reply from Medic Accounts", "Our team replied to you in the chat on our website:",
+                   "you wrote to us in the chat at medicaccounts.app"),
     "message": ("New message from Medic Accounts", "You have a new message from our team:",
                 "you have an account at medicaccounts.app"),
 }
@@ -13640,8 +13647,8 @@ def _web_email_group(row) -> tuple:
     kind = row["kind"] if row["kind"] in _WEB_ORDER_EMAILS else "message"
     if kind in ("delivery", "replacement") and row["email_sent_at"]:
         kind = "delivery_updated"            # an edit (✏️ Edit delivery) of a login that was already emailed
-    if kind in ("message", "ticket_answer") or not row["order_id"]:
-        return ("message" if kind != "ticket_answer" else kind), None
+    if kind in ("message", "ticket_answer", "chat_reply") or not row["order_id"]:
+        return (kind if kind in ("ticket_answer", "chat_reply") else "message"), None
     return kind, int(row["order_id"])
 
 
@@ -13656,13 +13663,14 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
         bodies = ["For your security, the login details are not included in this email. Log in to the website to "
                   "see them under My Orders."]
     site = _web_site_url()
-    link = f"{site}/#orders"
+    link = f"{site}/#chat" if kind == "chat_reply" else f"{site}/#orders"   # web chat: back to the chat
     hello = f"Hello {name}," if name else "Hello,"
     reply = " If you have a question, just reply to this email." if _web_email_reply_to() else ""
     footer = f"You're receiving this email because {reason}.{reply}"
     bodies = [b.strip() for b in bodies if b and b.strip()]
-    text = (hello + "\n\n" + (intro + "\n\n" if intro else "") + "\n\n————————\n\n".join(bodies) +
-            f"\n\nSee your orders and messages any time: {link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
+    text = (hello + "\n\n" + (intro + "\n\n" if intro else "") + "\n\n————————\n\n".join(bodies)
+            + ("\n\nOpen the chat to answer: " if kind == "chat_reply" else "\n\nSee your orders and messages any time: ")
+            + f"{link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
     e = lambda s: _html.escape(s, quote=True)
     font = "font-family:Arial,Helvetica,sans-serif;"
     mono = "font-family:Menlo,Consolas,'Courier New',monospace;" if kind in _WEB_LOGIN_KINDS else font
@@ -13676,7 +13684,8 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
                     f'word-break:break-word">{e(b).replace(chr(10), "<br>")}</div></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px"><a href="{e(link)}" style="display:inline-block;'
                 f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
-                'padding:10px 18px;border-radius:6px">Open My Orders</a></td></tr>')
+                'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else "Open My Orders")
+                + '</a></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px;border-top:1px solid #e3e8ee;{font}font-size:12px;'
                 f'line-height:1.5;color:#6b7280">{e(footer)}<br>Medic Accounts · {e(site)}</td></tr>')
     html = ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
@@ -14255,6 +14264,8 @@ async def web_me(request):
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
         out["unread"] = _web_unread(user_id)
+        if _web_chat_enabled():
+            out["chat_unread"] = _web_chat_unread(user_id)
     return _web_reply(request, out)
 
 
@@ -14278,6 +14289,9 @@ _WEB_ROUTES = {
     ("POST", "cancel"): lambda request: web_cancel(request),
     ("GET", "inbox"): lambda request: web_inbox(request),
     ("POST", "inbox_read"): lambda request: web_inbox_read(request),
+    # web chat (1–2 Dec 2026): only with WEB_CHAT_ENABLED too
+    ("GET", "chat"): lambda request: web_chat(request),
+    ("POST", "chat_send"): lambda request: web_chat_send(request),
 }
 
 
@@ -14291,7 +14305,7 @@ async def http_web_api(request):
     if "bot" not in _WEB_BOT:
         _WEB_BOT["bot"] = getattr(request.app.get("application"), "bot", None)
     methods = {m for m, n in _WEB_ROUTES if n == name}
-    if not methods:
+    if not methods or (name in _WEB_CHAT_ROUTES and not _web_chat_enabled()):
         raise web.HTTPNotFound()
     origin = request.headers.get("Origin")
     if origin and origin.rstrip("/") not in _web_allowed_origins() and not _web_same_origin(request, origin):
@@ -14347,7 +14361,8 @@ def _web_config() -> dict:
     return {"whatsapp": _web_whatsapp(),
             "telegram": (os.environ.get("WEB_TELEGRAM_URL") or "https://t.me/MedicAccounts_chatbot").strip(),
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
-            "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024)}
+            "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
+            "chat": _web_chat_enabled()}
 
 
 def _web_public_shop_data() -> dict:
@@ -14703,7 +14718,7 @@ _WEB_ORDER_BUSY: set = set()   # web customers whose checkout is running (slice 
 # on, as before). Every customer-facing text here is shown with textContent on the page and escaped in emails.
 # ------------------------------------------------------------------
 WEB_INBOX_LIMIT = 100
-_WEB_INBOX_HIDDEN_KINDS = ("order_placed",)       # the chat texts of a web checkout: the site shows the Pay screen
+_WEB_INBOX_HIDDEN_KINDS = ("order_placed", "chat_reply")   # chat_reply: an owner's reply, shown in the web chat       # the chat texts of a web checkout: the site shows the Pay screen
 
 
 async def _web_ask_details(bot, user_id: int, order_id: int, fulfilment_id: int, item_id: str) -> None:
@@ -14829,7 +14844,10 @@ async def web_inbox(request):
     conn.close()
     messages = [{"id": r["id"], "kind": r["kind"] or "message", "order_id": r["order_id"], "text": r["body"] or "",
                  "at": r["created_at"] or "", "edited": bool(r["edited_at"]), "read": bool(r["read_at"])} for r in rows]
-    return _web_reply(request, {"ok": True, "messages": messages, "unread": _web_unread(account["user_id"])})
+    out = {"ok": True, "messages": messages, "unread": _web_unread(account["user_id"])}
+    if _web_chat_enabled():
+        out["chat_unread"] = _web_chat_unread(account["user_id"])
+    return _web_reply(request, out)
 
 
 async def web_inbox_read(request):
@@ -14898,6 +14916,486 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
     return _web_reply(request, {"ok": True, "order_id": order_id, "status": "awaiting_confirmation",
                                 "status_text": _WEB_STATUS_TEXT["awaiting_confirmation"],
                                 "missing_details": db_order_missing_details(order_id)})
+
+
+# ------------------------------------------------------------------
+# 🌐 WEB CHAT (owner, 1–2 Dec 2026): the AI chat on the website. Behind WEB_CHAT_ENABLED (and WEB_SHOP_ENABLED): off,
+# /api/web/chat, /api/web/chat_send and /api/webchat/* answer an unknown path's 404 and the page draws no button.
+# Browser → this shop (logged-in, email-confirmed web accounts only) → web_chat_messages; the support chatbot
+# (@MedicAccounts_chatbot, no public URL) PULLS the waiting turns with /api/webchat/pending (X-Api-Key, long poll) and
+# posts the answer, or the owner's reply, with /api/webchat/reply. Only text. An owner's reply is emailed (web_outbox
+# kind chat_reply) unless the customer had the chat open in the last minute; the AI's answers never are. After an owner
+# reply the chat stays with the owner until the owner taps ▶️ Bot continues (resume). Bodies are never logged.
+# ------------------------------------------------------------------
+WEB_CHAT_MAX_CHARS = 1000
+WEB_CHAT_PER_DAY_DEFAULT = 30          # customer messages per account per rolling 24 h (WEB_CHAT_PER_DAY)
+WEB_CHAT_DAILY_TOTAL_DEFAULT = 300     # customer messages on the whole website per rolling 24 h (WEB_CHAT_DAILY_TOTAL)
+WEB_CHAT_LEASE_SECONDS = 90            # a turn handed to the chatbot and not answered in this long is handed out again
+WEB_CHAT_DEBOUNCE_SECONDS = 1.5        # a burst of messages is one turn: the newest must be this old
+WEB_CHAT_MAX_AGE_SECONDS = 2 * 3600    # older unanswered messages are left to the owner (the watchdog told them)
+WEB_CHAT_SEEN_SECONDS = 60             # the panel open this recently: no email for an owner's reply
+WEB_CHAT_RETENTION_DAYS = 90
+WEB_CHAT_HISTORY = 30                  # messages of history each turn carries to the chatbot
+WEB_CHAT_PAGE = 100
+WEB_CHAT_TURNS_PER_CALL = 10
+_WEB_CHAT_LATE_TEXT = ("Our assistant can't answer right now. We've told our team; you'll get a reply here and by "
+                       "email. You can also reach us on WhatsApp.")
+_WEB_CHAT_DAY_LIMIT_TEXT = "You've reached today's limit for the assistant. Contact us on WhatsApp."
+_WEB_CHAT_BUSY_TEXT = "The assistant is busy today. Please contact us on WhatsApp."
+_WEB_CHAT_ROUTES = {"chat", "chat_send"}
+_WEB_CHAT_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_WEB_CHAT_WAKE: dict = {}
+_WEB_CHAT_ALERTED: dict = {}           # watchdog alerts: per account (1/h) and "assistant down" (1/30 min)
+
+
+def _web_chat_enabled() -> bool:
+    return _web_enabled() and _web_env_on("WEB_CHAT_ENABLED")
+
+
+def _web_chat_not_found():
+    """Flag off: exactly what an unknown path answers (returned, not raised, so route sweeps see a status)."""
+    from aiohttp import web
+    return web.Response(status=404, text="404: Not Found")
+
+
+def _web_chat_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, "") or default))
+    except ValueError:
+        return default
+
+
+def _wc_now() -> str:
+    """Times in web_chat_messages: UTC ISO with milliseconds (the 1.5 s debounce needs better than seconds)."""
+    return datetime.utcnow().isoformat(timespec="milliseconds")
+
+
+def _wc_at(seconds: float) -> str:
+    return (datetime.utcnow() + timedelta(seconds=seconds)).isoformat(timespec="milliseconds")
+
+
+def _web_chat_db_init(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS web_chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+        "role TEXT NOT NULL, body TEXT, client_id TEXT, reply_to INTEGER, created_at TEXT, claimed_at TEXT, "
+        "answered_at TEXT, read_at TEXT)")
+    conn.execute("CREATE INDEX IF NOT EXISTS web_chat_user ON web_chat_messages (user_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS web_chat_open ON web_chat_messages (role, answered_at)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_chat_client ON web_chat_messages (user_id, client_id) "
+                 "WHERE client_id IS NOT NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_chat_answer ON web_chat_messages (reply_to) "
+                 "WHERE role = 'bot' AND reply_to IS NOT NULL")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS web_chat_state (user_id INTEGER PRIMARY KEY, owner_since TEXT, waiting_since TEXT, "
+        "last_seen_at TEXT, late_turn INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0)")
+
+
+def _web_chat_wake() -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    event = _WEB_CHAT_WAKE.get(loop)
+    if event is not None:
+        event.set()
+
+
+def _web_chat_event() -> asyncio.Event:
+    loop = asyncio.get_running_loop()
+    event = _WEB_CHAT_WAKE.get(loop)
+    if event is None:
+        _WEB_CHAT_WAKE.clear()
+        event = _WEB_CHAT_WAKE[loop] = asyncio.Event()
+    return event
+
+
+def _web_chat_state(conn, user_id: int) -> dict:
+    row = conn.execute("SELECT * FROM web_chat_state WHERE user_id = ?", (int(user_id),)).fetchone()
+    return dict(row) if row else {"user_id": int(user_id), "owner_since": None, "waiting_since": None,
+                                  "last_seen_at": None, "late_turn": 0, "blocked": 0}
+
+
+def _web_chat_set_state(conn, user_id: int, **values) -> None:
+    conn.execute("INSERT OR IGNORE INTO web_chat_state (user_id) VALUES (?)", (int(user_id),))
+    for key, value in values.items():
+        if key not in ("owner_since", "waiting_since", "last_seen_at", "late_turn", "blocked"):
+            raise ValueError(key)
+        conn.execute(f"UPDATE web_chat_state SET {key} = ? WHERE user_id = ?", (value, int(user_id)))
+
+
+def _web_chat_state_name(state: dict) -> str:
+    return "admin" if state.get("owner_since") else ("waiting_admin" if state.get("waiting_since") else "bot")
+
+
+def _web_chat_clean(value):
+    """The customer's text: control characters out (new lines kept), at most two blank lines in a row. None if empty."""
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", value.replace("\r\n", "\n").replace("\r", "\n"))
+    value = re.sub(r"\n{3,}", "\n\n", value).strip()
+    return value or None
+
+
+def _web_chat_counts(conn, user_id: int) -> tuple:
+    """(this account's customer messages, the whole website's) in the last 24 hours: from the table, so a deploy
+    doesn't reset them."""
+    since = _wc_at(-86400)
+    mine = conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE user_id = ? AND role = 'customer' AND "
+                        "created_at > ?", (int(user_id), since)).fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE role = 'customer' AND created_at > ?",
+                         (since,)).fetchone()[0]
+    return mine, total
+
+
+def _web_chat_unread(user_id: int) -> int:
+    conn = _web_db()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE user_id = ? AND role IN ('bot', 'owner') "
+                            "AND read_at IS NULL", (int(user_id),)).fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0
+    finally:
+        conn.close()
+
+
+def _web_chat_admin_alert(text: str) -> None:
+    """A ⚠️ to the admin from this bot (the chatbot may be the one that is down). Fire and forget."""
+    bot = _WEB_BOT.get("bot")
+    if not bot or not ADMIN_CHAT_ID:
+        return
+
+    async def run():
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text[:4000])
+        except Exception:
+            logger.exception("web chat: could not alert the admin")
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+        _WEB_AUTH_TASKS.add(task)
+        task.add_done_callback(_WEB_AUTH_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
+def _web_chat_once(key: str) -> bool:
+    """True the first time `key` is seen (kept in bot_meta, so a deploy doesn't repeat an alert)."""
+    if db_get_meta(key):
+        return False
+    db_set_meta(key, _web_now())
+    return True
+
+
+def _web_chat_row(r) -> dict:
+    who = {"customer": "me", "bot": "bot", "owner": "admin"}.get(r["role"], "system")
+    return {"id": r["id"], "from": who, "text": r["body"] or "", "at": (r["created_at"] or "")[:19]}
+
+
+async def web_chat_send(request):
+    """POST {text, client_id}: one message from the customer to the assistant (1–1,000 characters, text only)."""
+    data = await _web_body(request)
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    text = _web_chat_clean(data.get("text"))
+    if text is None:
+        raise _WebError(400, "Write a message first.")
+    if len(text) > WEB_CHAT_MAX_CHARS:
+        raise _WebError(400, f"Messages can be at most {WEB_CHAT_MAX_CHARS:,} characters. Please shorten it.")
+    client_id = data.get("client_id")
+    if client_id is not None and (not isinstance(client_id, str) or not _WEB_CHAT_CLIENT_ID_RE.fullmatch(client_id)):
+        raise _WebError(400, "Invalid request.")
+    per_day = _web_chat_int("WEB_CHAT_PER_DAY", WEB_CHAT_PER_DAY_DEFAULT)
+    total_cap = _web_chat_int("WEB_CHAT_DAILY_TOTAL", WEB_CHAT_DAILY_TOTAL_DEFAULT)
+    conn = _web_db()
+    try:
+        if client_id:   # a retry of a send that did arrive: the same message, not a second one
+            row = conn.execute("SELECT id FROM web_chat_messages WHERE user_id = ? AND client_id = ?",
+                               (user_id, client_id)).fetchone()
+            if row is not None:
+                mine, _ = _web_chat_counts(conn, user_id)
+                return _web_reply(request, {"ok": True, "id": row["id"], "left_today": max(0, per_day - mine)})
+        state = _web_chat_state(conn, user_id)
+        if state["blocked"]:
+            raise _WebError(403, "The chat isn't available for your account. Please contact us on WhatsApp.")
+        if not _web_rate(f"chat:3s:{user_id}", 1, 3) or not _web_rate(f"chat:1m:{user_id}", 6, 60):
+            raise _WebError(429, "You're sending messages too quickly. Please wait a moment.")
+        mine, total = _web_chat_counts(conn, user_id)
+        if mine >= per_day:
+            if _web_chat_once(f"webchat_cap:{user_id}:{_web_now()[:10]}"):
+                logger.info("web chat: account %s reached the daily limit (%d)", user_id, per_day)
+                _web_chat_admin_alert(f"🌐⏸ Website chat: {account['email']} reached today's limit of {per_day} "
+                                      "messages to the assistant. They were told to contact us on WhatsApp.")
+            raise _WebError(429, _WEB_CHAT_DAY_LIMIT_TEXT)
+        handed_over = bool(state["owner_since"] or state["waiting_since"])   # open hand-overs keep working
+        if total >= total_cap and not handed_over:
+            if _web_chat_once(f"webchat_total:100:{_web_now()[:10]}"):
+                _web_chat_admin_alert(f"⚠️ Website chat: the daily limit of {total_cap} customer messages "
+                                      "(WEB_CHAT_DAILY_TOTAL) is reached. New messages are told to use WhatsApp; open "
+                                      "hand-overs keep working.")
+            raise _WebError(429, _WEB_CHAT_BUSY_TEXT)
+        try:
+            cur = conn.execute("INSERT INTO web_chat_messages (user_id, role, body, client_id, created_at) "
+                               "VALUES (?, 'customer', ?, ?, ?)", (user_id, text, client_id or None, _wc_now()))
+        except sqlite3.IntegrityError:   # the same client_id at the same moment: the first one counts
+            row = conn.execute("SELECT id FROM web_chat_messages WHERE user_id = ? AND client_id = ?",
+                               (user_id, client_id)).fetchone()
+            return _web_reply(request, {"ok": True, "id": row["id"] if row else None,
+                                        "left_today": max(0, per_day - mine)})
+        conn.commit()
+        new_id = cur.lastrowid
+    finally:
+        conn.close()
+    if total + 1 >= total_cap * 0.8 and _web_chat_once(f"webchat_total:80:{_web_now()[:10]}"):
+        _web_chat_admin_alert(f"⚠️ Website chat: 80% of the daily limit of {total_cap} customer messages "
+                              "(WEB_CHAT_DAILY_TOTAL) is used.")
+    logger.info("web chat: message #%s from account %s", new_id, user_id)
+    _web_chat_wake()
+    return _web_reply(request, {"ok": True, "id": new_id, "left_today": max(0, per_day - mine - 1)})
+
+
+async def web_chat(request):
+    """GET ?after=<id>&seen=1: this customer's chat (after `after`, else the last 100), whether an answer is on the
+    way, who is answering (bot / waiting_admin / admin), the unread count and the messages left today. seen=1 (the
+    panel is open) marks the answers read."""
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    try:
+        after = int(request.query.get("after") or 0)
+    except ValueError:
+        raise _WebError(400, "Invalid request.")
+    seen = request.query.get("seen") == "1"
+    conn = _web_db()
+    try:
+        if after > 0:
+            rows = conn.execute("SELECT * FROM web_chat_messages WHERE user_id = ? AND id > ? ORDER BY id LIMIT ?",
+                                (user_id, after, WEB_CHAT_PAGE)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM web_chat_messages WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                                (user_id, WEB_CHAT_PAGE)).fetchall()[::-1]
+        state = _web_chat_state(conn, user_id)
+        late = _wc_at(-WEB_CHAT_LEASE_SECONDS)
+        pending = conn.execute(
+            "SELECT 1 FROM web_chat_messages m WHERE user_id = ? AND role = 'customer' AND answered_at IS NULL AND "
+            "created_at > ? AND NOT EXISTS (SELECT 1 FROM web_chat_messages s WHERE s.user_id = m.user_id AND "
+            "s.id > m.id AND s.role IN ('system', 'owner')) LIMIT 1", (user_id, late)).fetchone() is not None
+        if seen:
+            now = _wc_now()
+            conn.execute("UPDATE web_chat_messages SET read_at = ? WHERE user_id = ? AND role != 'customer' AND "
+                         "read_at IS NULL", (now, user_id))
+            _web_chat_set_state(conn, user_id, last_seen_at=now)
+            conn.commit()
+        mine, _ = _web_chat_counts(conn, user_id)
+    finally:
+        conn.close()
+    per_day = _web_chat_int("WEB_CHAT_PER_DAY", WEB_CHAT_PER_DAY_DEFAULT)
+    return _web_reply(request, {
+        "ok": True, "messages": [_web_chat_row(r) for r in rows], "pending": pending and not state["owner_since"],
+        "state": _web_chat_state_name(state), "unread": _web_chat_unread(user_id),
+        "left_today": max(0, per_day - mine), "max_chars": WEB_CHAT_MAX_CHARS})
+
+
+# --- the chatbot's side (X-Api-Key) ------------------------------------------------------------------------------
+
+def _web_chat_turns(limit: int = WEB_CHAT_TURNS_PER_CALL) -> tuple:
+    """(turns to hand out now, whether some messages are waiting for their burst to end). A turn is one account's
+    unanswered customer messages; never one whose previous turn is still with the chatbot (its answer comes first)."""
+    now, lease = _wc_now(), _wc_at(-WEB_CHAT_LEASE_SECONDS)
+    oldest, settled = _wc_at(-WEB_CHAT_MAX_AGE_SECONDS), _wc_at(-WEB_CHAT_DEBOUNCE_SECONDS)
+    conn = _web_db()
+    try:
+        users = conn.execute(
+            "SELECT user_id, MAX(created_at) AS newest FROM web_chat_messages WHERE role = 'customer' AND "
+            "answered_at IS NULL AND created_at > ? GROUP BY user_id ORDER BY MIN(id)", (oldest,)).fetchall()
+        turns, young = [], False
+        for u in users:
+            if len(turns) >= limit:
+                break
+            user_id = u["user_id"]
+            rows = conn.execute("SELECT id, body, claimed_at FROM web_chat_messages WHERE user_id = ? AND role = "
+                                "'customer' AND answered_at IS NULL AND created_at > ? ORDER BY id",
+                                (user_id, oldest)).fetchall()
+            if any(r["claimed_at"] and r["claimed_at"] > lease for r in rows):
+                continue                                      # with the chatbot now
+            if u["newest"] > settled:
+                young = True
+                continue                                      # the customer may still be typing the next line
+            state = _web_chat_state(conn, user_id)
+            if state["blocked"]:
+                continue
+            account = db_web_account(user_id=user_id)
+            if not account:
+                continue
+            history = conn.execute("SELECT role, body, created_at FROM web_chat_messages WHERE user_id = ? "
+                                   "ORDER BY id DESC LIMIT ?", (user_id, WEB_CHAT_HISTORY)).fetchall()[::-1]
+            ids = [r["id"] for r in rows]
+            conn.execute(f"UPDATE web_chat_messages SET claimed_at = ? WHERE id IN ({','.join('?' * len(ids))})",
+                         (now, *ids))
+            turns.append({
+                "user_id": user_id, "turn_id": ids[-1], "new": [r["body"] or "" for r in rows],
+                "history": [{"role": h["role"], "text": h["body"] or "", "at": (h["created_at"] or "")[:19]}
+                            for h in history],
+                "name": (account.get("name") or "").strip()[:80], "email": account["email"],
+                "state": _web_chat_state_name(state), "paused": bool(state["owner_since"]),
+                "waiting_admin": bool(state["waiting_since"]), "methods": sorted(WEB_PAYMENT_METHODS)})
+        conn.commit()
+        return turns, young
+    finally:
+        conn.close()
+
+
+async def http_webchat_pending(request):
+    """GET ?wait=<0-25>: the website chats waiting for an answer (at most 10), each claimed for 90 s. Holds the
+    request up to `wait` seconds until one comes in (long poll; nothing to do = {"turns": []})."""
+    from aiohttp import web
+    if not _web_chat_enabled():
+        return _web_chat_not_found()
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        wait = min(max(float(request.query.get("wait", "0")), 0.0), 25.0)
+    except ValueError:
+        return web.json_response({"error": "wait must be a number"}, status=400)
+    deadline = time.monotonic() + wait
+    while True:
+        event = _web_chat_event()
+        event.clear()
+        turns, young = _web_chat_turns()
+        left = deadline - time.monotonic()
+        if turns or left <= 0:
+            return web.json_response({"turns": turns})
+        try:
+            await asyncio.wait_for(event.wait(), timeout=min(left, 0.3) if young else left)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def http_webchat_reply(request):
+    """POST {user_id, turn_id?, from: bot|owner|system, text, handoff?, resume?}: the chatbot's answer to a turn
+    (text empty: the turn is only marked answered, e.g. relayed to the owner), the owner's reply (emailed unless the
+    customer has the chat open; the bot then stays quiet in that chat until resume), or ▶️ Bot continues (resume)."""
+    from aiohttp import web
+    if not _web_chat_enabled():
+        return _web_chat_not_found()
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+        user_id = int(body["user_id"])
+        who = str(body.get("from") or "bot")
+        text = body.get("text") or ""
+        turn_id = body.get("turn_id")
+        turn_id = int(turn_id) if turn_id not in (None, "") else None
+        if not isinstance(text, str):
+            raise ValueError("text")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return web.json_response({"error": "invalid request body"}, status=400)
+    if who not in ("bot", "owner", "system"):
+        return web.json_response({"error": "from must be bot, owner or system"}, status=400)
+    if not is_web_user(user_id) or db_web_account(user_id=user_id) is None:
+        return web.json_response({"error": "not a website customer"}, status=400)
+    text = (_web_chat_clean(text) or "")[:4000]
+    resume, handoff = body.get("resume") is True, body.get("handoff") is True
+    if not text and turn_id is None and not resume:
+        return web.json_response({"error": "nothing to do"}, status=400)
+    now = _wc_now()
+    new_id, duplicate, email = None, False, None
+    conn = _web_db()
+    try:
+        if turn_id is not None and conn.execute(
+                "SELECT 1 FROM web_chat_messages WHERE id = ? AND user_id = ? AND role = 'customer'",
+                (turn_id, user_id)).fetchone() is None:
+            return web.json_response({"error": "turn_id is not this customer's message"}, status=400)
+        if text:
+            try:
+                cur = conn.execute("INSERT INTO web_chat_messages (user_id, role, body, reply_to, created_at) "
+                                   "VALUES (?, ?, ?, ?, ?)",
+                                   (user_id, who, text, turn_id if who == "bot" else None, now))
+                new_id = cur.lastrowid
+            except sqlite3.IntegrityError:
+                duplicate = True                       # this turn was already answered (a retried post): shown once
+        if turn_id is not None:
+            conn.execute("UPDATE web_chat_messages SET answered_at = ? WHERE user_id = ? AND role = 'customer' AND "
+                         "id <= ? AND answered_at IS NULL", (now, user_id, turn_id))
+        state = _web_chat_state(conn, user_id)
+        if who == "owner" and text:
+            conn.execute("UPDATE web_chat_messages SET answered_at = ? WHERE user_id = ? AND role = 'customer' AND "
+                         "answered_at IS NULL", (now, user_id))
+            _web_chat_set_state(conn, user_id, owner_since=state["owner_since"] or now, waiting_since=None)
+            seen = state["last_seen_at"] and state["last_seen_at"] > _wc_at(-WEB_CHAT_SEEN_SECONDS)
+            email = "none" if seen else "queued"
+            with web_event("chat_reply"):
+                conn.commit()
+                db_web_outbox_add(user_id, "webchat", text, email_state=email)
+        if who == "bot" and handoff and not duplicate and not state["waiting_since"]:
+            _web_chat_set_state(conn, user_id, waiting_since=now)
+        if resume:
+            _web_chat_set_state(conn, user_id, owner_since=None, waiting_since=None)
+        conn.commit()
+        state = _web_chat_state(conn, user_id)
+    finally:
+        conn.close()
+    logger.info("web chat: %s %s for account %s%s%s", who, "answer" if text else "mark", user_id,
+                " (resume)" if resume else "", f" (email {email})" if email else "")
+    return web.json_response({"ok": True, "id": new_id, "duplicate": duplicate, "state": _web_chat_state_name(state)})
+
+
+async def web_chat_watchdog_job(context) -> None:
+    """Every 30 s: a customer message the assistant hasn't answered in 90 s (the chatbot is down or very slow) gets one
+    line saying our team was told, and the admin one ⚠️ from this bot (per account at most hourly; "the chatbot may be
+    down" at most every 30 minutes)."""
+    if not _web_chat_enabled():
+        return
+    try:
+        await _web_chat_watchdog(context.bot)
+    except Exception:
+        logger.exception("web chat: watchdog failed")
+
+
+async def _web_chat_watchdog(bot) -> int:
+    late, oldest = _wc_at(-WEB_CHAT_LEASE_SECONDS), _wc_at(-WEB_CHAT_MAX_AGE_SECONDS)
+    conn = _web_db()
+    try:
+        rows = conn.execute(
+            "SELECT m.user_id, MAX(m.id) AS last_id, COUNT(*) AS n FROM web_chat_messages m LEFT JOIN web_chat_state s "
+            "ON s.user_id = m.user_id WHERE m.role = 'customer' AND m.answered_at IS NULL AND m.created_at <= ? AND "
+            "m.created_at > ? GROUP BY m.user_id HAVING MAX(m.id) > COALESCE(MAX(s.late_turn), 0)",
+            (late, oldest)).fetchall()
+        told = []
+        for r in rows:
+            conn.execute("INSERT INTO web_chat_messages (user_id, role, body, created_at) VALUES (?, 'system', ?, ?)",
+                         (r["user_id"], _WEB_CHAT_LATE_TEXT, _wc_now()))
+            _web_chat_set_state(conn, r["user_id"], late_turn=r["last_id"])
+            told.append(r["user_id"])
+        conn.commit()
+    finally:
+        conn.close()
+    if not told:
+        return 0
+    logger.warning("web chat: %d chat(s) not answered within %ds", len(told), WEB_CHAT_LEASE_SECONDS)
+    now = time.monotonic()
+    emails = []
+    for user_id in told:
+        if now - _WEB_CHAT_ALERTED.get(user_id, -1e9) >= 3600:
+            _WEB_CHAT_ALERTED[user_id] = now
+            account = db_web_account(user_id=user_id)
+            emails.append(account["email"] if account else f"web #{user_id - WEB_UID_BASE}")
+    if emails and bot and ADMIN_CHAT_ID and now - _WEB_CHAT_ALERTED.get("down", -1e9) >= 1800:
+        _WEB_CHAT_ALERTED["down"] = now
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+                "⚠️ Website chat: the assistant didn't answer " + ", ".join(emails[:10])
+                + (f" and {len(emails) - 10} more" if len(emails) > 10 else "")
+                + f" within {WEB_CHAT_LEASE_SECONDS} s (the chatbot may be down). They were told our team will reply "
+                "in the chat and by email. Once the chatbot is back you can answer from its alerts; meanwhile use "
+                "WhatsApp or 👤 Find Customer → 💬 Message."))
+        except Exception:
+            logger.exception("web chat: could not alert the admin about late answers")
+    return len(told)
+
+
+def db_web_chat_prune(conn) -> None:
+    conn.execute("DELETE FROM web_chat_messages WHERE created_at < ?", (_wc_at(-WEB_CHAT_RETENTION_DAYS * 86400),))
+    conn.execute("DELETE FROM web_chat_state WHERE user_id NOT IN (SELECT DISTINCT user_id FROM web_chat_messages) "
+                 "AND blocked = 0")
 
 
 # --- the website itself: / and /img/<name>, only with WEB_SHOP_ENABLED --------------------------------------------
@@ -19974,6 +20472,9 @@ def build_api_app(application):
     api_app.router.add_get("/api/customer_chat", http_customer_chat)
     api_app.router.add_get("/api/assist_events", http_assist_events)
     api_app.router.add_post("/api/assist_reply", http_assist_reply)
+    # 🌐 web chat (1–2 Dec 2026): the support chatbot pulls website chats and posts answers; 404 unless WEB_CHAT_ENABLED
+    api_app.router.add_get("/api/webchat/pending", http_webchat_pending)
+    api_app.router.add_post("/api/webchat/reply", http_webchat_reply)
     api_app.router.add_post("/api/renewal_request", http_renewal_request)
     api_app.router.add_post("/api/edit_order_details", http_edit_order_details)
     api_app.router.add_get("/api/renewal_updates", http_renewal_updates)
@@ -29312,6 +29813,8 @@ def main():
         app.job_queue.run_repeating(automation_push_job, interval=60, first=45, name="automation_push")
         # 🌐 web shop: emails what was captured for web customers (nothing to do until a web account exists)
         app.job_queue.run_repeating(web_email_job, interval=20, first=40, name="web_email")
+        # 🌐 web chat: a website message the assistant hasn't answered in 90 s (nothing to do while WEB_CHAT_ENABLED is off)
+        app.job_queue.run_repeating(web_chat_watchdog_job, interval=30, first=60, name="web_chat_watchdog")
         # unpaid promo-priced orders are cancelled once, at the promo's end (owner, 26 Nov 2026); a start after the
         # end runs it once to catch up
         schedule_promo_end(app.job_queue)
