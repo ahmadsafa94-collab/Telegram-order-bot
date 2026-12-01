@@ -642,150 +642,7 @@ body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on sh
 .up-saved-row .t{flex:1;min-width:0}
 .up-saved-row .p{font-weight:750}
 .up-saved-row .x{border:none;background:rgba(248,113,113,.15);color:#ef4444;border-radius:50%;width:26px;height:26px;cursor:pointer}
-/* ══ 🌐 The website's own look (owner, 1 Dec 2026): everything below is under html.web, a class only the website
-   sets (bot.py's _web_page_html, before anything is drawn). The Telegram Mini App never has it: unchanged. ══ */
-html.web{--w-ink:#111827;--w-muted:#4b5563;--w-teal:#0d9488;--w-teal-d:#0f766e;--w-line:#e5e7eb;--w-soft:#f0fdfa;
-  --w-sh:0 1px 2px rgba(15,23,42,.05),0 4px 16px rgba(15,23,42,.06);--w-sh-h:0 2px 4px rgba(15,23,42,.06),0 12px 28px rgba(15,23,42,.10)}
-html.web body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:var(--w-ink)}
-html.web #catLanding{display:none!important}
-html.web .hdr-title p{color:var(--w-muted)}
-/* the catalogue page: hero, catalogue, offers, How it works, footer (order works on phones and computers) */
-html.web #p1.on{display:grid;grid-template-columns:minmax(0,1fr);align-content:start}
-html.web #p1>*{min-width:0}
-html.web #webHero{order:0}
-html.web #webCatalog{order:1}
-html.web #p1>.search-wrap{order:2}
-html.web #tabs{order:3}
-html.web #tabsMore{order:4}
-html.web #catSec{order:5}
-html.web #searchResults{order:6}
-html.web #adBannerWrap{order:7;margin:22px 0 0}
-html.web #adBannerWrap:empty{display:none}
-html.web #webPays{order:7}
-html.web .w-pays{margin:18px 0 0;padding:14px 14px 12px;border:1px solid var(--w-line);border-radius:18px;background:#fff;box-shadow:var(--w-sh)}
-html.web .w-pays h3{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--w-muted);margin:0 2px 10px}
-html.web .w-pay-list{display:flex;flex-wrap:wrap;gap:8px}
-html.web .w-pay{display:inline-flex;align-items:center;gap:7px;padding:6px 11px 6px 7px;border-radius:99px;background:#f9fafb;border:1px solid var(--w-line);
-  font-size:12.5px;font-weight:600;color:var(--w-ink);white-space:nowrap}
-html.web .w-pay img{height:20px;width:auto;max-width:46px;border-radius:5px;object-fit:contain}
-html.web .w-pay i{font-style:normal;width:22px;height:22px;border-radius:6px;background:var(--w-soft);display:inline-flex;align-items:center;justify-content:center;font-size:13px;color:var(--w-teal-d);font-weight:800}
-html.web #webHow{order:8}
-html.web #webFoot{order:9}
-html.web .w-hero{position:relative;overflow:hidden;border-radius:22px;padding:18px 17px 16px;margin:2px 0 4px;
-  background:radial-gradient(120% 90% at 100% 0%,#ccfbf1 0%,rgba(204,251,241,0) 60%),linear-gradient(180deg,#f0fdfa 0%,#ffffff 100%);
-  border:1px solid #d5f5ef}
-html.web .w-hero h2{font-size:24px;line-height:1.14;font-weight:800;letter-spacing:-.02em;color:var(--w-ink);text-wrap:balance}
-html.web .w-hero h2 span{color:var(--w-teal-d)}
-html.web .w-hero .w-sub{font-size:13.5px;line-height:1.45;color:var(--w-muted);margin-top:7px}
-html.web .w-trust{list-style:none;display:flex;flex-direction:column;gap:6px;margin:12px 0 14px}
-html.web .w-trust li{display:flex;align-items:center;gap:9px;font-size:13px;font-weight:600;color:var(--w-ink)}
-html.web .w-ic{flex:0 0 20px;width:20px;height:20px;border-radius:50%;background:var(--w-teal);display:inline-flex;align-items:center;justify-content:center}
-html.web .w-ic svg{width:12px;height:12px}
-html.web .w-cta{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;font:inherit;
-  font-size:15px;font-weight:700;color:#fff;background:var(--w-teal);border-radius:14px;padding:12px 22px;width:100%;
-  box-shadow:0 6px 18px rgba(13,148,136,.28);transition:background .15s,transform .15s}
-html.web .w-cta:hover{background:var(--w-teal-d)}
-html.web .w-cta:active{transform:translateY(1px)}
-html.web .w-cta:focus-visible,html.web #tabs .tab:focus-visible,html.web #tabsMore .tab:focus-visible{outline:3px solid #99f6e4;outline-offset:2px}
-html.web .w-head{margin:20px 2px 10px;scroll-margin-top:76px}
-html.web .w-head h2{font-size:20px;font-weight:800;letter-spacing:-.015em;color:var(--w-ink)}
-html.web .w-head p{font-size:13.5px;color:var(--w-muted);margin-top:3px}
-html.web .search-wrap input{background:#fff;border:1px solid var(--w-line);box-shadow:none;font-size:14px}
-html.web .search-wrap input:focus{border-color:var(--w-teal);box-shadow:0 0 0 3px rgba(13,148,136,.15)}
-/* category cards: logo, name and the starting price */
-html.web #tabs,html.web #tabsMore{gap:10px}
-html.web #tabs .tab,html.web #tabsMore .tab{background:#fff;color:var(--w-ink);border:1px solid var(--w-line);box-shadow:var(--w-sh);
-  border-radius:18px;transition:box-shadow .15s,border-color .15s,transform .15s}
-html.web #tabs .tab{padding:14px 6px 12px;gap:7px}
-html.web #tabsMore .tab{flex-direction:column;gap:4px;padding:12px 8px}
-html.web .tab .w-from{display:block;font-size:12px;font-weight:600;color:var(--w-muted);letter-spacing:0}
-html.web .tab .w-from b{color:var(--w-teal-d);font-weight:800}
-html.web .tab.active{background:var(--w-soft);border-color:var(--w-teal);box-shadow:inset 0 0 0 1px var(--w-teal)}
-html.web .tab.active .w-from{color:var(--w-teal-d)}
-@media (hover:hover){html.web #tabs .tab:hover,html.web #tabsMore .tab:hover{box-shadow:var(--w-sh-h);border-color:#99f6e4;transform:translateY(-1px)}}
-/* How it works */
-html.web #webHow{margin-top:8px}
-html.web .w-steps{list-style:none;display:grid;gap:10px}
-html.web .w-step{display:flex;gap:13px;align-items:flex-start;background:#fff;border:1px solid var(--w-line);border-radius:18px;padding:14px;box-shadow:var(--w-sh)}
-html.web .w-step-ic{position:relative;flex:0 0 44px;height:44px;border-radius:14px;background:var(--w-soft);display:flex;align-items:center;justify-content:center;color:var(--w-teal-d)}
-html.web .w-step-ic svg{width:22px;height:22px}
-html.web .w-step-n{position:absolute;top:-6px;left:-6px;width:20px;height:20px;border-radius:50%;background:var(--w-teal);color:#fff;font-size:11px;font-weight:800;
-  display:flex;align-items:center;justify-content:center;border:2px solid #fff}
-html.web .w-step h3{font-size:15px;font-weight:700;color:var(--w-ink);line-height:1.3}
-html.web .w-step p{font-size:13px;line-height:1.5;color:var(--w-muted);margin-top:3px}
-html.web .w-foot{margin:26px 2px 6px;padding-top:16px;border-top:1px solid var(--w-line);font-size:12.5px;color:var(--w-muted);
-  display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:space-between}
-html.web .w-foot a{color:var(--w-teal-d);font-weight:600;text-decoration:none}
-html.web .w-foot a:hover{text-decoration:underline}
-/* ── computers (≥ 900 px): a centred 1100 px container, the tab bar as the top navigation, centred sheets ── */
-@media (min-width:900px){
-  html.web{--tabh:0px}
-  html.web body{padding-bottom:110px}
-  html.web .hdr{box-shadow:0 1px 0 var(--w-line)}
-  html.web .hdr-top{max-width:1100px;margin:0 auto;padding:12px 24px;min-height:64px}
-  html.web .page{max-width:1100px;margin:0 auto;padding:24px}
-  html.web .page:not(#p1){max-width:780px}   /* lists and forms read better narrower */
-  html.web #p1.on{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);column-gap:28px}
-  html.web #p1>*{grid-column:1/-1}
-  html.web #p1.on{row-gap:0}
-  html.web #webHero{grid-column:1;grid-row:1/span 2}
-  html.web #adBannerWrap{grid-column:2;grid-row:1;margin:0;align-self:end}
-  html.web #webPays{grid-column:2;grid-row:2;align-self:start;margin-top:16px}
-  html.web #p1:has(>#adBannerWrap:empty) #webHero{grid-row:1}
-  html.web #p1:has(>#adBannerWrap:empty) #webPays{grid-row:1;align-self:center;margin:0}
-  html.web .w-hero{padding:34px 34px 32px;border-radius:28px;margin:0}
-  html.web .w-ic{flex-basis:22px;width:22px;height:22px}
-  html.web .w-hero h2{font-size:37px;line-height:1.1}
-  html.web .w-hero .w-sub{font-size:16.5px;margin-top:12px;max-width:520px}
-  html.web .w-trust{gap:9px;margin:20px 0 24px}
-  html.web .w-trust li{font-size:15px}
-  html.web .w-cta{width:auto;padding:14px 28px;font-size:16px}
-  html.web .ad-slide .ad-title{font-size:15px}
-  html.web .ad-slide .ad-desc{font-size:12.5px}
-  html.web .w-head{margin:34px 2px 0;scroll-margin-top:90px}
-  html.web #webCatalog{grid-column:1;grid-row:3;align-self:end}
-  html.web #p1>.search-wrap{grid-column:2;grid-row:3;align-self:end;margin:0}
-  html.web #webHow .w-head{margin:44px 2px 16px}
-  html.web .w-head h2{font-size:26px}
-  html.web .w-head p{font-size:15px}
-  html.web #tabs,html.web #tabsMore{gap:16px}
-  html.web #tabs{padding-top:16px}
-  html.web #tabsMore{padding-top:16px}
-  html.web #tabs .tab{padding:26px 12px 22px;font-size:17px;gap:10px;border-radius:22px}
-  html.web #tabs .tab-logo{height:48px}
-  html.web #tabsMore .tab{padding:18px 12px;font-size:16px;border-radius:22px}
-  html.web .tab .w-from{font-size:14px}
-  html.web #catSec{margin-top:8px}
-  html.web body.cat-picked #catSec{min-height:0}
-  html.web #webHow{margin-top:20px}
-  html.web .w-steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
-  html.web .w-step{flex-direction:column;gap:14px;padding:22px}
-  html.web .w-step-ic{flex:none;width:48px;height:48px}
-  html.web .w-step h3{font-size:16.5px}
-  html.web .w-step p{font-size:14px}
-  /* the bottom tab bar becomes the navigation in the header */
-  html.web .tabbar{top:0;bottom:auto;left:50%;right:auto;transform:translateX(-50%);height:64px;z-index:210;background:transparent;
-    box-shadow:none;padding:0;align-items:center;gap:4px;width:auto}
-  html.web .tabbar .tb{flex:none;height:40px;flex-direction:row;gap:7px;padding:0 14px;font-size:14px;font-weight:600;color:var(--w-muted);border-radius:12px}
-  html.web .tabbar .tb:hover{color:var(--w-ink);background:#f3f4f6}
-  html.web .tabbar .tb .tb-i{font-size:16px}
-  html.web .tabbar .tb.on{color:var(--w-teal-d)}
-  html.web .tabbar .tb.on::before{top:0;left:0;right:0;bottom:0;width:auto;height:auto;transform:none;border-radius:12px;background:var(--w-soft)}
-  html.web .tabbar .tb .tb-badge{top:2px;left:auto;right:2px}
-  html.web .tabbar .tb .tb-dot{top:6px;left:auto;right:6px}
-  /* sheets (basket, details, pay, log in) open in the middle, at a readable width */
-  html.web .overlay{align-items:center;justify-content:center;padding:24px}
-  html.web .overlay .sheet{max-width:560px;border-radius:24px;max-height:86vh;padding-bottom:20px;box-shadow:0 24px 60px rgba(15,23,42,.25)}
-  html.web .overlay .sheet-handle{visibility:hidden;margin:6px auto 10px}
-  html.web .floating-checkout{max-width:720px;margin:0 auto 18px;left:0;right:0}
-  html.web body:not(:has(.overlay.on)) .toast{bottom:24px}
-  html.web body:has(.floating-checkout.vis):not(:has(.overlay.on)) .toast{bottom:104px}
-  html.web .az-strip{right:max(2px,calc((100vw - 1100px) / 2 + 2px));top:150px}
-}
-@media (min-width:900px) and (max-width:1079px){
-  html.web .tabbar .tb .tb-i{display:none}   /* text only, so the navigation fits between the logo and the buttons */
-  html.web .tabbar .tb{padding:0 11px}
-}
+/* 🌐 The website's own look (design D, 2 Dec 2026) is in web_theme.css / web_theme.js, which only the website loads. */
 </style>
 </head>
 <body>
@@ -1930,7 +1787,7 @@ function syncPromoToCart(){
 async function fetchPromo(){
   if(IS_COWORKER) return;
   try{ const r=await fetch((API_BASE||BOT_API_DEFAULT)+'/api/promo'); const d=await r.json(); if(d && 'promo' in d) PROMO_LIVE=d.promo||null; }catch(e){}
-  if(WEB_MODE){ try{ webPaintFromPrices(); }catch(e){} }   // 🌐 "From $X" follows a promo that started or ended
+  if(WEB_MODE&&window.webPaintFromPrices){ try{ webPaintFromPrices(); }catch(e){} }   // 🌐 "From $X" follows a promo (web_theme.js)
 }
 setTimeout(fetchPromo,0);
 function showPromoNote(text){
@@ -6300,76 +6157,6 @@ async function webSendDetails(){
   msg.style.color=d.ok?'#16a34a':'#dc2626'; msg.textContent=d.ok?d.message:(d.error||'Please try again.');
   if(d.ok){ g.style.display='none'; renderPending(); }
 }
-// ── the website's catalogue page (owner, 1 Dec 2026): a landing at the top, "From $X" on each category card, How it
-// works and a footer. Built here, so the Telegram Mini App has none of it; the styles are under html.web.
-const WEB_ICONS={
-  check:'<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
-  cart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2.5 3h2.6l2.3 11.4a1.5 1.5 0 0 0 1.5 1.2h8.9a1.5 1.5 0 0 0 1.5-1.2L21 7H6"/></svg>',
-  pay:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/></svg>',
-  mail:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M3 6.5l9 6.5 9-6.5"/></svg>',
-  arrow:'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>'
-};
-// The cheapest item of a category a visitor can buy right now: not hidden, removed or out of stock, at the promo price
-// while a promo runs (promoLivePrice). null when nothing is for sale.
-function webFromPrice(cat){
-  const ids=[];
-  if(cat.groups) cat.groups.forEach(g=>{ if(!g.hidden) g.items.forEach(i=>ids.push(i.id)); });
-  if(cat.single) cat.single.forEach(i=>ids.push(i.id));
-  if(cat.panel) cat.panel.forEach(p=>p.variants.forEach(v=>ids.push(v.id)));
-  let min=null;
-  ids.forEach(id=>{
-    if(!IMAP[id]||OOS_IDS.has(id)||REMOVED_IDS.has(id)||promoHiddenNow(id)) return;
-    const p=Number(promoLivePrice(id));
-    if(isFinite(p)&&p>0&&(min==null||p<min)) min=p;
-  });
-  return min;
-}
-function webMoney(n){ return '$'+(Math.round(n)===n?String(n):n.toFixed(2)); }
-function webPaintFromPrices(){
-  document.querySelectorAll('#tabs .tab[data-catid],#tabsMore .tab[data-catid]').forEach(t=>{
-    const cat=CATALOG.find(c=>c.id===t.dataset.catid); if(!cat) return;
-    let s=t.querySelector('.w-from'); const p=webFromPrice(cat);
-    if(p==null){ if(s) s.remove(); return; }
-    if(!s){ s=document.createElement('span'); s.className='w-from'; t.appendChild(s); }
-    s.innerHTML='From <b>'+webMoney(p)+'</b>';
-  });
-}
-function webBrowse(){
-  const el=document.getElementById('webCatalog'); if(!el) return;
-  el.scrollIntoView({behavior:'smooth',block:'start'});
-}
-function webBuildLanding(){
-  const p1=document.getElementById('p1'); if(!p1||document.getElementById('webHero')) return;
-  const add=(html)=>{ const w=document.createElement('div'); w.innerHTML=html; const el=w.firstElementChild; p1.appendChild(el); return el; };
-  const tick='<span class="w-ic">'+WEB_ICONS.check+'</span>';
-  add('<section id="webHero" class="w-hero" aria-labelledby="webHeroTitle">'
-    +'<h2 id="webHeroTitle">Official medical subscriptions, <span>delivered fast</span></h2>'
-    +'<p class="w-sub">UpToDate, iMD, AMBOSS and many more. Pay the way that suits you and get your login by email.</p>'
-    +'<ul class="w-trust"><li>'+tick+'Instant delivery by email</li><li>'+tick+'Guaranteed for the full duration</li><li>'+tick+'Support on WhatsApp &amp; Telegram</li></ul>'
-    +'<button type="button" class="w-cta" onclick="webBrowse()">Browse subscriptions '+WEB_ICONS.arrow+'</button></section>');
-  add('<div id="webCatalog" class="w-head"><h2>Subscriptions</h2><p>Pick a category to see every plan and price.</p></div>');
-  // the ways to pay (only those the website takes), so a visitor sees them before choosing
-  const M=new Set((WEB&&WEB.methods)||[]), pays=[];
-  if(M.has('card')) pays.push(['Visa / Mastercard',LOGOS.card]);
-  if(M.has('crypto')) pays.push(['Crypto (USDT, BTC)','','₿']);
-  [['Ria',LOGOS.ria],['Paysend',LOGOS.paysend],['Revolut',LOGOS.revolut],['TapTap Send',LOGOS.taptap]].forEach(x=>{ if(M.has(x[0])) pays.push(x); });
-  const nLocal=Object.keys(FLAGS).filter(c=>M.has(c)).length;
-  if(nLocal) pays.push(['Local transfer in '+nLocal+' countries','','🌍']);
-  if(pays.length) add('<section id="webPays" class="w-pays" aria-label="Ways to pay"><h3>Ways to pay</h3><div class="w-pay-list">'
-    +pays.map(x=>'<span class="w-pay">'+(x[1]?'<img src="'+x[1]+'" alt="" width="22" height="22">':'<i>'+x[2]+'</i>')+escHtml(x[0])+'</span>').join('')+'</div></section>');
-  const step=(n,ic,t,d)=>'<li class="w-step"><div class="w-step-ic">'+WEB_ICONS[ic]+'<span class="w-step-n">'+n+'</span></div><div><h3>'+t+'</h3><p>'+d+'</p></div></li>';
-  add('<section id="webHow" aria-labelledby="webHowTitle"><div class="w-head"><h2 id="webHowTitle">How it works</h2><p>Three steps from choosing to using your subscription.</p></div><ol class="w-steps">'
-    +step(1,'cart','Choose your subscription','Pick a plan from the catalogue and add it to your basket.')
-    +step(2,'pay','Pay and upload the receipt','Pay with your preferred method, then upload the receipt on the Pay screen.')
-    +step(3,'mail','Get your login by email','Usually within minutes to a few hours. It is also kept in My Orders.')
-    +'</ol></section>');
-  const t=(WEB&&WEB.telegram)||'', w=(WEB&&WEB.whatsapp)||'';
-  const links=[w?'<a href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener">WhatsApp</a>':'',
-               t?'<a href="'+escHtml(t)+'" target="_blank" rel="noopener">Telegram</a>':''].filter(Boolean);
-  add('<footer id="webFoot" class="w-foot"><span>© '+new Date().getFullYear()+' Medic Accounts</span>'
-    +(links.length?'<span>Questions? Message us on '+links.join(' or ')+'.</span>':'')+'</footer>');
-  webPaintFromPrices();
-}
 // ── page set-up for the website ──
 function webInit(){
   const add=html=>{ const w=document.createElement('div'); w.innerHTML=html; document.body.appendChild(w.firstElementChild); };
@@ -6383,7 +6170,6 @@ function webInit(){
   TAB_TITLES.catalog='Medic Accounts';   // the brand on the website (owner, 1 Dec 2026)
   { const ht=document.getElementById('hdrTitle'); if(ht&&ht.textContent==='Medic SalesBot') ht.textContent='Medic Accounts'; }
   document.documentElement.classList.add('web');
-  try{ webBuildLanding(); }catch(e){ console.error(e); }
   // header: the account button instead of credits; no book requests, referrals or Telegram-only rows
   const cr=document.querySelector('.credits-btn'); if(cr) cr.remove();
   const icons=document.querySelector('.hdr-icons');
@@ -6406,6 +6192,7 @@ function webInit(){
     pc.insertBefore(box,pc.children[1]||null);
   }
   try{ window.webChatInit&&webChatInit(); }catch(e){ console.error(e); }   // web_chat.js
+  try{ window.webThemeInit&&webThemeInit(); }catch(e){ console.error(e); }   // web_theme.js: the website's design D
   if(!webRoute()&&WEB_SESSION&&!webVerified()) webOpenAuth('account','Confirm your email address to order: open the link we emailed you.');
   window.addEventListener('hashchange',webRoute);
   webRestoreCart();

@@ -16789,8 +16789,9 @@ _WEB_LIGHT_THEME = ("--tg-theme-bg-color:#ffffff;--tg-theme-secondary-bg-color:#
 
 
 _WEB_BRAND = "Medic Accounts"
-_WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and many more), delivered fast by email, "
-                    "guaranteed for the full duration, with support on WhatsApp and Telegram.")
+_WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and many more): iMD delivered within minutes, "
+                    "other subscriptions within 24–48 hours, guaranteed for the full duration, with support on WhatsApp "
+                    "and Telegram. Trusted by doctors worldwide.")
 
 
 def _web_head_tags() -> str:
@@ -16800,7 +16801,7 @@ def _web_head_tags() -> str:
     image = f"{site}/img/og-image.jpg"
     tags = [
         '<meta name="color-scheme" content="light">',
-        '<meta name="theme-color" content="#ffffff">',
+        '<meta name="theme-color" content="#05241d">',   # design D's dark header (2 Dec 2026)
         f'<meta name="description" content="{esc(_WEB_DESCRIPTION)}">',
         '<link rel="icon" type="image/jpeg" href="/img/bot-icon.jpg">',
         '<link rel="apple-touch-icon" href="/img/bot-icon.jpg">',
@@ -16822,7 +16823,8 @@ def _web_head_tags() -> str:
     return "\n".join(tags) + "\n"
 
 
-_WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.js")   # website only, put in <head>
+_WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.js",   # website only, put in <head>
+                    "web_theme.css", "web_theme.js")   # design D (2 Dec 2026), last so its styles win
 
 
 def _web_page_html() -> str:
