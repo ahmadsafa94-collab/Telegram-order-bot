@@ -15224,9 +15224,11 @@ def _web_chat_turns(limit: int = WEB_CHAT_TURNS_PER_CALL) -> tuple:
             account = db_web_account(user_id=user_id)
             if not account:
                 continue
-            history = conn.execute("SELECT role, body, created_at FROM web_chat_messages WHERE user_id = ? "
-                                   "ORDER BY id DESC LIMIT ?", (user_id, WEB_CHAT_HISTORY)).fetchall()[::-1]
             ids = [r["id"] for r in rows]
+            # the new messages last: an answer to the previous turn posted after them still comes before them
+            history = conn.execute("SELECT id, role, body, created_at FROM web_chat_messages WHERE user_id = ? "
+                                   "ORDER BY id DESC LIMIT ?", (user_id, WEB_CHAT_HISTORY)).fetchall()[::-1]
+            history = [h for h in history if h["id"] not in ids] + [h for h in history if h["id"] in ids]
             conn.execute(f"UPDATE web_chat_messages SET claimed_at = ? WHERE id IN ({','.join('?' * len(ids))})",
                          (now, *ids))
             turns.append({
