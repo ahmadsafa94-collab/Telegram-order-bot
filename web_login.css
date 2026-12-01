@@ -23,3 +23,4 @@
 .wl-mini:disabled{opacity:.6}
 .wl-p{font-size:13px;line-height:1.6;margin:0 0 10px}
 .wl-priv{margin-bottom:12px}
+.web-note.wl-warn{background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:10px;padding:10px 12px;font-weight:600;line-height:1.5}
