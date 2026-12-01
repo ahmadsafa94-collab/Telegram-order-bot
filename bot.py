@@ -13027,7 +13027,7 @@ def db_web_login_failed(account_id: int) -> None:
     conn.execute("UPDATE web_accounts SET failed_logins = COALESCE(failed_logins, 0) + 1 WHERE id = ?", (account_id,))
     fails = conn.execute("SELECT failed_logins FROM web_accounts WHERE id = ?", (account_id,)).fetchone()[0]
     if fails % 5 == 0:
-        minutes = min(15 * 2 ** (fails // 5 - 1), 24 * 60)
+        minutes = min(15 * 2 ** min(fails // 5 - 1, 7), 24 * 60)
         conn.execute("UPDATE web_accounts SET locked_until = ? WHERE id = ?", (_web_at(minutes * 60), account_id))
     conn.commit()
     conn.close()
@@ -13045,6 +13045,8 @@ def db_web_create_session(account_id: int, ip: str = "", ua: str = "") -> str:
     """A new session token (ws_…); only its sha256 is stored. An account keeps its newest 20 sessions."""
     token = "ws_" + secrets.token_urlsafe(32)
     now = _web_now()
+    # headers can carry bytes that are not UTF-8 (aiohttp keeps them as lone surrogates, which SQLite refuses)
+    ip, ua = ((v or "").encode("utf-8", "replace").decode("utf-8") for v in (ip, ua))
     conn = _web_db()
     conn.execute(
         "INSERT INTO web_sessions (token_hash, account_id, created_at, expires_at, last_seen, ip, ua) "
@@ -13440,6 +13442,9 @@ async def _web_email_run(bot, batch_seconds: int = WEB_EMAIL_BATCH_SECONDS) -> i
         db_web_prune()
         _web_rate_cleanup()
     conn = _web_db()
+    if conn.execute("SELECT 1 FROM web_outbox WHERE email_state = 'queued' LIMIT 1").fetchone() is None:
+        conn.close()                                       # the usual case: a read only, no write lock on the shop's DB
+        return 0
     conn.execute("UPDATE web_outbox SET email_state = 'suppressed' WHERE email_state = 'queued' "
                  "AND deleted_at IS NOT NULL")
     conn.commit()
@@ -13727,7 +13732,9 @@ async def web_login(request):
     password = data.get("password")
     if not email or not isinstance(password, str) or not password or len(password) > 200:
         raise _WebError(401, _WEB_BAD_LOGIN)
-    if not _web_rate(f"loginfail:{email}", 5, 900, record=False):
+    # Counted before the password is checked (a correct one gives the slots back): requests sent at the same moment
+    # can't all slip past the limit while the first one is still being hashed.
+    if not _web_rate(f"loginfail:{email}", 5, 900):
         raise _WebError(429, _WEB_TOO_MANY)
     account = db_web_account(email=email)
     if account and account["locked_until"] and account["locked_until"] > _web_now():
@@ -13738,13 +13745,13 @@ async def web_login(request):
         await _web_dummy_check(password)
         ok = False
     if not ok:
-        _web_rate(f"loginfail:{email}", 5, 900)
         if account:
             db_web_login_failed(account["id"])
         raise _WebError(401, _WEB_BAD_LOGIN)
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
     db_web_login_ok(account["id"])
+    _WEB_RATE.pop(f"loginfail:{email}", None)
     token = db_web_create_session(account["id"], _web_client_ip(request), request.headers.get("User-Agent", ""))
     return _web_reply(request, _web_logged_in(request, account, token))
 
