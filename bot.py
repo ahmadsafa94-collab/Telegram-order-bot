@@ -15402,6 +15402,12 @@ async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
                   "bot's own view of the account matched). Telegram logins are trusted from now on.", "tg_id_ok", 0)
 
 
+def _web_tg_nonce_required() -> bool:
+    """The nonce check is on unless TELEGRAM_LOGIN_REQUIRE_NONCE says off in so many words (0 / false / no / off).
+    Final review: unset, empty or anything else keeps it on, so a blank or mistyped variable never drops the check."""
+    return (os.environ.get("TELEGRAM_LOGIN_REQUIRE_NONCE") or "").strip().lower() not in ("0", "false", "no", "off")
+
+
 async def _telegram_identity(code: str, verifier: str, nonce: str) -> dict:
     """The verified claims for a Telegram authorization code (token endpoint with Basic auth + ID token checks)."""
     cfg = _telegram_login_cfg()
@@ -15421,7 +15427,7 @@ async def _telegram_identity(code: str, verifier: str, nonce: str) -> dict:
     try:
         claims = await _oidc_verify(body["id_token"], jwks_url=cfg["jwks"], issuers=_TG_ISSUERS,
                                     client_id=cfg["client_id"], nonce=nonce,
-                                    nonce_required=_web_env_on("TELEGRAM_LOGIN_REQUIRE_NONCE", "1"))
+                                    nonce_required=_web_tg_nonce_required())
     except _OidcError as e:
         raise _OidcError("tg_" + e.code, e.why)
     return claims
