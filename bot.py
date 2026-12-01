@@ -12781,9 +12781,11 @@ WEB_VERIFY_HOURS = 24
 WEB_RESET_HOURS = 1
 WEB_EMAIL_BATCH_SECONDS = 45
 WEB_EMAIL_MAX_TRIES = 4
-WEB_MAX_BODY = 16 * 1024          # bytes of JSON any /api/web/* request may carry (slice 1 has no uploads)
-_WEB_SCRYPT = (15, 8, 1)          # log2(n), r, p: ≈32 MB and ~0.1 s per hash
-_WEB_SCRYPT_MAXMEM = 64 * 1024 * 1024
+WEB_MAX_BODY = 16 * 1024          # bytes of JSON any /api/web/* request may carry (receipts have their own limit)
+# OWASP's scrypt (2 Dec 2026): n=2^17, r=8, p=1 = 128 MB and ≈0.45 s per hash, at most two at a time (256 MB; the
+# shop's container has 24 GB and peaks under 1 GB). Hashes made with older parameters are redone at the next login.
+_WEB_SCRYPT = (17, 8, 1)          # log2(n), r, p
+_WEB_SCRYPT_MAXMEM = 256 * 1024 * 1024
 _WEB_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _WEB_SESSION_RE = re.compile(r"ws_[A-Za-z0-9_-]{43}")
 _WEB_EMAIL_RE = re.compile(
@@ -12906,6 +12908,30 @@ def _web_check_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(got, want)
 
 
+def _web_hash_outdated(stored: str) -> bool:
+    """True for a hash made with other parameters than _WEB_SCRYPT (slice 1's 2^15): redone at the next login."""
+    try:
+        kind, n_log2, r, p = str(stored).split("$")[:4]
+        return (int(n_log2), int(r), int(p)) != _WEB_SCRYPT or kind != "scrypt"
+    except ValueError:
+        return True
+
+
+def web_scrypt_self_test() -> bool:
+    """At startup: is hashlib.scrypt there (it needs OpenSSL 1.1+) and does it take our parameters? One log line
+    either way; without it every web login and registration fails, so this is said loudly."""
+    import ssl
+    try:
+        stored = _web_hash_password("self-test")
+        ok = _web_check_password("self-test", stored) and not _web_check_password("other", stored)
+    except Exception as e:   # AttributeError (no scrypt in this build), ValueError (memory limit), ...
+        logger.error("web: hashlib.scrypt is NOT usable (%s: %s); web logins and registrations will fail",
+                     type(e).__name__, e)
+        return False
+    logger.info("web: hashlib.scrypt available (%s), n=2^%d r=%d p=%d", ssl.OPENSSL_VERSION, *_WEB_SCRYPT)
+    return ok
+
+
 _WEB_HASH_SEM: dict = {}
 _WEB_DUMMY: dict = {}
 
@@ -13022,13 +13048,11 @@ def db_web_set_password(account_id: int, pw_hash: str) -> None:
 
 
 def db_web_login_failed(account_id: int) -> None:
-    """Counts a wrong password; every 5th in a row locks the account: 15 min, doubling, at most 24 h."""
+    """Counts a wrong password (for the record only). No lock is stored any more (2 Dec 2026): a stored lock let
+    anyone who knew an email keep its login closed for up to 24 h and told them the account exists. The limits are
+    the in-memory ones of web_login (per IP, and a short per-email throttle that unknown emails get too)."""
     conn = _web_db()
     conn.execute("UPDATE web_accounts SET failed_logins = COALESCE(failed_logins, 0) + 1 WHERE id = ?", (account_id,))
-    fails = conn.execute("SELECT failed_logins FROM web_accounts WHERE id = ?", (account_id,)).fetchone()[0]
-    if fails % 5 == 0:
-        minutes = min(15 * 2 ** min(fails // 5 - 1, 7), 24 * 60)
-        conn.execute("UPDATE web_accounts SET locked_until = ? WHERE id = ?", (_web_at(minutes * 60), account_id))
     conn.commit()
     conn.close()
 
@@ -13374,16 +13398,63 @@ async def send_email(to: str, subject: str, text: str, html: str = None):
     return False, f"HTTP {resp.status_code} {detail.replace(key, '***')[:200]}".strip()
 
 
-def _web_send_auth_email(to: str, subject: str, text: str) -> None:
-    """Verification / reset / notice emails: sent in the background (an answer never waits for, or reveals, an
-    email), at most WEB_AUTH_EMAILS_PER_HOUR (default 60) an hour for the whole shop."""
+_WEB_BOT: dict = {}            # the bot, kept by http_web_api, for the admin's ⚠️ about the email budget
+_WEB_MAIL_ALERTED: dict = {}
+
+
+def _web_auth_mail_budget_ok(to: str, ip=None) -> bool:
+    """Separate budgets for account emails (2 Dec 2026), so one sender can't use up everyone's: per recipient 3 an
+    hour and 8 a day (registering a stranger's address can mail them only that often), per client IP 10 an hour,
+    and for the whole shop WEB_AUTH_EMAILS_PER_HOUR (default 1000; the admin gets one ⚠️ at 80 % and one when it is
+    reached, at most once an hour each). Checked all at once, so a refusal spends nothing."""
     try:
-        cap = int(os.environ.get("WEB_AUTH_EMAILS_PER_HOUR", "60"))
+        cap = max(1, int(os.environ.get("WEB_AUTH_EMAILS_PER_HOUR", "1000")))
     except ValueError:
-        cap = 60
-    if not _web_rate("authmail:all", cap, 3600):
-        logger.warning("web: hourly cap of account emails reached; not sent to %s", _web_mask_email(to))
+        cap = 1000
+    checks = [(f"authmail:to:{to}", 3, 3600), (f"authmail:today:{to}", 8, 86400), ("authmail:all", cap, 3600)]
+    if ip:
+        checks.append((f"authmail:ip:{ip}", 10, 3600))
+    refused = [key for key, limit, secs in checks if not _web_rate(key, limit, secs, record=False)]
+    if refused:
+        logger.warning("web: account email to %s not sent (%s budget used up)", _web_mask_email(to),
+                       ", ".join(k.split(":")[1] for k in refused))
+        if "authmail:all" in refused:
+            _web_mail_alert("reached", cap)
+        return False
+    for key, limit, secs in checks:
+        _web_rate(key, limit, secs)
+    if len(_WEB_RATE.get("authmail:all") or ()) >= cap * 0.8:
+        _web_mail_alert("80%", cap)
+    return True
+
+
+def _web_mail_alert(what: str, cap: int) -> None:
+    bot = _WEB_BOT.get("bot")
+    if not bot or not ADMIN_CHAT_ID or time.monotonic() - _WEB_MAIL_ALERTED.get(what, -1e9) < 3600:
         return
+    _WEB_MAIL_ALERTED[what] = time.monotonic()
+    text = (f"⚠️ Website: {what} of the hourly budget of account emails ({cap}) is used. "
+            + ("Verification and reset emails wait until the hour passes. " if what == "reached" else "")
+            + "If this isn't real customers, someone may be abusing the sign-up form (WEB_REGISTRATION=0 stops it).")
+
+    async def run():
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text)
+        except Exception:
+            logger.exception("web: could not tell the admin about the email budget")
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+        _WEB_AUTH_TASKS.add(task)
+        task.add_done_callback(_WEB_AUTH_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
+def _web_send_auth_email(to: str, subject: str, text: str, ip=None) -> bool:
+    """Verification / reset / notice emails: sent in the background (an answer never waits for, or reveals, an
+    email), within the budgets of _web_auth_mail_budget_ok. True when it was queued."""
+    if not _web_auth_mail_budget_ok(to, ip):
+        return False
 
     async def run():
         for attempt in range(2):
@@ -13396,6 +13467,7 @@ def _web_send_auth_email(to: str, subject: str, text: str) -> None:
     task = asyncio.get_running_loop().create_task(run())
     _WEB_AUTH_TASKS.add(task)
     task.add_done_callback(_WEB_AUTH_TASKS.discard)
+    return True
 
 
 def _web_email_text(kind: str, link: str = "") -> tuple:
@@ -13530,17 +13602,38 @@ def _web_rate_cleanup() -> None:
         _WEB_RATE.pop(key, None)
 
 
+_WEB_IP_LOGGED: dict = {}
+
+
 def _web_client_ip(request) -> str:
-    """The client's address: Railway's edge appends it to X-Forwarded-For, so the right-most entry (or the
-    WEB_TRUSTED_PROXY_HOPS-th from the right) is the one a client can't forge; else the socket's peer."""
+    """The client's address for the per-IP limits. Railway's edge sets X-Real-IP to the client's remote IP
+    (docs.railway.com, Networking > Specs & Limits, checked 2 Dec 2026), so that header is used by default
+    (WEB_CLIENT_IP_HEADER, e.g. "X-Real-IP"; "X-Forwarded-For" takes the WEB_TRUSTED_PROXY_HOPS-th entry from the right,
+    default 1; "peer" uses the socket's address). A missing header falls back to X-Forwarded-For, then to the peer.
+    The first web request logs one line saying which header gave the address, so it can be checked live."""
+    wanted = (os.environ.get("WEB_CLIENT_IP_HEADER") or "X-Real-IP").strip()
     try:
         hops = int(os.environ.get("WEB_TRUSTED_PROXY_HOPS", "1"))
     except ValueError:
         hops = 1
-    parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
-    if hops > 0 and len(parts) >= hops:
-        return parts[-hops][:64]
-    return (request.remote or "?")[:64]
+    ip, used = "", ""
+    if wanted.lower() not in ("peer", "x-forwarded-for"):
+        ip, used = (request.headers.get(wanted) or "").split(",")[0].strip(), wanted
+    if not ip and wanted.lower() != "peer":
+        parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        if hops > 0 and len(parts) >= hops:
+            ip, used = parts[-hops], f"X-Forwarded-For[-{hops}] of {len(parts)}"
+    if not ip:
+        ip, used = (request.remote or "?"), "peer"
+    ip = ip[:64]
+    if not _WEB_IP_LOGGED:
+        _WEB_IP_LOGGED["done"] = True
+        xff = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        logger.info("web: client IP %s taken from %s (WEB_CLIENT_IP_HEADER=%s; X-Real-IP %s, X-Forwarded-For has %d "
+                    "entr%s, right-most %s, peer %s)", ip, used, wanted,
+                    (request.headers.get("X-Real-IP") or "absent")[:64], len(xff), "y" if len(xff) == 1 else "ies",
+                    (xff[-1] if xff else "-")[:64], (request.remote or "?")[:64])
+    return ip
 
 
 # --- HTTP: /api/web/* ----------------------------------------------------------------------------------------
@@ -13608,7 +13701,7 @@ def _is_web_session_request(request) -> bool:
 
 def _web_session_user_id(uid_str, token):
     """_verify_mini_app_token for a ws_ session: the account's user_id if the session is live, belongs to uid_str,
-    the account is active and verified (WEB_REQUIRE_VERIFIED, default on), and is never the admin or a coworker."""
+    the account is active and its email verified, and is never the admin or a coworker."""
     if not _web_enabled():
         return None
     account = db_web_session(token)
@@ -13617,7 +13710,7 @@ def _web_session_user_id(uid_str, token):
     user_id = account["user_id"]
     if str(uid_str).strip() != str(user_id) or user_id <= 0 or user_id == ADMIN_CHAT_ID:
         return None
-    if not account["email_verified_at"] and os.environ.get("WEB_REQUIRE_VERIFIED", "1").strip() != "0":
+    if not account["email_verified_at"]:   # always (the WEB_REQUIRE_VERIFIED switch is gone, 2 Dec 2026)
         return None
     if db_get_user_coworker(user_id):
         return None
@@ -13671,29 +13764,46 @@ async def web_register(request):
     created = db_web_create_account(email, pw_hash, name, whatsapp.replace(" ", "") if whatsapp else None)
     if created is None:
         if _web_rate(f"regmail:{email}", 3, 3600):
-            _web_send_auth_email(email, *_web_email_text("exists"))
+            _web_send_auth_email(email, *_web_email_text("exists"), ip=ip)
         return _web_reply(request, generic)
     account_id, user_id = created
     token = db_web_new_token(account_id, "verify", WEB_VERIFY_HOURS * 3600)
     _web_rate(f"verifymail:{account_id}", 5, 86400)
-    _web_send_auth_email(email, *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"))
+    _web_send_auth_email(email, *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"), ip=ip)
     logger.info("web: account #%s registered (%s)", account_id, _web_mask_email(email))
     return _web_reply(request, generic)
 
 
 async def web_verify(request):
+    """{token, password}: confirms the email. The password of the account is needed too (2 Dec 2026): a click on
+    the link alone never confirms an account, so someone who registered a stranger's address with their own
+    password can't have it confirmed by the stranger's click (pre-registration hijack). The answer is no session:
+    the page then logs in with that password like any login. Wrong passwords: 5 per link, 30 tries an hour per IP."""
     data = await _web_body(request)
     if not _web_rate(f"verify:ip:{_web_client_ip(request)}", 30, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
-    account_id = db_web_token_account(data.get("token"), "verify", use=True)
-    if account_id is None:
-        raise _WebError(400, "This link has expired or was already used. Log in to get a new one.")
-    db_web_mark_verified(account_id)
-    account = db_web_account(account_id=account_id)
-    if not account or (account["status"] or "active") != "active":
+    expired = "This link has expired or was already used. Log in to get a new one."
+    token = data.get("token")
+    account_id = db_web_token_account(token, "verify")
+    account = db_web_account(account_id=account_id) if account_id is not None else None
+    if not account:
+        raise _WebError(400, expired)
+    password = data.get("password")
+    if not isinstance(password, str) or not password or len(password) > 200:
+        raise _WebError(400, "Enter the password you chose for this account.")
+    if not _web_rate(f"verifytry:{_web_hash_token(token)}", 5, 86400):
+        raise _WebError(429, _WEB_TOO_MANY)
+    if not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
+        raise _WebError(401, "That isn't this account's password. If you didn't create this account, or forgot the "
+                             "password, choose \"Forgot password\" to set a new one.")
+    if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
-    token = db_web_create_session(account_id, _web_client_ip(request), request.headers.get("User-Agent", ""))
-    return _web_reply(request, _web_logged_in(request, account, token))
+    if db_web_token_account(token, "verify", use=True) != account_id:
+        raise _WebError(400, expired)
+    db_web_mark_verified(account_id)
+    logger.info("web: account #%s confirmed its email", account_id)
+    return _web_reply(request, {"ok": True, "verified": True, "email": account["email"],
+                                "message": "Your email is confirmed."})
 
 
 async def web_resend_verification(request):
@@ -13715,7 +13825,8 @@ async def web_resend_verification(request):
     if can_send:
         _web_rate(f"verifymail1:{account['id']}", 1, 60)
         token = db_web_new_token(account["id"], "verify", WEB_VERIFY_HOURS * 3600)
-        _web_send_auth_email(account["email"], *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"))
+        _web_send_auth_email(account["email"], *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"),
+                             ip=_web_client_ip(request))
     if not with_session:
         return _web_reply(request, {"ok": True, "message": "If this email has an account that isn't confirmed yet, "
                                                            "we sent a new link."})
@@ -13724,21 +13835,33 @@ async def web_resend_verification(request):
     return _web_reply(request, {"ok": True, "message": "We sent a new link. Check your inbox (and spam folder)."})
 
 
+def _web_login_give_back(email: str, ip: str) -> None:
+    """A correct password: the attempt it was counted as is given back (per IP and per email)."""
+    _WEB_RATE.pop(f"loginfail:{email}:{ip}", None)
+    hits = _WEB_RATE.get(f"loginfail:{email}")
+    if hits:
+        hits.pop()
+
+
 async def web_login(request):
+    """Limits (2 Dec 2026, no stored lock): 30 attempts an hour per IP; per email 5 wrong ones in 15 minutes from one
+    IP and 20 from all IPs together, then 429 for the rest of those 15 minutes at most. Unknown emails are counted
+    exactly the same way, so the limits say nothing about whether an account exists. An attempt is counted before
+    its hash runs (a burst can't slip past), a correct password gives it back."""
     data = await _web_body(request)
-    if not _web_rate(f"login:ip:{_web_client_ip(request)}", 30, 3600):
+    ip = _web_client_ip(request)
+    if not _web_rate(f"login:ip:{ip}", 30, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
     email = _web_norm_email(data.get("email"))
     password = data.get("password")
     if not email or not isinstance(password, str) or not password or len(password) > 200:
         raise _WebError(401, _WEB_BAD_LOGIN)
-    # Counted before the password is checked (a correct one gives the slots back): requests sent at the same moment
-    # can't all slip past the limit while the first one is still being hashed.
-    if not _web_rate(f"loginfail:{email}", 5, 900):
+    if not _web_rate(f"loginfail:{email}:{ip}", 5, 900, record=False) or \
+            not _web_rate(f"loginfail:{email}", 20, 900, record=False):
         raise _WebError(429, _WEB_TOO_MANY)
+    _web_rate(f"loginfail:{email}:{ip}", 5, 900)
+    _web_rate(f"loginfail:{email}", 20, 900)
     account = db_web_account(email=email)
-    if account and account["locked_until"] and account["locked_until"] > _web_now():
-        raise _WebError(429, _WEB_TOO_MANY)
     if account:
         ok = await _web_run_hash(_web_check_password, password, account["pw_hash"])
     else:
@@ -13751,8 +13874,19 @@ async def web_login(request):
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
     db_web_login_ok(account["id"])
-    _WEB_RATE.pop(f"loginfail:{email}", None)
-    token = db_web_create_session(account["id"], _web_client_ip(request), request.headers.get("User-Agent", ""))
+    _web_login_give_back(email, ip)
+    if _web_hash_outdated(account["pw_hash"]):   # made with older scrypt parameters: redone now, transparently
+        try:
+            new_hash = await _web_run_hash(_web_hash_password, password)
+            conn = _web_db()
+            conn.execute("UPDATE web_accounts SET pw_hash = ? WHERE id = ? AND pw_hash = ?",
+                         (new_hash, account["id"], account["pw_hash"]))
+            conn.commit()
+            conn.close()
+            logger.info("web: account #%s password hash upgraded to the current scrypt parameters", account["id"])
+        except Exception:
+            logger.exception("web: could not upgrade the password hash of account #%s", account["id"])
+    token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""))
     return _web_reply(request, _web_logged_in(request, account, token))
 
 
@@ -13779,7 +13913,8 @@ async def web_forgot(request):
     account = db_web_account(email=email)
     if account and (account["status"] or "active") == "active":
         token = db_web_new_token(account["id"], "reset", WEB_RESET_HOURS * 3600)
-        _web_send_auth_email(email, *_web_email_text("reset", f"{_web_site_url()}/#reset={token}"))
+        _web_send_auth_email(email, *_web_email_text("reset", f"{_web_site_url()}/#reset={token}"),
+                             ip=_web_client_ip(request))
     return _web_reply(request, generic)
 
 
@@ -13801,11 +13936,13 @@ async def web_reset(request):
         raise _WebError(400, expired)
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
-    db_web_set_password(account_id, pw_hash)   # also ends a lockout
-    _WEB_RATE.pop(f"loginfail:{account['email']}", None)
+    db_web_set_password(account_id, pw_hash)
+    for key in [k for k in _WEB_RATE if k == f"loginfail:{account['email']}" or
+                k.startswith(f"loginfail:{account['email']}:")]:
+        _WEB_RATE.pop(key, None)   # the login throttle of this email starts again
     db_web_mark_verified(account_id)      # the link came to that mailbox, so the email is confirmed too
     db_web_delete_sessions(account_id)
-    _web_send_auth_email(account["email"], *_web_email_text("changed"))
+    _web_send_auth_email(account["email"], *_web_email_text("changed"), ip=_web_client_ip(request))
     account = db_web_account(account_id=account_id)
     token = db_web_create_session(account_id, _web_client_ip(request), request.headers.get("User-Agent", ""))
     return _web_reply(request, _web_logged_in(request, account, token))
@@ -13825,7 +13962,7 @@ async def web_change_password(request):
         raise _WebError(400, problem)
     db_web_set_password(account["id"], await _web_run_hash(_web_hash_password, new))
     db_web_delete_sessions(account["id"], keep_hash=account["session_hash"])
-    _web_send_auth_email(account["email"], *_web_email_text("changed"))
+    _web_send_auth_email(account["email"], *_web_email_text("changed"), ip=_web_client_ip(request))
     return _web_reply(request, {"ok": True, "message": "Your password was changed. Other devices were logged out."})
 
 
@@ -13859,6 +13996,8 @@ async def http_web_api(request):
     if not _web_enabled():
         raise web.HTTPNotFound()
     name = request.match_info.get("name", "")
+    if "bot" not in _WEB_BOT:
+        _WEB_BOT["bot"] = getattr(request.app.get("application"), "bot", None)
     methods = {m for m, n in _WEB_ROUTES if n == name}
     if not methods:
         raise web.HTTPNotFound()
@@ -18932,6 +19071,10 @@ async def start_api_server(application):
     from aiohttp import web
 
     api_app = build_api_app(application)
+    try:   # 🌐 web shop: say once whether password hashing works on this machine (off the event loop: ≈1 s)
+        await asyncio.get_running_loop().run_in_executor(None, web_scrypt_self_test)
+    except Exception:
+        logger.exception("web: scrypt self-test failed")
 
     # No access log: request lines carry each user's permanent uid/tok (the admin's too) in the query (audit, 26 Nov 2026)
     runner = web.AppRunner(api_app, access_log=None)
