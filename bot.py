@@ -15417,10 +15417,12 @@ async def http_web_handoff(request):
     opens medicaccounts.app logged in as this Telegram customer. 404 while the website or Telegram login is off."""
     from aiohttp import web
     headers = _post_cors_headers()
-    if request.method == "OPTIONS":
-        return web.Response(status=204, headers=headers)
     if not _web_tg_handoff_on():
         raise web.HTTPNotFound()
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    if request.method != "POST":
+        raise web.HTTPMethodNotAllowed(request.method, ["POST", "OPTIONS"])
     if _is_web_session_request(request):
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
