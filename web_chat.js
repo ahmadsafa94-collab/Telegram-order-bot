@@ -15,13 +15,15 @@ function webChatInit(){
   b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="wc-badge" id="wcBadge"></span>';
   b.onclick=()=>webChatToggle(true); document.body.appendChild(b);
   const p=document.createElement('div'); p.id='wcPanel'; p.setAttribute('role','dialog'); p.setAttribute('aria-label','Chat with Medic Accounts');
-  const w=(WEB&&WEB.whatsapp)||'';
+  const w=(WEB&&WEB.whatsapp)||'', tg=webChatTgUrl();
   p.innerHTML='<div class="wc-head"><div class="wc-av" aria-hidden="true">🤖</div><div class="wc-ht"><b>Medic Accounts assistant</b><span id="wcSub">AI assistant, supervised by our admins</span></div>'
-    +(w?'<a class="wc-wa" id="wcWa" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener">WhatsApp</a>':'')
+    +(w?'<a class="wc-wa" id="wcWa" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener" aria-label="WhatsApp" title="WhatsApp"><span class="wc-ic" aria-hidden="true">💬</span><span class="wc-lb">WhatsApp</span></a>':'')
+    +(tg?'<a class="wc-wa" id="wcTg" target="_blank" rel="noopener" aria-label="Telegram" title="Telegram"><span class="wc-ic" aria-hidden="true">✈️</span><span class="wc-lb">Telegram</span></a>':'')
     +'<button class="wc-x" type="button" aria-label="Close the chat" onclick="webChatToggle(false)">✕</button></div>'
     +'<div class="wc-body" id="wcBody" aria-live="polite"></div>'
     +'<div class="wc-foot" id="wcFoot"><div class="wc-row"><textarea id="wcIn" rows="1" maxlength="1000" placeholder="Type your message…" aria-label="Your message"></textarea>'
     +'<button class="wc-send" id="wcSend" type="button">Send</button></div><div class="wc-meta"><span id="wcLeftTx"></span><span id="wcCount"></span></div></div>';
+  if(tg){ const t=p.querySelector('#wcTg'); if(t) t.href=tg; }   // set as a property: never parsed as HTML
   document.body.appendChild(p);
   const ta=document.getElementById('wcIn');
   ta.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); webChatSend(); } });
@@ -75,7 +77,12 @@ function webChatGate(body,foot){
   }
   if(WEB&&WEB.whatsapp){ const a=document.createElement('a'); a.className='wc-alt'; a.href='https://wa.me/'+encodeURIComponent(WEB.whatsapp);
     a.target='_blank'; a.rel='noopener'; a.textContent='Or message us on WhatsApp'; a.style.textDecoration='none'; g.appendChild(a); }
+  const tg=webChatTgUrl();   // the owner, 1 Dec 2026: Telegram next to WhatsApp
+  if(tg){ const a=document.createElement('a'); a.className='wc-alt'; a.href=tg; a.target='_blank'; a.rel='noopener';
+    a.textContent='Or message us on Telegram'; a.style.textDecoration='none'; g.appendChild(a); }
 }
+// The website's Telegram contact (WEB.telegram, from WEB_TELEGRAM_URL): only an https://t.me/ link is used.
+function webChatTgUrl(){ const t=String((WEB&&WEB.telegram)||''); return /^https:\/\/t\.me\/[A-Za-z0-9_]{3,64}$/.test(t)?t:''; }
 function webChatDraw(){
   const body=document.getElementById('wcBody'), foot=document.getElementById('wcFoot'), sub=document.getElementById('wcSub');
   if(!body) return;
