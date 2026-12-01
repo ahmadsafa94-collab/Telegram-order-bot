@@ -13246,6 +13246,10 @@ def db_web_session(token):
     conn.close()
     if row is None or (row["status"] or "active") != "active":
         return None
+    if not is_web_user(row["user_id"]) and not _web_env_on("WEB_LOGIN_TELEGRAM"):
+        # Final review (slice T): a session whose user_id is a real Telegram id (it sees that customer's delivered
+        # logins) works only while WEB_LOGIN_TELEGRAM is on: switching it off is the kill switch for those sessions too.
+        return None
     return dict(row)
 
 
@@ -14395,7 +14399,11 @@ async def web_reset(request):
     # P+G review fix (owner, 1–2 Dec 2026): an address that isn't Google-hosted (not Gmail, not this Google Workspace
     # domain) can change hands; whoever held it before could have connected their Google account. A reset proves the
     # mailbox, not that Google account, so the reset removes the Google link (its sessions end with all the others).
-    google_removed = bool(account.get("google_sub")) and not (email and _google_mailbox(email, account.get("google_hd")))
+    # Final review: also when the connected Google account is a different address (connected from My account, maybe by
+    # someone who knew the old password): only a Google link that is this very mailbox survives a reset.
+    google_removed = bool(account.get("google_sub")) and not (
+        email and _web_norm_email(account.get("google_email")) == email
+        and _google_mailbox(email, account.get("google_hd")))
     if google_removed:
         db_web_drop_google(account_id)
         logger.info("web: account #%s: password reset removed its Google link (address not Google-hosted)", account_id)
@@ -14663,6 +14671,24 @@ def db_web_put_token(raw: str, kind: str, ttl_seconds: int, payload: dict, accou
     conn.close()
 
 
+def db_web_token_extend(raw, kind: str, seconds: int) -> None:
+    """A live, unused one-time token stays valid until `seconds` after it was made (never shortened; idempotent)."""
+    if not isinstance(raw, str) or not _WEB_TOKEN_RE.fullmatch(raw):
+        return
+    token_hash, now = _web_hash_token(raw), _web_now()
+    conn = _web_db()
+    try:
+        row = conn.execute("SELECT created_at FROM web_tokens WHERE token_hash = ? AND kind = ? AND used_at IS NULL AND "
+                           "expires_at > ?", (token_hash, kind, now)).fetchone()
+        if row is not None and row["created_at"]:
+            until = (datetime.fromisoformat(row["created_at"]) + timedelta(seconds=seconds)).isoformat()
+            conn.execute("UPDATE web_tokens SET expires_at = ? WHERE token_hash = ? AND kind = ? AND used_at IS NULL "
+                         "AND expires_at > ? AND expires_at < ?", (until, token_hash, kind, now, until))
+            conn.commit()
+    finally:
+        conn.close()
+
+
 def db_web_token_take(raw, kind: str, use: bool = True):
     """{account_id, payload} of a live one-time token, or None; use=True spends it atomically (works once)."""
     if not isinstance(raw, str) or not _WEB_TOKEN_RE.fullmatch(raw):
@@ -14906,9 +14932,10 @@ def _web_google_login(sub: str, email: str, hd, ip: str):
     if account:
         if (account["status"] or "active") != "active":
             raise _OidcError("blocked")
-        if account.get("google_email") != email:
-            conn = _web_db()
-            conn.execute("UPDATE web_accounts SET google_email = ? WHERE id = ?", (email, account["id"]))
+        if account.get("google_email") != email or (_google_hd(hd) and account.get("google_hd") != _google_hd(hd)):
+            conn = _web_db()   # google_hd too: accounts connected before that column existed get it at their next login
+            conn.execute("UPDATE web_accounts SET google_email = ?, google_hd = COALESCE(?, google_hd) WHERE id = ?",
+                         (email, _google_hd(hd), account["id"]))
             conn.commit()
             conn.close()
         return "login", account["id"], "existing"
@@ -14995,8 +15022,9 @@ async def web_google_callback(request):
 
 
 async def web_oauth_finish(request):
-    """{code, password?}: the hand-off code from #oauth=… (with the same browser's state cookie) → a session; or
-    {need_password, email} when the account's password is needed once to join Google to it."""
+    """{code, password?, confirm?}: the hand-off code from #oauth=… (with the same browser's state cookie) → a session;
+    or {need_password, email} when the account's password is needed once to join Google to it; or, for the Mini App's
+    link, {confirm_telegram, telegram} until the request says confirm: true."""
     data = await _web_body(request)
     ip = _web_client_ip(request)
     if not _web_rate(f"oauth:finish:{ip}", 10, 60):
@@ -15018,6 +15046,8 @@ async def web_oauth_finish(request):
         raise _WebError(400, expired)
     st = taken["payload"]
     provider = st.get("p") or "google"
+    if kind == "tg_handoff" and (provider != "telegram" or st.get("a") != "login"):
+        raise _WebError(400, expired)
     if not (_web_login_telegram_on() if provider == "telegram" else _web_login_google_on()):
         raise _WebError(400, expired)
     account = db_web_account(account_id=taken["account_id"]) if taken["account_id"] else None
@@ -15029,6 +15059,15 @@ async def web_oauth_finish(request):
             raise _WebError(403, {"tg_admin": "The admin account can't be used on the website.",
                                   "tg_coworker": "Coworker accounts order in the Telegram bot."}.get(
                                       refusal, "This sign-in can't be used. Please try again."))
+    if kind == "tg_handoff" and data.get("confirm") is not True:
+        # Final review (login CSRF): this link carries no cookie, so anyone could send their OWN link to someone else,
+        # who would then order inside the sender's account. The page first asks, naming the Telegram account; the code
+        # is spent only by the confirmed request. Looking at it gives the reader up to _TG_HANDOFF_CONFIRM_TTL.
+        db_web_token_extend(code, kind, _TG_HANDOFF_CONFIRM_TTL)
+        who = ("@" + account["tg_username"]) if account.get("tg_username") else \
+            (account.get("tg_name") or f"ID {account['user_id']}")
+        return _web_reply(request, {"ok": False, "confirm_telegram": True, "telegram": who,
+                                    "error": "Confirm to open the website with this Telegram account."}, 409)
     action = st.get("a")
     if action == "password":
         email = _web_account_email(account) or ""
@@ -15101,7 +15140,7 @@ async def web_unlink(request):
 # (profile scope), which must be an integer Telegram user id.
 # The id check (blocking in the plan: Telegram's page doesn't say in words that `id` is the Bot API user id): until it
 # has been confirmed once, every Telegram login is checked against the bot's own view of that id (getChat: a private
-# chat whose @username, or with no username the name, equals the token's); the first match is stored in app_meta
+# chat whose @username equals the token's; an account without a @username can't be the first); the first match is stored in app_meta
 # (web_tg_oidc_id_confirmed) and told to the admin; a login that can't be checked or doesn't match is refused with an
 # ⚠️ to the admin. The claim names and types of the first token are logged once (no values).
 # The session's user_id IS the Telegram id: My Orders shows the customer's Telegram orders and logins, and the choke
@@ -15111,13 +15150,15 @@ async def web_unlink(request):
 # Website rules for a Telegram session: the website's payment methods, no Telegram-only items, no credits (balance
 # shown); the website's caps (unpaid orders, orders a day) don't apply (owner, 1 Dec 2026).
 # "Open the website" in the Mini App: POST /api/web_handoff with the Mini App's HMAC token → a 60 s one-time code →
-# https://medicaccounts.app/#oauth=<code> (no cookie: the code alone, single use, hashed at rest).
+# https://medicaccounts.app/#oauth=<code> (no cookie: the code alone, single use, hashed at rest; the page asks
+# "Continue as @name?" before it logs in, so a link sent by someone else can't silently log a visitor in as them).
 # ------------------------------------------------------------------
 
 _TG_ISSUERS = ("https://oauth.telegram.org",)
 _TG_ID_CONFIRMED_META = "web_tg_oidc_id_confirmed"
 _TG_CLAIMS_LOGGED_META = "web_tg_oidc_claims_logged"
 _TG_HANDOFF_TTL = 60
+_TG_HANDOFF_CONFIRM_TTL = 300      # once the link was opened: this long (from when it was made) to press "Continue"
 _TG_ALERTED: dict = {}
 
 
@@ -15301,7 +15342,7 @@ def _web_tg_log_claims_once(claims: dict) -> None:
 
 async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
     """The blocking check of the plan: is the token's `id` the Bot API user id? Until it has been confirmed once, the
-    bot's own view of that id (getChat) must match the token (@username; with no username on either side, the name).
+    bot's own view of that id (getChat) must match the token's @username (never the display name: anyone can choose one).
     Raises _OidcError when it can't be confirmed (the admin hears why)."""
     if db_get_meta(_TG_ID_CONFIRMED_META):
         return
@@ -15318,11 +15359,14 @@ async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
         raise _OidcError("tg_start", "id not checkable yet")
     want_user = str(claims.get("preferred_username") or "").lstrip("@").lower()
     have_user = str(getattr(chat, "username", "") or "").lower()
-    if want_user or have_user:
-        match = bool(want_user) and want_user == have_user
-    else:
-        full = " ".join(x for x in (getattr(chat, "first_name", ""), getattr(chat, "last_name", "")) if x).strip()
-        match = bool(full) and str(claims.get("name") or "").strip() == full
+    if not want_user and not have_user:
+        # Final review: a display name is not proof (anyone can pick any name, and names collide); only a @username,
+        # which is unique on Telegram, can confirm the id. Refused, nothing stored; the next login is checked again.
+        _web_tg_alert("⚠️ Website: a Telegram login was refused because the id in Telegram's token could not be "
+                      "checked yet: that account has no @username. The first login must be by a Telegram account "
+                      "that has a @username and has used @MedicAccounts_bot. Nothing else is needed.", "tg_id_noname")
+        raise _OidcError("tg_username", "id not checkable without a username")
+    match = bool(want_user) and want_user == have_user
     if not match:
         logger.warning("web: telegram id check FAILED: the token's id is not the account the bot knows by that id")
         _web_tg_alert("⚠️ Website: a Telegram login was REFUSED: the id in Telegram's token does not match the "
