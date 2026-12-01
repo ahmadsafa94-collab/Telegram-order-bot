@@ -5213,7 +5213,8 @@ async def promo_end_job(context: ContextTypes.DEFAULT_TYPE):
         cancelled.append(order_id)
         logger.info("Promo ended: unpaid order #%s of %s cancelled", order_id, user_id)
         try:
-            await context.bot.send_message(chat_id=user_id, text=PROMO_LAPSED_TEXT.format(order_id=order_id))
+            with web_event("order_cancelled", order_id):   # 🌐 emailed "Order #N was cancelled"
+                await context.bot.send_message(chat_id=user_id, text=PROMO_LAPSED_TEXT.format(order_id=order_id))
         except Exception:
             logger.warning("Promo end: couldn't tell %s that order #%s was cancelled", user_id, order_id)
     if cancelled:
@@ -9836,13 +9837,19 @@ async def finalize_order_confirmation(context: ContextTypes.DEFAULT_TYPE, order_
     # here and leave a paid order with no delivery and no notification
     # at all.
     try:
-        await context.bot.send_message(
-            chat_id=user_id,
-            text=(
-                f"✅ Payment confirmed for order #{order_id}! We're preparing it now.\n"
-                f"Your Telegram ID: {user_id} (keep this for any support requests)."
-            ),
-        )
+        if is_web_user(user_id):   # 🌐 a website customer: emailed as "Payment confirmed" (no Telegram ID to keep)
+            with web_event("payment_ok", order_id):
+                await context.bot.send_message(chat_id=user_id, text=(
+                    f"✅ Payment confirmed for order #{order_id}! We're preparing it now. You'll get an email when "
+                    "it is ready, and you can follow it under My Orders on the website."))
+        else:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=(
+                    f"✅ Payment confirmed for order #{order_id}! We're preparing it now.\n"
+                    f"Your Telegram ID: {user_id} (keep this for any support requests)."
+                ),
+            )
     except Exception:
         logger.exception("Failed to send payment-confirmed message for order #%s", order_id)
 
@@ -10282,13 +10289,14 @@ async def reject_comment_reply(update: Update, context: ContextTypes.DEFAULT_TYP
         db_add_message(order_id, user_id, "to_customer", body, delivered=True)
 
     try:
-        await context.bot.send_message(
-            chat_id=user_id,
-            text=customer_text,
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("↩️ Reply", callback_data=f"cust_reply:{order_id}")]]
-            ),
-        )
+        with web_event("payment_rejected", order_id):   # 🌐 a website customer: emailed "About your payment"
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=customer_text,
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("↩️ Reply", callback_data=f"cust_reply:{order_id}")]]
+                ),
+            )
         await update.message.reply_text(f"✅ Order #{order_id} rejected — customer notified.")
     except Exception:
         logger.exception("Failed to notify customer of rejection for order #%s", order_id)
@@ -13365,40 +13373,117 @@ def _web_email_html(text: str) -> str:
             'color:#111"><div style="white-space:pre-wrap">' + escaped.replace("\n", "<br>") + "</div></body></html>")
 
 
+# Resend's verified sending domain is mail.medicaccounts.app (owner, 2 Dec 2026): the From must be on it.
+WEB_EMAIL_FROM_DEFAULT = "Medic Accounts <orders@mail.medicaccounts.app>"
+WEB_EMAIL_SENDING_DOMAIN = "mail.medicaccounts.app"
+
+
+def _web_email_address(value) -> str:
+    """The bare address of 'Name <a@b.c>' or 'a@b.c' (lower-case), '' when it isn't one."""
+    value = str(value or "").strip()
+    m = re.fullmatch(r"(?:[^<>]*<)?\s*([^<>\s]+@[^<>\s]+)\s*>?", value)
+    if not m or not _WEB_EMAIL_RE.fullmatch(m.group(1)):
+        return ""
+    return m.group(1).lower()
+
+
+def _web_email_from() -> str:
+    return (os.environ.get("EMAIL_FROM") or "").strip() or WEB_EMAIL_FROM_DEFAULT
+
+
+def _web_email_reply_to() -> str:
+    """EMAIL_REPLY_TO (a mailbox the owner reads) when it is a valid address, else '' (none is set)."""
+    raw = (os.environ.get("EMAIL_REPLY_TO") or "").strip()
+    return raw if raw and _web_email_address(raw) else ""
+
+
+def web_email_config_check() -> list:
+    """At startup: one clear log line per problem with the email settings (nothing is refused: a warning only)."""
+    problems = []
+    provider = _web_email_provider()
+    if provider == "resend":
+        if not os.environ.get("RESEND_API_KEY", "").strip():
+            problems.append("EMAIL_PROVIDER=resend but RESEND_API_KEY is not set: no email can be sent")
+        sender = _web_email_address(_web_email_from())
+        domain = sender.rsplit("@", 1)[-1] if sender else ""
+        if not sender:
+            problems.append(f"EMAIL_FROM is not an email address; use {WEB_EMAIL_FROM_DEFAULT!r}")
+        elif not (domain == WEB_EMAIL_SENDING_DOMAIN or domain.endswith("." + WEB_EMAIL_SENDING_DOMAIN)):
+            problems.append(f"EMAIL_FROM is on {domain}, not on the verified sending domain {WEB_EMAIL_SENDING_DOMAIN}: "
+                            f"Resend will refuse it (use {WEB_EMAIL_FROM_DEFAULT!r})")
+    elif provider != "log":
+        problems.append(f"EMAIL_PROVIDER {provider[:20]!r} is unknown (log or resend): no email can be sent")
+    raw_reply = (os.environ.get("EMAIL_REPLY_TO") or "").strip()
+    if raw_reply and not _web_email_reply_to():
+        problems.append("EMAIL_REPLY_TO is not a valid email address; emails go out without a Reply-To")
+    for p in problems:
+        logger.warning("web email: %s", p)
+    if not problems:
+        logger.info("web email: provider %s, from %s, reply-to %s", provider, _web_mask_email(
+            _web_email_address(_web_email_from())), _web_mask_email(_web_email_address(raw_reply)) if raw_reply else "none")
+    return problems
+
+
 async def send_email(to: str, subject: str, text: str, html: str = None):
     """(ok, error). EMAIL_PROVIDER: `log` (the default without RESEND_API_KEY: nothing is sent, the email is kept
     in memory and one line without its body is logged) or `resend` (HTTPS API; RESEND_API_KEY, EMAIL_FROM,
     EMAIL_REPLY_TO). Never logs the key or a body (bodies can carry logins and one-time links)."""
+    result = await _web_send_email(to, subject, text, html)
+    return result["ok"], result["error"]
+
+
+def _web_email_transient(result: dict) -> bool:
+    """Worth trying again later: no answer (network), the provider's own trouble (5xx), too many (429), or a request
+    with the same idempotency key still in progress (409). Any other refusal (a bad address, a bad key) is not."""
+    status = result.get("status")
+    return status is None or status >= 500 or status in (409, 429)
+
+
+async def _web_send_email(to: str, subject: str, text: str, html: str = None, idempotency_key: str = None) -> dict:
+    """send_email with the details the email job needs: {ok, error, status (HTTP or None), retry_after (s)}.
+    `idempotency_key` (Resend's Idempotency-Key header) makes a retry of the same email after an unclear failure
+    send it at most once."""
     provider = _web_email_provider()
+    out = {"ok": False, "error": None, "status": None, "retry_after": 0}
     if provider == "log":
-        _WEB_EMAIL_SINK.append({"to": to, "subject": subject, "text": text, "html": html})
+        _WEB_EMAIL_SINK.append({"to": to, "subject": subject, "text": text, "html": html,
+                                "reply_to": _web_email_reply_to() or None, "from": _web_email_from(),
+                                "idempotency_key": idempotency_key})
         logger.info("web email (EMAIL_PROVIDER=log, not sent) to %s: %s", _web_mask_email(to), subject)
-        return True, None
+        return dict(out, ok=True, status=200)
     if provider != "resend":
-        return False, f"unknown EMAIL_PROVIDER {provider[:20]!r}"
+        return dict(out, error=f"unknown EMAIL_PROVIDER {provider[:20]!r}", status=0)
     key = os.environ.get("RESEND_API_KEY", "").strip()
     if not key:
-        return False, "RESEND_API_KEY is not set"
-    payload = {"from": os.environ.get("EMAIL_FROM") or "Medic Accounts <orders@medicaccounts.app>",
-               "to": [to], "subject": subject, "text": text}
+        return dict(out, error="RESEND_API_KEY is not set", status=0)
+    payload = {"from": _web_email_from(), "to": [to], "subject": subject, "text": text}
     if html:
         payload["html"] = html
-    if os.environ.get("EMAIL_REPLY_TO"):
-        payload["reply_to"] = os.environ["EMAIL_REPLY_TO"]
+    reply_to = _web_email_reply_to()
+    if reply_to:
+        payload["reply_to"] = reply_to
+    headers = {"Authorization": f"Bearer {key}"}
+    if idempotency_key:
+        headers["Idempotency-Key"] = idempotency_key[:256]
     import httpx
     try:
         async with httpx.AsyncClient(timeout=20) as http:
             resp = await http.post(os.environ.get("RESEND_API_URL") or "https://api.resend.com/emails",
-                                   json=payload, headers={"Authorization": f"Bearer {key}"})
+                                   json=payload, headers=headers)
     except Exception as e:
-        return False, f"{type(e).__name__}"
+        return dict(out, error=f"{type(e).__name__}")
     if 200 <= resp.status_code < 300:
-        return True, None
+        return dict(out, ok=True, status=resp.status_code)
     try:
         detail = str((resp.json() or {}).get("message") or "")
     except Exception:
         detail = ""
-    return False, f"HTTP {resp.status_code} {detail.replace(key, '***')[:200]}".strip()
+    try:
+        retry_after = min(3600, max(0, int(float(resp.headers.get("Retry-After") or 0))))
+    except ValueError:
+        retry_after = 0
+    return dict(out, status=resp.status_code, retry_after=retry_after,
+                error=f"HTTP {resp.status_code} {detail.replace(key, '***')[:200]}".strip())
 
 
 _WEB_BOT: dict = {}            # the bot, kept by http_web_api, for the admin's ⚠️ about the email budget
@@ -13499,12 +13584,142 @@ def _web_email_text(kind: str, link: str = "") -> tuple:
 
 
 _WEB_EMAIL_NEXT_TRY: dict = {}
+_WEB_EMAIL_LOCK = asyncio.Lock()
+WEB_ORDER_EMAILS_PER_HOUR_DEFAULT = 300
+
+# 🌐 Slice 3 (2 Dec 2026): what each kind of message to a web customer is emailed as. kind -> (subject, the line
+# before the message(s), why they get it). {o} is "#<order>". A kind with no line shows its message(s) only (texts
+# written for the website). Kinds not here are emailed as "message"; _WEB_SITE_ONLY_KINDS are never emailed.
+_WEB_ORDER_EMAILS = {
+    "receipt_received": ("We received your receipt for order {o}", "",
+                         "you uploaded a payment receipt for order {o} at medicaccounts.app"),
+    "payment_ok": ("Payment confirmed for order {o}", "", "you placed order {o} at medicaccounts.app"),
+    "payment_rejected": ("About your payment for order {o}", "We couldn't confirm the payment for order {o}.",
+                         "you placed order {o} at medicaccounts.app"),
+    "details_needed": ("We need your account details for order {o}", "",
+                       "you placed order {o} at medicaccounts.app"),
+    "delivery": ("Your order {o} is ready",
+                 "Your order {o} is ready. Your login details are below; they are also saved under My Orders on "
+                 "the website.", "you placed order {o} at medicaccounts.app"),
+    "delivery_updated": ("Updated login details for order {o}",
+                         "The login details for order {o} were updated. The current ones are below (also under My "
+                         "Orders on the website).", "you placed order {o} at medicaccounts.app"),
+    "replacement": ("New login details for order {o}", "", "you placed order {o} at medicaccounts.app"),
+    "order_cancelled": ("Order {o} was cancelled", "", "you placed order {o} at medicaccounts.app"),
+    "ticket_answer": ("Reply to your support ticket", "", "you sent us a support ticket"),
+    "message": ("New message from Medic Accounts", "You have a new message from our team:",
+                "you have an account at medicaccounts.app"),
+}
+_WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement"}   # bodies that carry a login (WEB_EMAIL_LOGINS)
+
+
+def _web_email_group(row) -> tuple:
+    """(email kind, order id or None) a captured message is emailed under: one email per group."""
+    kind = row["kind"] if row["kind"] in _WEB_ORDER_EMAILS else "message"
+    if kind in ("delivery", "replacement") and row["email_sent_at"]:
+        kind = "delivery_updated"            # an edit (✏️ Edit delivery) of a login that was already emailed
+    if kind in ("message", "ticket_answer") or not row["order_id"]:
+        return ("message" if kind != "ticket_answer" else kind), None
+    return kind, int(row["order_id"])
+
+
+def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple:
+    """(subject, text, html) of a transactional email: plain text, and a simple HTML part (tables, inline styles,
+    everything escaped, no images, no tracking, one link: back to the site)."""
+    import html as _html
+    subject, intro, reason = _WEB_ORDER_EMAILS[kind]
+    o = f"#{order_id}" if order_id else ""
+    subject, intro, reason = (s.format(o=o) for s in (subject, intro, reason))
+    if kind in _WEB_LOGIN_KINDS and os.environ.get("WEB_EMAIL_LOGINS", "1").strip() == "0":
+        bodies = ["For your security, the login details are not included in this email. Log in to the website to "
+                  "see them under My Orders."]
+    site = _web_site_url()
+    link = f"{site}/#orders"
+    hello = f"Hello {name}," if name else "Hello,"
+    reply = " If you have a question, just reply to this email." if _web_email_reply_to() else ""
+    footer = f"You're receiving this email because {reason}.{reply}"
+    bodies = [b.strip() for b in bodies if b and b.strip()]
+    text = (hello + "\n\n" + (intro + "\n\n" if intro else "") + "\n\n————————\n\n".join(bodies) +
+            f"\n\nSee your orders and messages any time: {link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
+    e = lambda s: _html.escape(s, quote=True)
+    font = "font-family:Arial,Helvetica,sans-serif;"
+    mono = "font-family:Menlo,Consolas,'Courier New',monospace;" if kind in _WEB_LOGIN_KINDS else font
+    rows = [f'<tr><td style="padding:20px 24px 4px;{font}font-size:18px;font-weight:bold;color:#0f766e">'
+            'Medic Accounts</td></tr>',
+            f'<tr><td style="padding:10px 24px 6px;{font}font-size:15px;line-height:1.55;color:#111111">{e(hello)}'
+            + (f"<br><br>{e(intro)}" if intro else "") + "</td></tr>"]
+    for b in bodies:
+        rows.append(f'<tr><td style="padding:8px 24px"><div style="background:#f6f8fa;border:1px solid #e3e8ee;'
+                    f'border-radius:6px;padding:12px 14px;{mono}font-size:14px;line-height:1.55;color:#111111;'
+                    f'word-break:break-word">{e(b).replace(chr(10), "<br>")}</div></td></tr>')
+    rows.append(f'<tr><td style="padding:14px 24px 20px"><a href="{e(link)}" style="display:inline-block;'
+                f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
+                'padding:10px 18px;border-radius:6px">Open My Orders</a></td></tr>')
+    rows.append(f'<tr><td style="padding:14px 24px 20px;border-top:1px solid #e3e8ee;{font}font-size:12px;'
+                f'line-height:1.5;color:#6b7280">{e(footer)}<br>Medic Accounts · {e(site)}</td></tr>')
+    html = ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
+            f'initial-scale=1"><title>{e(subject)}</title></head><body style="margin:0;padding:0;background:#f4f6f8">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'style="background:#f4f6f8"><tr><td align="center" style="padding:24px 12px">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+            'style="max-width:560px;background:#ffffff;border:1px solid #e3e8ee;border-radius:8px">'
+            + "".join(rows) + "</table></td></tr></table></body></html>")
+    return subject, text, html
+
+
+def _web_order_mail_budget_ok(to: str) -> bool:
+    """Order emails have their own budgets (apart from account emails): per recipient 20 an hour and 60 a day, and
+    for the shop WEB_ORDER_EMAILS_PER_HOUR (default 300; the admin gets a ⚠️ at 80 % and when reached). Over a budget
+    the email stays queued and goes once there is room: nothing is dropped."""
+    try:
+        cap = max(1, int(os.environ.get("WEB_ORDER_EMAILS_PER_HOUR", str(WEB_ORDER_EMAILS_PER_HOUR_DEFAULT))))
+    except ValueError:
+        cap = WEB_ORDER_EMAILS_PER_HOUR_DEFAULT
+    checks = [(f"ordermail:to:{to}", 20, 3600), (f"ordermail:day:{to}", 60, 86400), ("ordermail:all", cap, 3600)]
+    refused = [key for key, limit, secs in checks if not _web_rate(key, limit, secs, record=False)]
+    if refused:
+        if _web_rate(f"ordermail:said:{to}", 1, 600):
+            logger.warning("web: order email to %s waits (%s budget used up)", _web_mask_email(to),
+                           ", ".join(k.split(":")[1] for k in refused))
+        if "ordermail:all" in refused:
+            _web_order_mail_alert("reached", cap)
+        return False
+    for key, limit, secs in checks:
+        _web_rate(key, limit, secs)
+    if len(_WEB_RATE.get("ordermail:all") or ()) >= cap * 0.8:
+        _web_order_mail_alert("80%", cap)
+    return True
+
+
+def _web_order_mail_alert(what: str, cap: int) -> None:
+    bot = _WEB_BOT.get("bot")
+    key = "order:" + what
+    if not bot or not ADMIN_CHAT_ID or time.monotonic() - _WEB_MAIL_ALERTED.get(key, -1e9) < 3600:
+        return
+    _WEB_MAIL_ALERTED[key] = time.monotonic()
+    text = (f"⚠️ Website: {what} of the hourly budget of order emails ({cap}, WEB_ORDER_EMAILS_PER_HOUR) is used. "
+            + ("The next emails wait until the hour passes (they are on the website meanwhile)." if what == "reached"
+               else "Nothing is held back yet."))
+
+    async def run():
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text)
+        except Exception:
+            logger.exception("web: could not tell the admin about the order email budget")
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+        _WEB_AUTH_TASKS.add(task)
+        task.add_done_callback(_WEB_AUTH_TASKS.discard)
+    except RuntimeError:
+        pass
 
 
 async def web_email_job(context) -> None:
-    """Every 20 s: emails what was captured for web customers (web_outbox, email_state 'queued'), one email per
-    customer once their oldest queued message is 45 s old (so a burst is one email). Up to 4 tries with back-off,
-    then 'failed' and one ⚠️ line to the admin. Runs whatever WEB_SHOP_ENABLED says, like the capture."""
+    """Every 20 s: emails what was captured for web customers (web_outbox, email_state 'queued'): one email per
+    customer, kind and order (a delivery, a payment confirmed, …) once its oldest message is 45 s old, so a burst is
+    one email. Each outbox row is emailed once (it is marked sent; a retry carries the same Idempotency-Key).
+    A provider's 5xx / 429 / no answer is tried again with back-off (up to 4 tries); any other refusal, or the last
+    try, marks it failed and tells the admin once. Runs whatever WEB_SHOP_ENABLED says, like the capture."""
     try:
         await _web_email_run(context.bot)
     except Exception:
@@ -13512,6 +13727,13 @@ async def web_email_job(context) -> None:
 
 
 async def _web_email_run(bot, batch_seconds: int = WEB_EMAIL_BATCH_SECONDS) -> int:
+    if _WEB_EMAIL_LOCK.locked():
+        return 0                                           # the last run is still sending
+    async with _WEB_EMAIL_LOCK:
+        return await _web_email_run_locked(bot, batch_seconds)
+
+
+async def _web_email_run_locked(bot, batch_seconds: int) -> int:
     if time.monotonic() - _WEB_EMAIL_NEXT_TRY.get("prune", 0) > 3600:
         _WEB_EMAIL_NEXT_TRY["prune"] = time.monotonic()
         db_web_prune()
@@ -13523,22 +13745,25 @@ async def _web_email_run(bot, batch_seconds: int = WEB_EMAIL_BATCH_SECONDS) -> i
     conn.execute("UPDATE web_outbox SET email_state = 'suppressed' WHERE email_state = 'queued' "
                  "AND deleted_at IS NOT NULL")
     conn.commit()
-    rows = conn.execute("SELECT id, user_id, order_id, body, created_at, email_tries FROM web_outbox "
-                        "WHERE email_state = 'queued' ORDER BY id LIMIT 500").fetchall()
+    rows = conn.execute("SELECT id, user_id, kind, order_id, body, created_at, edited_at, email_tries, email_sent_at "
+                        "FROM web_outbox WHERE email_state = 'queued' ORDER BY id LIMIT 500").fetchall()
     conn.close()
-    by_user: dict = {}
+    groups: dict = {}
     for row in rows:
-        by_user.setdefault(row["user_id"], []).append(row)
+        groups.setdefault((row["user_id"], *_web_email_group(row)), []).append(row)
     sent = 0
     cutoff = _web_at(-batch_seconds)
-    for user_id, items in by_user.items():
-        if min(r["created_at"] or "" for r in items) > cutoff:
+    accounts: dict = {}
+    for (user_id, kind, order_id), items in sorted(groups.items(), key=lambda g: g[1][0]["id"]):
+        if min(max(r["created_at"] or "", r["edited_at"] or "") for r in items) > cutoff:
             continue                                       # still batching
-        if _WEB_EMAIL_NEXT_TRY.get(user_id, 0) > time.monotonic():
+        if _WEB_EMAIL_NEXT_TRY.get((user_id, kind, order_id), 0) > time.monotonic():
             continue                                       # backing off after a failure
         ids = [r["id"] for r in items]
         marks = ",".join("?" * len(ids))
-        account = db_web_account(user_id=user_id)
+        if user_id not in accounts:
+            accounts[user_id] = db_web_account(user_id=user_id)
+        account = accounts[user_id]
         if not account or not account["email_verified_at"] or (account["status"] or "active") != "active" or (
                 not is_web_user(user_id) and not account["notify_email"]):
             conn = _web_db()
@@ -13546,34 +13771,45 @@ async def _web_email_run(bot, batch_seconds: int = WEB_EMAIL_BATCH_SECONDS) -> i
             conn.commit()
             conn.close()
             continue
-        site = _web_site_url()
-        text = ("Hello,\n\nYou have a new message from Medic Accounts:\n\n" +
-                "\n\n————————\n\n".join((r["body"] or "").strip() for r in items) +
-                f"\n\nSee your orders and messages at {site}\n\n— Medic Accounts")
-        ok, err = await send_email(account["email"], "New message from Medic Accounts", text, _web_email_html(text))
+        if not _web_order_mail_budget_ok(account["email"]):
+            continue                                       # stays queued: sent once the budget has room
+        subject, text, html = _web_order_email(kind, order_id, [r["body"] or "" for r in items],
+                                               (account["name"] or "").strip()[:60])
+        # the same rows with the same texts always carry the same key: a retry after an unclear failure (a timeout
+        # after Resend had accepted it) is not sent twice
+        key = "medic-outbox-" + hashlib.sha256(json.dumps(
+            [ids, [r["body"] or "" for r in items], kind]).encode("utf-8")).hexdigest()[:40]
+        result = await _web_send_email(account["email"], subject, text, html, idempotency_key=key)
+        ok, err = result["ok"], result["error"]
         tries = max(r["email_tries"] or 0 for r in items) + 1
         conn = _web_db()
         if ok:
             conn.execute(f"UPDATE web_outbox SET email_state = 'sent', email_sent_at = ?, email_tries = ?, "
                          f"email_error = NULL WHERE id IN ({marks})", (_web_now(), tries, *ids))
-            _WEB_EMAIL_NEXT_TRY.pop(user_id, None)
+            _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
+            logger.info("web: emailed %s%s to %s (%d message(s))", kind, f" of order #{order_id}" if order_id else "",
+                        _web_mask_email(account["email"]), len(ids))
             sent += 1
-        elif tries >= WEB_EMAIL_MAX_TRIES:
+        elif tries >= WEB_EMAIL_MAX_TRIES or not _web_email_transient(result):
             conn.execute(f"UPDATE web_outbox SET email_state = 'failed', email_tries = ?, email_error = ? "
                          f"WHERE id IN ({marks})", (tries, (err or "")[:300], *ids))
-            _WEB_EMAIL_NEXT_TRY.pop(user_id, None)
-            orders = sorted({r["order_id"] for r in items if r["order_id"]})
-            note = (" about order " + ", ".join(f"#{o}" for o in orders)) if orders else ""
+            _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
+            logger.warning("web: the %s email to %s failed for good after %d tr%s (%s)", kind,
+                           _web_mask_email(account["email"]), tries, "y" if tries == 1 else "ies", (err or "")[:120])
+            note = f" about order #{order_id}" if order_id else ""
             try:
                 await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
-                    f"⚠️ The email to {account['email']}{note} failed ({(err or 'unknown error')[:120]}). "
-                    "It is still on the website; tell them on WhatsApp."))
+                    f"⚠️ The email to {account['email']}{note} ({subject}) failed ({(err or 'unknown error')[:120]}). "
+                    "It is still on the website under My Orders; tell them on WhatsApp."))
             except Exception:
                 logger.exception("web: could not tell the admin about a failed email")
         else:
             conn.execute(f"UPDATE web_outbox SET email_tries = ?, email_error = ? WHERE id IN ({marks})",
                          (tries, (err or "")[:300], *ids))
-            _WEB_EMAIL_NEXT_TRY[user_id] = time.monotonic() + 60 * 2 ** tries
+            wait = max(60 * 2 ** tries, result.get("retry_after") or 0)
+            _WEB_EMAIL_NEXT_TRY[(user_id, kind, order_id)] = time.monotonic() + wait
+            logger.info("web: the %s email to %s will be tried again in %ds (%s)", kind,
+                        _web_mask_email(account["email"]), wait, (err or "")[:120])
         conn.commit()
         conn.close()
     return sent
@@ -13988,6 +14224,7 @@ async def web_me(request):
     if account["email_verified_at"]:
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
+        out["unread"] = _web_unread(user_id)
     return _web_reply(request, out)
 
 
@@ -14007,6 +14244,10 @@ _WEB_ROUTES = {
     ("GET", "order"): lambda request: web_order(request),
     ("POST", "receipt"): lambda request: web_receipt(request),
     ("POST", "unit_details"): lambda request: web_unit_details(request),
+    # slice 3 (2 Dec 2026): cancelling an unpaid order, the inbox
+    ("POST", "cancel"): lambda request: web_cancel(request),
+    ("GET", "inbox"): lambda request: web_inbox(request),
+    ("POST", "inbox_read"): lambda request: web_inbox_read(request),
 }
 
 
@@ -14142,8 +14383,12 @@ def web_order_problem(user_id: int, data: dict):
     if any(not isinstance(e, dict) or web_item_hidden(e.get("id")) for e in items):
         return "Your cart has a subscription that can't be bought on the website. Please remove it."
     if _web_open_unpaid_orders(user_id) >= WEB_MAX_UNPAID_ORDERS:
-        return (f"You already have {WEB_MAX_UNPAID_ORDERS} orders waiting for payment. Pay or cancel one of them "
-                "(Pending Orders) before placing another.")
+        return (f"You already have {WEB_MAX_UNPAID_ORDERS} orders waiting for payment. Pay one of them, or cancel "
+                "one under My Orders (✖️ Cancel order), before placing another.")
+    code = data.get("discount_code") if isinstance(data.get("discount_code"), str) else ""
+    if code.strip() and _web_code_used(user_id, code):   # slice 3: one use of a code per web account
+        return (f"You've already used the discount code {code.strip().upper()[:40]} on another order. Each code "
+                "can be used once per account. Remove it to order without it.")
     if not _web_rate(f"weborder:{user_id}", WEB_ORDERS_PER_DAY, 86400, record=False):
         return "You've placed many orders today. Please try again tomorrow or contact us."
     return None
@@ -14177,11 +14422,15 @@ def _web_order_view(row: dict) -> dict:
     status = row["status"]
     local, code = expected_local_amount(float(row["total"] or 0), row["payment_method"])
     can_pay = status in ("awaiting_payment", "awaiting_receipt") and not promo_order_lapsed(row["id"])
-    return {"order_id": row["id"], "status": status, "status_text": _WEB_STATUS_TEXT.get(status, status),
+    status_text = _WEB_STATUS_TEXT.get(status, status)
+    if status == "awaiting_confirmation" and row["payment_method"] == "Discount Code (Full)":
+        status_text = "Free with your discount code: waiting for our confirmation"
+    return {"order_id": row["id"], "status": status, "status_text": status_text,
             "total": round(float(row["total"] or 0), 2), "payment_method": row["payment_method"] or "",
             "local_amount": local, "local_currency": code, "created_at": row["created_at"],
             "items": [f"{q}× {MENU.get(i, (i,))[0]}" for i, q in (items.items() if isinstance(items, dict) else [])],
-            "can_pay": can_pay, "discount_code": row["discount_code"] or "",
+            "can_pay": can_pay, "can_cancel": status in PAYABLE_ORDER_STATUSES,
+            "discount_code": row["discount_code"] or "",
             "missing_details": db_order_missing_details(row["id"]) if status not in ("cancelled", "rejected") else []}
 
 
@@ -14193,7 +14442,11 @@ async def web_orders(request):
                                       (account["user_id"],))]
     conn.close()
     out = [_web_order_view(r) for r in (_web_order_row(i, account["user_id"]) for i in ids) if r]
-    return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"])})
+    delivered = _web_order_deliveries(account["user_id"], [o["order_id"] for o in out])   # slice 3: the logins
+    for o in out:
+        o["deliveries"] = delivered.get(o["order_id"], [])
+    return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"]),
+                                "unread": _web_unread(account["user_id"])})
 
 
 async def web_order(request):
@@ -14206,7 +14459,9 @@ async def web_order(request):
     row = _web_order_row(order_id, account["user_id"])
     if not row:
         raise _WebError(404, "Order not found.")
-    return _web_reply(request, {"ok": True, "order": _web_order_view(row)})
+    view = _web_order_view(row)
+    view["deliveries"] = _web_order_deliveries(account["user_id"], [order_id]).get(order_id, [])
+    return _web_reply(request, {"ok": True, "order": view})
 
 
 def _web_need_details(user_id: int) -> list:
@@ -14298,7 +14553,7 @@ async def web_unit_details(request):
     return _web_reply(request, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."})
 
 
-async def _web_unit_notices(bot, order_id: int) -> None:
+async def _web_unit_notices(bot, order_id: int, why: str = "receipt uploaded") -> None:
     """The admin's '📝 Credentials received … 📤 Send Credentials' notice of each unit whose details came with a website
     order. A Mini App order sends them when it is placed; a website order only once its receipt is uploaded (so
     unpaid web orders never reach the admin's chat). Once per order."""
@@ -14317,16 +14572,16 @@ async def _web_unit_notices(bot, order_id: int) -> None:
         info = _unit_info(info_json)
         item_name = fid_title(fid, iid)
         if iid in MANUAL_ACCESS_ITEMS:
-            text = (f"🤖 {item_name} — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n\n"
+            text = (f"🤖 {item_name} — 🌐 Order #{order_id} ({why})\nCustomer: {who}\n\n"
                     "Grant access once payment is confirmed, using the 📤 Send Credentials button.")
         elif info.get("account_type", "new") == "new":
-            text = (f"📝 Credentials received (🆕 NEW) — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n"
+            text = (f"📝 Credentials received (🆕 NEW) — 🌐 Order #{order_id} ({why})\nCustomer: {who}\n"
                     f"Product: {item_name}\n\nFirst name: {info.get('first_name', '')}\nLast name: "
                     f"{info.get('last_name', '')}\nEmail: {info.get('email', '')}\nUsername: {info.get('username', '')}\n"
                     f"Password: {info.get('password', '')}\n\nDeliver once payment is confirmed using the 📤 Send "
                     "Credentials button.")
         else:
-            text = (f"📝 Credentials received (🔄 RENEWAL) — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n"
+            text = (f"📝 Credentials received (🔄 RENEWAL) — 🌐 Order #{order_id} ({why})\nCustomer: {who}\n"
                     f"Product: {item_name}\n\nUsername/Email: {info.get('login_username', '')}\nPassword: "
                     f"{info.get('login_password', '')}\n\nDeliver once payment is confirmed using the 📤 Send "
                     "Credentials button.")
@@ -14409,6 +14664,163 @@ async def web_receipt(request):
 
 
 _WEB_RECEIPT_BUSY: set = set()
+_WEB_ORDER_BUSY: set = set()   # web customers whose checkout is running (slice 3)
+
+
+# ------------------------------------------------------------------
+# 🌐 WEB SHOP, slice 3 (2 Dec 2026): delivery by email, My Orders with the delivered logins, the site's inbox,
+# cancelling an unpaid order. NOT LIVE: behind WEB_SHOP_ENABLED like slices 1–2 (the capture and the email job stay
+# on, as before). Every customer-facing text here is shown with textContent on the page and escaped in emails.
+# ------------------------------------------------------------------
+WEB_INBOX_LIMIT = 100
+_WEB_INBOX_HIDDEN_KINDS = ("order_placed",)       # the chat texts of a web checkout: the site shows the Pay screen
+
+
+async def _web_ask_details(bot, user_id: int, order_id: int, fulfilment_id: int, item_id: str) -> None:
+    """A paid website order with a unit that has no account details yet: one message (once per unit), emailed as
+    "We need your account details", pointing to the website's form instead of a chat conversation."""
+    key = f"web_ask_details:{fulfilment_id}"
+    if db_get_meta(key):
+        return
+    db_set_meta(key, _web_now())
+    name = fid_title(fulfilment_id, item_id)
+    try:
+        with web_event("details_needed", order_id):
+            await bot.send_message(chat_id=user_id, text=(
+                f"🔐 To set up {name} (Order #{order_id}), we need your account details.\n\n"
+                "Log in to the website and open My Orders to send them."))
+    except Exception:
+        logger.exception("web: couldn't ask for the details of order #%s unit %s", order_id, fulfilment_id)
+
+
+def _web_code_used(user_id: int, code: str) -> bool:
+    """True when this web account already has an order (not cancelled) with this discount code: one use of a code
+    per web account (accounts are cheap to make, 2 Dec 2026)."""
+    code = (code or "").strip().upper()
+    if not code:
+        return False
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT 1 FROM orders WHERE user_id = ? AND UPPER(discount_code) = ? AND status != 'cancelled' "
+                       "LIMIT 1", (int(user_id), code)).fetchone()
+    conn.close()
+    return row is not None
+
+
+async def _web_free_order_for_admin(context, message, order_id: int, user_id: int, total: float, code, summary: str):
+    """A website order whose total a discount code brought to 0 (2 Dec 2026): never delivered by itself. It waits as
+    'awaiting confirmation' (no receipt) and the admin gets the usual ✅ Confirm / ❌ Reject buttons."""
+    db_set_payment_method(order_id, "Discount Code (Full)")
+    db_update_status(order_id, "awaiting_confirmation")
+    logger.info("web: order #%s is free with code %s; waiting for the admin's confirmation", order_id, code)
+    if ADMIN_CHAT_ID:
+        try:
+            await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+                f"🌐 WEB order #{order_id} · {_who(user_id, None)[2:]}\n🎟 Free with discount code {code or '—'} "
+                f"(total {CURRENCY}{total:.2f}): no receipt.\n\n{summary}\n\nA free website order is never delivered "
+                "by itself: confirm it to deliver, or reject it."), reply_markup=admin_review_keyboard(order_id))
+        except Exception:
+            logger.exception("web: couldn't send free order #%s to the admin", order_id)
+        await _web_unit_notices(context.bot, order_id, why="free order, no receipt")
+    await message.reply_text(f"✅ Order #{order_id} placed. It is free with your discount code; we'll confirm it "
+                             "shortly and email you.")
+    return {"ok": True, "order_id": order_id, "free": True}
+
+
+def _web_order_deliveries(user_id: int, order_ids) -> dict:
+    """{order_id: [{delivery_id, name, text, delivered_at}]}: the delivered logins of these orders of this customer."""
+    order_ids = [int(o) for o in order_ids]
+    if not order_ids:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute(f"SELECT id, order_id, item_id, message, delivered_at FROM deliveries WHERE user_id = ? AND "
+                        f"order_id IN ({','.join('?' * len(order_ids))}) ORDER BY id",
+                        (int(user_id), *order_ids)).fetchall()
+    conn.close()
+    out: dict = {}
+    for did, oid, item_id, text, at in rows:
+        out.setdefault(oid, []).append({"delivery_id": did, "name": delivery_title(did, item_id or ""),
+                                        "text": text or "", "delivered_at": (at or "")[:19]})
+    return out
+
+
+async def web_cancel(request):
+    """POST {order_id}: cancels one of the customer's own orders that is still waiting for payment (the same rule as
+    the Mini App's and the chat's ❌ Cancel Order). Never an order whose receipt is being checked, nor a paid one."""
+    data = await _web_body(request)
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    if not _web_rate(f"webcancel:{user_id}", 20, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    order_id = data.get("order_id")
+    if isinstance(order_id, bool) or not isinstance(order_id, int):
+        raise _WebError(400, "Invalid request.")
+    order = db_get_order(order_id)
+    if not order or order[1] != user_id:
+        raise _WebError(404, "Order not found.")
+    status = order[5]
+    if status in ("paid", "delivered"):
+        raise _WebError(409, f"Order #{order_id} is already paid, so it can't be cancelled here. Please contact us.")
+    if status == "awaiting_confirmation":
+        raise _WebError(409, f"We're checking your payment for order #{order_id}, so it can't be cancelled now. "
+                             "Please contact us if you need to.")
+    if status not in PAYABLE_ORDER_STATUSES:
+        raise _WebError(409, f"Order #{order_id} is {ORDER_STATUS_MEANINGS.get(status, status)}.")
+    if order_id in _WEB_RECEIPT_BUSY:
+        raise _WebError(409, f"The receipt of order #{order_id} is being uploaded. Please wait a moment.")
+    conn = sqlite3.connect(DB_PATH)
+    moved = conn.execute("UPDATE orders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status IN "
+                         "('awaiting_payment', 'awaiting_receipt')", (order_id, user_id)).rowcount
+    conn.commit()
+    conn.close()
+    if not moved:
+        raise _WebError(409, f"Order #{order_id} changed meanwhile. Please reload the page.")
+    logger.info("web: order #%s cancelled by its customer on the website", order_id)
+    return _web_reply(request, {"ok": True, "order_id": order_id, "status": "cancelled",
+                                "status_text": _WEB_STATUS_TEXT["cancelled"]})
+
+
+def _web_unread(user_id: int) -> int:
+    conn = _web_db()
+    n = conn.execute(f"SELECT COUNT(*) FROM web_outbox WHERE user_id = ? AND deleted_at IS NULL AND read_at IS NULL "
+                     f"AND kind NOT IN ({','.join('?' * len(_WEB_INBOX_HIDDEN_KINDS))})",
+                     (int(user_id), *_WEB_INBOX_HIDDEN_KINDS)).fetchone()[0]
+    conn.close()
+    return n
+
+
+async def web_inbox(request):
+    """GET: the customer's messages (what the bot "sent" them: web_outbox), newest first, at most 100; plain text."""
+    account = _web_verified_account(request)
+    conn = _web_db()
+    rows = conn.execute(f"SELECT id, kind, order_id, body, created_at, edited_at, read_at FROM web_outbox "
+                        f"WHERE user_id = ? AND deleted_at IS NULL AND kind NOT IN "
+                        f"({','.join('?' * len(_WEB_INBOX_HIDDEN_KINDS))}) ORDER BY id DESC LIMIT ?",
+                        (account["user_id"], *_WEB_INBOX_HIDDEN_KINDS, WEB_INBOX_LIMIT)).fetchall()
+    conn.close()
+    messages = [{"id": r["id"], "kind": r["kind"] or "message", "order_id": r["order_id"], "text": r["body"] or "",
+                 "at": r["created_at"] or "", "edited": bool(r["edited_at"]), "read": bool(r["read_at"])} for r in rows]
+    return _web_reply(request, {"ok": True, "messages": messages, "unread": _web_unread(account["user_id"])})
+
+
+async def web_inbox_read(request):
+    """POST {ids: [...]} or {all: true}: marks the customer's messages as read."""
+    data = await _web_body(request)
+    account = _web_verified_account(request)
+    ids = data.get("ids")
+    conn = _web_db()
+    if data.get("all") is True:
+        conn.execute("UPDATE web_outbox SET read_at = ? WHERE user_id = ? AND read_at IS NULL",
+                     (_web_now(), account["user_id"]))
+    elif isinstance(ids, list) and 0 < len(ids) <= WEB_INBOX_LIMIT and all(
+            isinstance(i, int) and not isinstance(i, bool) for i in ids):
+        conn.execute(f"UPDATE web_outbox SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN "
+                     f"({','.join('?' * len(ids))})", (_web_now(), account["user_id"], *ids))
+    else:
+        conn.close()
+        raise _WebError(400, "Invalid request.")
+    conn.commit()
+    conn.close()
+    return _web_reply(request, {"ok": True, "unread": _web_unread(account["user_id"])})
 
 
 async def _web_receipt_post(request, account: dict, order, order_id: int, files: list, payer_name: str):
@@ -14444,6 +14856,10 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
     logger.info("web: receipt for order #%s uploaded on the website by %s (%d file(s))", order_id, label[:2] + "…",
                 len(items))
     context = CallbackContext(application, chat_id=user_id, user_id=user_id)
+    with web_event("receipt_received", order_id):   # slice 3: emailed "We received your receipt for order #N"
+        db_web_outbox_add(user_id, "web", (
+            f"🧾 We received your payment receipt for order #{order_id} ({len(items)} file{'s' if len(items) != 1 else ''}, "
+            f"paid by {payer_name}). We're checking it now and will email you as soon as the payment is confirmed."))
 
     async def review():
         await _web_unit_notices(bot, order_id)
@@ -16483,6 +16899,13 @@ async def http_clear_unpaid(request):
     user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    if is_web_user(user_id):   # 🌐 never an order whose receipt is being checked (slice 3, same rule as ✖️ Cancel)
+        conn = sqlite3.connect(DB_PATH)
+        count = conn.execute("UPDATE orders SET status = 'cancelled' WHERE user_id = ? AND status IN "
+                             "('awaiting_payment', 'awaiting_receipt')", (user_id,)).rowcount
+        conn.commit()
+        conn.close()
+        return web.json_response({"ok": True, "count": count}, headers=headers)
     return web.json_response({"ok": True, "count": db_cancel_unpaid_orders(user_id)}, headers=headers)
 
 
@@ -19405,6 +19828,9 @@ async def http_check_discount(request):
     _discount_checks[user_id] = (start, count + 1)
     code = (request.query.get("code") or "").strip().upper()
     pct = db_check_discount_code(code)
+    if pct is not None and is_web_user(user_id) and _web_code_used(user_id, code):   # 🌐 once per web account
+        return web.json_response({"valid": False, "pct": 0, "items": None, "names": None, "used": True,
+                                  "error": "You've already used this code."}, headers=headers)
     scope = db_discount_code_items(code) if pct is not None else None
     # items/names: the subscriptions a limited code works for (the Mini App takes the % off only those)
     return web.json_response({"valid": pct is not None, "pct": pct or 0, "items": sorted(scope) if scope else None,
@@ -19590,6 +20016,11 @@ async def start_api_server(application):
         await asyncio.get_running_loop().run_in_executor(None, web_scrypt_self_test)
     except Exception:
         logger.exception("web: scrypt self-test failed")
+    try:   # 🌐 the email settings (From on mail.medicaccounts.app for Resend, a valid Reply-To): warnings only
+        if _web_enabled() or _web_email_provider() != "log":
+            web_email_config_check()
+    except Exception:
+        logger.exception("web: email settings check failed")
 
     # No access log: request lines carry each user's permanent uid/tok (the admin's too) in the query (audit, 26 Nov 2026)
     runner = web.AppRunner(api_app, access_log=None)
@@ -19930,10 +20361,11 @@ async def _close_ticket(context: ContextTypes.DEFAULT_TYPE, ticket_id: int, reso
         return f"Ticket #{ticket_id} was already resolved."
     db_resolve_ticket(ticket_id, resolution_text)
     try:
-        sent = await context.bot.send_message(
-            chat_id=ticket[1],
-            text=f"✅ Your ticket #{ticket_id} has been resolved:\n\n{resolution_text}",
-        )
+        with web_event("ticket_answer"):   # 🌐 a website customer: emailed "Reply to your support ticket"
+            sent = await context.bot.send_message(
+                chat_id=ticket[1],
+                text=f"✅ Your ticket #{ticket_id} has been resolved:\n\n{resolution_text}",
+            )
         # Captured so a later 'Edit Answer' can correct this exact message
         # in place instead of only sending a follow-up.
         db_set_ticket_resolution_message_id(ticket_id, sent.message_id)
@@ -20078,10 +20510,11 @@ async def _edit_ticket_answer(context, ticket, new_text: str):
         # Can't edit in place (message too old, deleted, or its id was
         # never captured — e.g. a self-resolved ticket) — send the
         # correction as a new message instead.
-        await context.bot.send_message(
-            chat_id=user_id,
-            text=f"✏️ Updated answer for ticket #{ticket_id}:\n\n{new_text}",
-        )
+        with web_event("ticket_answer"):
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=f"✏️ Updated answer for ticket #{ticket_id}:\n\n{new_text}",
+            )
 
     db_update_ticket_resolution(ticket_id, new_text)
 
@@ -21894,6 +22327,15 @@ async def _send_reask_message(application, fulfilment_id: int, user_id: int, ord
         text += " It will be set up as a 🔄 renewal of your existing account."
     if note:
         text += f"\n\n{note}"
+    if is_web_user(user_id):   # 🌐 answered with the website's form, not in a chat; emailed "We need your details"
+        text += "\n\nLog in to the website and open My Orders to send them."
+        try:
+            with web_event("details_needed", order_id):
+                await application.bot.send_message(chat_id=user_id, text=text)
+            return True
+        except Exception:
+            logger.exception("Failed to send the ask-again request for fulfilment #%s", fulfilment_id)
+            return False
     text += "\n\nTap below to get started:"
     try:
         await application.bot.send_message(
@@ -23893,10 +24335,11 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
         ]
         if manual_items and user_id:
             try:
-                await context.bot.send_message(
-                    chat_id=user_id,
-                    text=DELIVERY_48H_MESSAGE,
-                )
+                with web_event("payment_ok", order_id):   # 🌐 in the same email as "Payment confirmed"
+                    await context.bot.send_message(
+                        chat_id=user_id,
+                        text=DELIVERY_48H_MESSAGE,
+                    )
             except Exception:
                 logger.exception("Failed to send 48h notice to user %s", user_id)
         return
@@ -23923,6 +24366,22 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
     # is already set, use it directly — never ask twice.
     existing_row = db_get_fulfilment(fulfilment_id)
     existing_info_json = existing_row[6] if existing_row else None
+    if is_web_user(user_id) and not existing_info_json:
+        # 🌐 a website customer (slice 3, 2 Dec 2026) is never asked in a chat: one message (emailed "We need your
+        # account details") points them to the website's form (My Orders), which goes on from there
+        # (/api/web/unit_details). The order's units that have their details already go on now.
+        await _web_ask_details(context.bot, user_id, order_id, fulfilment_id, item_id)
+        conn = sqlite3.connect(DB_PATH)
+        ready = conn.execute(
+            "SELECT id, item_id FROM fulfilment WHERE order_id = ? AND state = 'needs_info' AND id != ? AND info_json "
+            "IS NOT NULL AND info_json NOT IN ('', '{}') ORDER BY id", (order_id, fulfilment_id)).fetchall()
+        conn.close()
+        if only_fid is None:
+            for other, other_item in ready:
+                await process_next_in_queue(context, user_id, order_id, only_fid=other)
+                if other_item in IMD_TRIGGER_ITEMS:
+                    break   # one iMD run per order at a time: its end moves the queue on (run_imd_registration)
+        return
     if existing_info_json:
         # The Mini App pre-stores registration details as soon as the
         # customer fills them in, regardless of whether the order has been
@@ -25914,7 +26373,7 @@ async def _replacement_notify_one(bot, rep: dict) -> bool:
         shown_order = d_order or orig
         num = f" (Order #{shown_order})" if shown_order else ""
         day = _replacement_today().strftime("%d/%m/%Y")
-        if message_id:
+        if message_id and not is_web_user(uid):   # 🌐 on the website the old delivery stays as it was sent
             try:   # the old delivery message, marked as replaced (failure ignored)
                 await bot.edit_message_text(chat_id=uid, message_id=message_id,
                                             text=f"🔑 {name}{num}: these details were replaced on {day}. "
@@ -25922,9 +26381,10 @@ async def _replacement_notify_one(bot, rep: dict) -> bool:
             except Exception:
                 logger.info("🔁 replacement %s: the old message of delivery %s couldn't be marked", rid, did)
         try:
-            sent = await bot.send_message(chat_id=uid, text=(
-                f"🔁 Your {name} account{num} was registered again. Here are your new account details:\n\n"
-                f"{new_text}\n\nThe old login no longer works."))
+            with web_event("replacement", shown_order):   # 🌐 emailed "New login details for order #N"
+                sent = await bot.send_message(chat_id=uid, text=(
+                    f"🔁 Your {name} account{num} was registered again. Here are your new account details:\n\n"
+                    f"{new_text}\n\nThe old login no longer works."))
         except Exception as exc:
             tries = (rep.get("notify_tries") or 0) + 1
             rep["notify_tries"] = tries
@@ -27266,6 +27726,9 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     # (server-verified). If that brought it to $0, the order is complete
     # right now — no payment method needed at all, regardless of which
     # tile the customer happened to have selected.
+    if web_order and total <= 0:   # 🌐 never delivered without the admin (a 100 % code; slice 3, 2 Dec 2026)
+        return await _web_free_order_for_admin(context, message, order_id, user_id, total, applied_discount_code,
+                                               summary)
     if total <= 0 and (credits_applied or applied_discount_code):
         if credits_applied and not db_deduct_credits(user_id, credits_applied):
             # Balance changed between page load and submission — bail out
@@ -27480,8 +27943,19 @@ async def http_submit_order(request):
         username = db_get_username(user_id)
         context = CallbackContext(application, chat_id=user_id, user_id=user_id)
         if web_customer:
-            with web_event("order_placed"):   # its chat texts are kept on record, never emailed
-                result = await process_full_order(context, user_id, username, data)
+            if user_id in _WEB_ORDER_BUSY:   # slice 3: one checkout at a time (the one-use code check can't race)
+                return web.json_response({"ok": False, "error": "Your order is being placed already. Please wait."},
+                                         status=409, headers=_post_cors_headers())
+            _WEB_ORDER_BUSY.add(user_id)
+            try:
+                problem = web_order_problem(user_id, data)   # again, now that no other checkout of theirs runs
+                if problem:
+                    return web.json_response({"ok": False, "error": problem}, status=400,
+                                             headers=_post_cors_headers())
+                with web_event("order_placed"):   # its chat texts are kept on record, never emailed
+                    result = await process_full_order(context, user_id, username, data)
+            finally:
+                _WEB_ORDER_BUSY.discard(user_id)
             if result.get("ok"):
                 _web_rate(f"weborder:{user_id}", WEB_ORDERS_PER_DAY, 86400)
         else:
