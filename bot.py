@@ -21450,7 +21450,7 @@ async def admin_pending_detail(update: Update, context: ContextTypes.DEFAULT_TYP
     text = (
         f"{name}{f' #{unit_no}' if unit_no > 1 else ''}\n"
         + (f"Order #{order_id} — {_admin_order_who(order_id)} (for {_admin_order_info(order_id)[1]})\n"
-           if user_id == ADMIN_ORDER_USER_ID else f"Order #{order_id} — {f'@{username}' if username else ''} (ID: {user_id})\n")
+           if user_id == ADMIN_ORDER_USER_ID else (f"Order #{order_id} — {customer_label(user_id)}\n" if is_web_user(user_id) else f"Order #{order_id} — {f'@{username}' if username else ''} (ID: {user_id})\n"))
         + f"Status: {state}\n"
         f"Submitted: {created_at[:19] if created_at else 'unknown'}\n"
         f"Paid: {_paid_label('paid', paid_at)}\n"
@@ -23999,6 +23999,7 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
             db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
             if ADMIN_CHAT_ID:
                 who = (_admin_order_who(order_id) if user_id == ADMIN_ORDER_USER_ID
+                       else customer_label(user_id) if is_web_user(user_id)
                        else (f"@{order_row[2]}" if order_row and order_row[2] else str(user_id)) + f" (ID: {user_id})")
                 await context.bot.send_message(
                     chat_id=ADMIN_CHAT_ID,
@@ -24081,7 +24082,8 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
         db_set_fulfilment_info(fulfilment_id, {"account_type": "new"})
         db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
         if ADMIN_CHAT_ID:
-            who = (f"@{order_row[2]}" if order_row[2] else str(user_id)) + f" (ID: {user_id})"
+            who = customer_label(user_id) if is_web_user(user_id) else \
+                (f"@{order_row[2]}" if order_row[2] else str(user_id)) + f" (ID: {user_id})"
             await context.bot.send_message(
                 chat_id=ADMIN_CHAT_ID,
                 text=(
@@ -26407,7 +26409,7 @@ def _build_order_lookup_view(order_id: int):
         conn.close()
         customer_line = "🧾 by admin" + (f" — {extra[0]}" if extra[0] else "") + f" (for {extra[1] or 'Me'})"
     else:
-        customer_line = f"{username or 'unknown'} (ID: {user_id})"
+        customer_line = _who_id(user_id, username)
     text = (
         f"Order #{oid}\n"
         f"Customer: {customer_line}\n"
