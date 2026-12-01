@@ -5,6 +5,9 @@
 // Google"); the page only navigates to Google and back, nothing of Google's is loaded here. The account sheet shows
 // the ways to log in, with connect / disconnect where it is safe (the server enforces the same rules). Texts from the
 // server are set with textContent.
+// Slice T (1–2 Dec 2026, behind WEB.login_telegram = WEB_LOGIN_TELEGRAM): "Log in with Telegram" (Telegram's own login
+// page and back, like Google), the Telegram customer's account rows (Telegram connected, "press Start" card with a
+// re-check, credits balance, the "also email my logins" switch), Telegram error texts (#login_error=tg_…).
 const WL_G='<svg class="wl-g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 const WL_ERRORS={
   cancelled:'Google sign-in was cancelled.',
@@ -17,21 +20,43 @@ const WL_ERRORS={
   taken:'That Google account (or this email\'s account) is already connected to another Google account here.',
   busy:'Too many attempts. Please wait a while and try again.',
   invalid:'Google sign-in could not be checked. Please try again.',
-  failed:'Google sign-in didn\'t work. Please try again, or use your email.'
+  failed:'Google sign-in didn\'t work. Please try again, or use your email.',
+  tg_cancelled:'Telegram login was cancelled.',
+  tg_expired:'That login took too long or was opened in another browser. Please try again.',
+  tg_unavailable:'Telegram could not be reached just now. Please try again, or use your email.',
+  tg_invalid:'Telegram login could not be checked. Please try again.',
+  tg_failed:'Telegram login didn\'t work. Please try again, or use your email.',
+  tg_busy:'Too many attempts. Please wait a while and try again.',
+  tg_admin:'The admin account can\'t be used on the website.',
+  tg_coworker:'Coworker accounts order in the Telegram bot.',
+  tg_invite:'The website is by invitation only for now.',
+  tg_closed:'New accounts can\'t be created right now. Please try again later.',
+  tg_blocked:'This account is blocked. Please contact us on WhatsApp.',
+  tg_start:'Open @MedicAccounts_bot on Telegram and press Start, then log in again.',
+  tg_unconfirmed:'Telegram login isn\'t available right now. Please use your email, or order in @MedicAccounts_bot.'
 };
+const WL_TG='<svg class="wl-tgi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#fff"/><path fill="#2AABEE" d="M5.4 11.8l11.6-4.5c.54-.2 1 .13.83.94l-1.98 9.3c-.15.66-.54.82-1.1.51l-3-2.22-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.56-5.02c.24-.21-.05-.33-.38-.12l-6.87 4.33-2.96-.92c-.64-.2-.66-.64.14-.95z"/></svg>';
+function wlTgOn(){ return !!(WEB&&WEB.login_telegram); }
+function wlTg(){ return (WEB_ME&&WEB_ME.telegram)||null; }
 let wlPending=null;   // {code,email}: a Google sign-in waiting for the account's password
 function wlOn(){ return !!(WEB&&WEB.login_google); }
 function wlMethods(){ return (WEB_ME&&WEB_ME.methods)||null; }
 function wlGoogleBtn(id,label){ return '<button type="button" class="wl-google" id="'+id+'">'+WL_G+'<span>'+label+'</span></button>'; }
 function wlAuthHtml(view,h){
-  if((view==='login'||view==='register')&&wlOn()){
-    const top=wlGoogleBtn('wlGoogle','Continue with Google')+'<div class="wl-or"><span>or with your email</span></div>';
+  if((view==='login'||view==='register')&&(wlOn()||wlTgOn())){
+    const tgb=wlTgOn()?'<button type="button" class="wl-tg" id="wlTelegram">'+WL_TG+'<span>Log in with Telegram</span></button>'
+      +'<div class="wl-fine" style="margin:2px 2px 8px">Already buy from us on Telegram? Log in with it to see your orders here. Opens Telegram\'s login page; if it doesn\'t load, come back and use '+(wlOn()?'email or Google':'your email')+'.</div>':'';
+    const top=tgb+(wlOn()?wlGoogleBtn('wlGoogle','Continue with Google'):'')+'<div class="wl-or"><span>or with your email</span></div>';
     const m=h.match(/^<div class="web-note"[^>]*><\/div>/);
     h=m?m[0]+top+h.slice(m[0].length):top+h;
     h+='<div class="wl-fine">By continuing you agree to our handling of your data: <a href="#privacy" class="wl-a">Privacy</a>.</div>';
   }else if(view==='account'&&WEB_SESSION){
+    if(wlTg()){   // a Telegram customer: no inbox here (their messages are in Telegram), confirmed by Telegram itself
+      h=h.replace(/<button class="btn sec" id="waInbox"[^>]*>[^<]*<\/button>/,'')
+         .replace('✅ Email confirmed','✅ Logged in with Telegram');
+    }
     const at=h.indexOf('<div id="webAuthMsg"');
-    if(at>=0) h=h.slice(0,at)+wlMethodsHtml()+h.slice(at);
+    if(at>=0) h=h.slice(0,at)+wlTgHtml()+wlMethodsHtml()+h.slice(at);
   }else if(view==='oauthpw'){
     h='<div class="wl-p">You already have an account with <strong id="wlPwEmail"></strong>. Enter its password once to connect Google; after that, "Continue with Google" logs you in.</div>'
       +webField('wlPw','Password','password','current-password')
@@ -42,12 +67,22 @@ function wlAuthHtml(view,h){
   }
   return h;
 }
+function wlTgHtml(){
+  const t=wlTg(); if(!t) return '';
+  let r='';
+  if(!t.reachable) r+='<div class="wl-card" id="wlStartCard"><b>One step before you order</b><div class="wl-p" style="margin:4px 0 8px">Open <a class="wl-a" href="https://t.me/MedicAccounts_bot" target="_blank" rel="noopener">@MedicAccounts_bot</a> on Telegram and press <b>Start</b>, so we can deliver your orders there.</div>'
+    +'<button type="button" class="btn" id="wlRecheck">I\'ve pressed Start</button></div>';
+  r+='<div class="wl-p" id="wlCredits" style="margin:0 2px 10px"></div>';
+  if(t.email_ok) r+='<label class="wl-row wl-switch"><input type="checkbox" id="wlNotify"'+(t.notify_email?' checked':'')+'><span class="wl-t"><b>Also email my logins</b><span>Deliveries always come to you on Telegram and under My Orders.</span></span></label>';
+  return r;
+}
 function wlMethodsHtml(){
   const m=wlMethods(); if(!m) return '';
   let r='<div class="sl" style="margin-top:2px">Ways to log in</div><div class="wl-box">';
-  r+='<div class="wl-row"><span class="wl-i">✉️</span><span class="wl-t"><b>Email and password</b><span id="wlEmailTx"></span></span>'
+  if(m.telegram) r+='<div class="wl-row"><span class="wl-i">'+WL_TG+'</span><span class="wl-t"><b>Telegram</b><span id="wlTgTx"></span></span><span class="wl-ok">Connected</span></div>';
+  if(m.email||!m.telegram) r+='<div class="wl-row"><span class="wl-i">✉️</span><span class="wl-t"><b>Email and password</b><span id="wlEmailTx"></span></span>'
     +(m.password?'<span class="wl-ok">On</span>':(m.email?'<button type="button" class="wl-mini" id="wlSetPw">Set a password</button>':''))+'</div>';
-  if(m.google||wlOn()){
+  if(m.google||(wlOn()&&!m.telegram)){
     r+='<div class="wl-row"><span class="wl-i">'+WL_G+'</span><span class="wl-t"><b>Google</b><span id="wlGoogleTx"></span></span>'
       +(m.google?(m.password||m.telegram?'<button type="button" class="wl-mini" id="wlUnlink">Disconnect</button>':'<span class="wl-ok">On</span>')
         :'<button type="button" class="wl-mini" id="wlLink">Connect</button>')+'</div>';
@@ -59,8 +94,20 @@ function wlMethodsHtml(){
 }
 function wlAuthWire(view,b){
   const g=document.getElementById('wlGoogle'); if(g) g.onclick=()=>wlStart('login');
+  const tb=document.getElementById('wlTelegram'); if(tb) tb.onclick=()=>wlStart('login',null,'telegram');
   if(view==='account'){
-    const m=wlMethods()||{};
+    const m=wlMethods()||{}, t=wlTg();
+    if(m.telegram){
+      const tt=document.getElementById('wlTgTx'); if(tt) tt.textContent=m.telegram.username?'@'+m.telegram.username:'Your Telegram account';
+      const me=document.getElementById('waMe'); if(me&&!me.textContent) me.textContent=m.telegram.username?'@'+m.telegram.username+' (Telegram)':'your Telegram account';
+    }
+    if(t){
+      const cr=document.getElementById('wlCredits'); if(cr) cr.textContent=(+t.credits>0)?('Your credits: '+(+t.credits)+'. Use them in the Telegram shop (@MedicAccounts_bot).'):'';
+      const rc=document.getElementById('wlRecheck'); if(rc) rc.onclick=async()=>{ rc.disabled=true; const d=await webApi('POST','tg_recheck',{}); rc.disabled=false;
+        if(d.ok&&d.reachable){ await wlRefreshMe(); webAuthNote=d.message||''; webDrawAuth(); } else webMsg(d.message||d.error||'Please try again.'); };
+      const nt=document.getElementById('wlNotify'); if(nt) nt.onchange=async()=>{ nt.disabled=true; const d=await webApi('POST','notify_email',{on:nt.checked}); nt.disabled=false;
+        if(d.ok){ if(WEB_ME&&WEB_ME.telegram) WEB_ME.telegram.notify_email=!!d.notify_email; webMsg(d.message||'',true); } else { nt.checked=!nt.checked; webMsg(d.error||'Please try again.'); } };
+    }
     const et=document.getElementById('wlEmailTx'); if(et) et.textContent=m.email?(m.password?m.email:m.email+' · no password yet'):'Not set';
     const gt=document.getElementById('wlGoogleTx'); if(gt) gt.textContent=m.google?('Connected'+(m.google.email?' · '+m.google.email:'')):'Not connected';
     const sp=document.getElementById('wlSetPw'); if(sp) sp.onclick=async()=>{ sp.disabled=true; const d=await webApi('POST','forgot',{email:m.email}); sp.disabled=false;
@@ -84,10 +131,10 @@ function wlAuthWire(view,b){
   }
 }
 async function wlRefreshMe(){ const d=await webApi('GET','me'); if(d&&d.ok){ WEB_ME=d; } }
-async function wlStart(intent,password){
+async function wlStart(intent,password,provider){
   if(intent==='link'&&wlMethods()&&wlMethods().password&&!password){ webMsg('Enter your password to connect Google.'); return; }
   try{ webSaveCart(); }catch(e){}
-  const body={provider:'google',intent}; if(password) body.password=password;
+  const body={provider:provider||'google',intent}; if(password) body.password=password;
   const d=await webApi('POST','oauth_start',body);
   if(d.ok&&typeof d.url==='string'&&/^https:\/\//.test(d.url)){ location.href=d.url; return; }
   webMsg(d.error||'Please try again.');
@@ -102,6 +149,8 @@ async function wlFinish(code,password){
   wlPending=null; webOpenAuth('login',d.error||WL_ERRORS.failed);
 }
 function wlRoute(hsh){
+  let note=''; try{ note=sessionStorage.getItem('medic_web_note')||''; sessionStorage.removeItem('medic_web_note'); }catch(e){}
+  if(note&&!hsh&&WEB_SESSION){ webOpenAuth('account',note); return true; }   // e.g. "Google sign-in was disconnected" after a reset
   let m=hsh.match(/^#oauth=([A-Za-z0-9_-]{43})$/);
   if(m){ wlFinish(m[1]); return true; }
   m=hsh.match(/^#login_error=([a-z_]{1,20})$/);
