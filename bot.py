@@ -15769,7 +15769,7 @@ async def web_orders(request):
     for o in out:
         o["deliveries"] = delivered.get(o["order_id"], [])
     return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"]),
-                                "unread": _web_unread(account["user_id"])})
+                                "unread": _web_unread(account["user_id"]) if is_web_user(account["user_id"]) else 0})
 
 
 async def web_order(request):
