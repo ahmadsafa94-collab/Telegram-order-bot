@@ -14461,6 +14461,8 @@ async def http_site_index(request):
     from aiohttp import web
     if not _web_enabled():
         raise web.HTTPNotFound()
+    if request.method not in ("GET", "HEAD"):
+        raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
     html = _web_page_html()
     etag = _WEB_PAGE_CACHE["etag"]
     if request.headers.get("If-None-Match") == etag:
@@ -14473,6 +14475,8 @@ async def http_site_img(request):
     from aiohttp import web
     if not _web_enabled():
         raise web.HTTPNotFound()
+    if request.method not in ("GET", "HEAD"):
+        raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
     name = request.match_info.get("name", "")
     ext = os.path.splitext(name)[1].lower()
     path = os.path.join(_WEB_DIR, "img", name)
@@ -18174,7 +18178,7 @@ def _who(user_id, username) -> str:
     if is_web_user(user_id):
         account = db_web_account(user_id=int(user_id))
         return f"🌐 {account['email'] if account else 'web customer'}"
-    return _who(user_id, username)
+    return f"@{username}" if username else str(user_id)
 
 
 def db_admin_tickets(status: str, limit: int = 100) -> list:
@@ -19534,8 +19538,9 @@ def build_api_app(application):
     api_app.router.add_options("/api/submit_order", http_submit_order_options)
     # 🌐 web shop accounts (1 Dec 2026): one route; answers 404 for everything unless WEB_SHOP_ENABLED
     api_app.router.add_route("*", "/api/web/{name}", http_web_api)
-    api_app.router.add_get("/", http_site_index)          # 🌐 the website (404 unless WEB_SHOP_ENABLED)
-    api_app.router.add_get("/img/{name}", http_site_img)
+    # 🌐 the website: any method, so with WEB_SHOP_ENABLED off every request is an unknown path's 404 as before
+    api_app.router.add_route("*", "/", http_site_index)
+    api_app.router.add_route("*", "/img/{name}", http_site_img)
     return api_app
 
 
@@ -25751,10 +25756,11 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
                 credentials_text = credentials_text.rstrip() + "\n\n" + addon_text
 
         # an order by the admin: to the admin's chat, to forward (its message id isn't the customer's)
-        sent_message = await _send_to_customer(
-            context.bot, user_id, order_id,
-            f"🔑 Here are your account details for {name} (Order #{order_id}):\n\n{credentials_text}",
-        )
+        with web_event("delivery", order_id):   # 🌐 a website customer: kept in web_outbox as the delivery (slice 3)
+            sent_message = await _send_to_customer(
+                context.bot, user_id, order_id,
+                f"🔑 Here are your account details for {name} (Order #{order_id}):\n\n{credentials_text}",
+            )
         # Marked first, so a second delivery waiting on the lock sees it at once.
         db_set_fulfilment_state(fulfilment_id, "delivered")
         await send_delivery_promo(context, user_id)
