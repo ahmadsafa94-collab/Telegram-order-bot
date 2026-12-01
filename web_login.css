@@ -33,3 +33,4 @@
 .wl-card{border:1px solid #f59e0b;background:rgba(245,158,11,.08);border-radius:12px;padding:10px 12px;margin:4px 0 12px;font-size:13px}
 .wl-switch{cursor:pointer;border:1px solid rgba(var(--fg-rgb),.1);border-radius:12px;padding:8px 10px;margin:0 0 12px}
 .wl-switch input{width:18px;height:18px;flex:0 0 18px}
+.web-note.wl-warn{background:#fef3c7;border:1px solid #f59e0b;color:#92400e;border-radius:10px;padding:10px 12px;font-weight:600;line-height:1.5}

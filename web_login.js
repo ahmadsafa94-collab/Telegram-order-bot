@@ -154,7 +154,8 @@ function wlRoute(hsh){
   let m=hsh.match(/^#oauth=([A-Za-z0-9_-]{43})$/);
   if(m){ wlFinish(m[1]); return true; }
   m=hsh.match(/^#login_error=([a-z_]{1,20})$/);
-  if(m){ webOpenAuth('login',WL_ERRORS[m[1]]||WL_ERRORS.failed); return true; }
+  if(m){ webOpenAuth('login',WL_ERRORS[m[1]]||WL_ERRORS.failed);   // shown as a warning box, not a plain line (1 Dec 2026)
+    const n=document.querySelector('#webAuthBody .web-note'); if(n) n.classList.add('wl-warn'); return true; }
   if(hsh==='#privacy'){ webOpenAuth('privacy'); return true; }
   return false;
 }
