@@ -2290,7 +2290,7 @@ def db_sheet_imports() -> dict:
     conn.close()
     out = {}
     for did, ref, uid, uname, item_id, when in rows:
-        out.setdefault(ref, []).append({"delivery_id": did, "user_id": uid, "customer": f"@{uname}" if uname else str(uid),
+        out.setdefault(ref, []).append({"delivery_id": did, "user_id": uid, "customer": _who(uid, uname),
                                         "name": MENU.get(item_id, (item_id,))[0], "date": (when or "")[:10]})
     return out
 
@@ -6430,7 +6430,7 @@ async def book_link_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _notify_admin_book_request(bot, request_id: int, user_id: int, username, link: str):
     """Sends the admin a new book request with its Set Price / Reply / Cancel buttons."""
     if ADMIN_CHAT_ID:
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         await bot.send_message(
             chat_id=ADMIN_CHAT_ID,
             text=f"📚 New book request #{request_id} — {who}\n\n{link}",
@@ -7328,7 +7328,7 @@ async def _submit_ticket(context: ContextTypes.DEFAULT_TYPE, chat_id: int, photo
         (_, user_id, username, category, sub_item_id, sub_label, self_help,
          message, photo, status, resolution, created_at, resolved_at,
          _resolution_message_id) = ticket
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         caption = (
             f"🎫 New ticket #{ticket_id} — {who}\n"
             f"Category: {category}\n"
@@ -9039,7 +9039,7 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
                     context, items,
                     caption=(
                         f"🤖✅ Auto-confirmed — Order #{order_id}\n"
-                        f"From: {username or 'unknown'} (ID: {user_id})\n"
+                        f"From: {_who_id(user_id, username)}\n"
                         f"Payer name on receipt: {payer_name}\n"
                         f"Payment method: {payment_method}\n"
                         f"Total: {CURRENCY}{total:.2f} ({expected_amount:.2f} {currency_code})\n"
@@ -9391,8 +9391,9 @@ async def notify_admin_receipt(
     # to send. No parse_mode here avoids that entirely.
     caption = (
         (f"{warning}\n" if warning else "")
+        + (f"🌐 WEB order #{order_id} · {_who(user_id, None)[2:]}\n" if is_web_user(user_id) else "")
         + f"🧾 Receipt received — Order #{order_id}\n"
-        f"From: {username or 'unknown'} (ID: {user_id})\n"
+        f"From: {_who_id(user_id, username)}\n"
         + (f"Payer name on receipt: {payer_name}\n" if payer_name else "")
         + (f"{len(receipt_items)} receipt{'s' if len(receipt_items) != 1 else ''} submitted\n" if len(receipt_items) != 1 else "")
         + "\n"
@@ -9665,7 +9666,7 @@ async def post_receipt_to_payments_channel(context: ContextTypes.DEFAULT_TYPE, o
 
     items = json.loads(items_json)
     item_names = ", ".join(MENU.get(i, (i,))[0] for i in items)
-    who = payer_name or (f"@{username}" if username else str(user_id))
+    who = payer_name or (_who(user_id, username))
 
     caption = (
         f"🧾 Payment Approved — Order #{order_id}\n\n"
@@ -10835,7 +10836,7 @@ async def book_requests_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     buttons = []
     for request_id, user_id, username, link, price, created_at in rows:
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         price_str = f" — {CURRENCY}{price:.2f}" if price else ""
         buttons.append(
             [InlineKeyboardButton(f"#{request_id} — {who}{price_str}", callback_data=f"bookreqview:{request_id}")]
@@ -10871,7 +10872,7 @@ async def book_request_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     _, user_id, username, link, price, status, order_id, created_at, priced_at, resolved_at = request
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     text = (
         f"📚 Book Request #{request_id} — {who} (ID: {user_id})\n"
@@ -13219,6 +13220,8 @@ def _web_plain(text, parse_mode=None) -> str:
 
 def db_web_outbox_add(user_id: int, method: str, body: str, buttons=None, email_state: str = "queued") -> int:
     kind, order_id = _WEB_EVENT.get()
+    if kind in _WEB_SITE_ONLY_KINDS:
+        email_state = "none"   # kept (the record, slice 3's inbox), never emailed: e.g. the chat texts of a web checkout
     conn = _web_db()
     cur = conn.execute(
         "INSERT INTO web_outbox (user_id, kind, order_id, method, body, buttons, created_at, email_state) "
@@ -13663,17 +13666,17 @@ def _web_reply(request, data: dict, status: int = 200):
     return web.json_response(data, status=status, headers=_web_headers(request))
 
 
-async def _web_body(request) -> dict:
-    """The JSON object of a /api/web/* request, at most WEB_MAX_BODY bytes."""
-    if request.content_length is not None and request.content_length > WEB_MAX_BODY:
+async def _web_body(request, limit: int = WEB_MAX_BODY) -> dict:
+    """The JSON object of a /api/web/* request, at most `limit` bytes (WEB_MAX_BODY; receipts have their own)."""
+    if request.content_length is not None and request.content_length > limit:
         raise _WebError(413, "The request is too large.")
     raw = b""
     while True:
-        chunk = await request.content.read(WEB_MAX_BODY + 1 - len(raw))
+        chunk = await request.content.read(limit + 1 - len(raw))
         if not chunk:
             break
         raw += chunk
-        if len(raw) > WEB_MAX_BODY:
+        if len(raw) > limit:
             raise _WebError(413, "The request is too large.")
     try:
         data = json.loads(raw.decode("utf-8")) if raw else {}
@@ -13971,8 +13974,10 @@ async def web_me(request):
     user_id = account["user_id"]
     out = _web_logged_in(request, account, _web_request_token(request))
     out.update({"name": account["name"] or "", "linked_telegram": not is_web_user(user_id)})
+    out["config"] = _web_config()
     if account["email_verified_at"]:
-        out["subs"] = _shop_data_for(user_id)
+        out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
+        out["need_details"] = _web_need_details(user_id)
     return _web_reply(request, out)
 
 
@@ -13986,6 +13991,12 @@ _WEB_ROUTES = {
     ("POST", "reset"): web_reset,
     ("POST", "change_password"): web_change_password,
     ("GET", "me"): web_me,
+    # slice 2 (2 Dec 2026): ordering
+    ("GET", "boot"): lambda request: web_boot(request),
+    ("GET", "orders"): lambda request: web_orders(request),
+    ("GET", "order"): lambda request: web_order(request),
+    ("POST", "receipt"): lambda request: web_receipt(request),
+    ("POST", "unit_details"): lambda request: web_unit_details(request),
 }
 
 
@@ -14017,6 +14028,459 @@ async def http_web_api(request):
     except Exception:
         logger.exception("web: /api/web/%s failed", name)
         return _web_reply(request, {"ok": False, "error": "Something went wrong. Please try again."}, 500)
+
+
+# ------------------------------------------------------------------
+# 🌐 WEB SHOP, slice 2 (2 Dec 2026): ordering on the website. NOT LIVE: behind WEB_SHOP_ENABLED like slice 1.
+# The website is index.html in WEB_MODE, served by this app at / (same origin as the API; the Mini App on GitHub
+# Pages uses the same file unchanged). Web customers order through /api/submit_order with their session, pay with
+# any manual method (no Telegram Stars, no credits, no pay-later), upload the receipt here (/api/web/receipt), and the
+# admin approves it in Telegram exactly as today. Products that need a Telegram chat are not sold on the website.
+# ------------------------------------------------------------------
+
+# Not sold on the website: Uptodate AI items that deliver a code for a Telegram bot, and books (owner, 1 Dec 2026).
+WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_ai_both_1y", "uptodate_ai_bundle_3m"})
+# Every manual method of the Mini App except Telegram Stars (and credits / pay-later, which aren't for web customers):
+# card, crypto, the money-transfer apps and every local transfer.
+WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Paysend", "Revolut", "TapTap Send",
+                                 "USA"} | set(LOCAL_PAYMENT_INSTRUCTIONS))
+WEB_MAX_UNPAID_ORDERS = 3          # open web orders not paid yet (awaiting payment / receipt) per account
+WEB_ORDERS_PER_DAY = 10
+WEB_RECEIPTS_PER_HOUR = 10
+WEB_RECEIPT_MAX_TOTAL = 20 * 1024 * 1024        # all files of one upload together (each at most RECEIPT_MAX_BYTES)
+WEB_RECEIPT_MAX_BODY = WEB_RECEIPT_MAX_TOTAL * 4 // 3 + 64 * 1024   # as base64 JSON
+_WEB_SITE_ONLY_KINDS = {"order_placed"}         # captured for the record, never emailed
+
+
+def web_item_hidden(item_id) -> bool:
+    return not isinstance(item_id, str) or item_id in WEB_HIDDEN_ITEMS or item_id.startswith("book_")
+
+
+def _web_whatsapp() -> str:
+    return re.sub(r"\D", "", os.environ.get("WEB_WHATSAPP_NUMBER", ""))[:20]
+
+
+def _web_config() -> dict:
+    """What the website needs to know beyond the catalogue (also injected into the page as window.__WEB__)."""
+    return {"whatsapp": _web_whatsapp(),
+            "telegram": (os.environ.get("WEB_TELEGRAM_URL") or "https://t.me/MedicAccounts_chatbot").strip(),
+            "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
+            "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024)}
+
+
+def _web_public_shop_data() -> dict:
+    """The catalogue part of a Shop link (prices, removed and out-of-stock items, titles, promo, custom items) for a
+    visitor who isn't logged in: nothing personal."""
+    try:
+        custom = _mini_app_custom_items()
+    except Exception:
+        custom = []
+    price_overrides, removed = _mini_app_admin_edits()
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        oos = [r[0] for r in conn.execute("SELECT item_id FROM stock_status WHERE status = 'out_of_stock'")]
+    except sqlite3.OperationalError:
+        oos = []
+    conn.close()
+    data = {"d": [], "p": [], "s": [], "c": custom, "po": price_overrides, "rm": list(removed), "oos": oos,
+            **promo_mini_app_data()}
+    if SHOP_TITLES:
+        data["nm"] = dict(SHOP_TITLES)
+    return data
+
+
+def _web_shop_data(data: dict) -> dict:
+    """A Shop blob as a web customer gets it: the items not sold on the website removed, no credits or referrals."""
+    data = dict(data or {})
+    data["rm"] = sorted(set(data.get("rm") or []) | WEB_HIDDEN_ITEMS)
+    data["c"] = [c for c in (data.get("c") or []) if isinstance(c, list) and c and not web_item_hidden(c[0])]
+    for key in ("cr", "ref", "uid", "tok", "api", "adm", "cw", "cwid", "cwp", "cwn", "cwpost", "cwa"):
+        data.pop(key, None)
+    return data
+
+
+async def web_boot(request):
+    """GET (no login): the catalogue and the site's settings, for a visitor."""
+    return _web_reply(request, {"ok": True, "subs": _web_shop_data(_web_public_shop_data()), "config": _web_config()})
+
+
+def _web_verified_account(request) -> dict:
+    account = _web_session(request)
+    if not account["email_verified_at"]:
+        raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
+    if _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
+        raise _WebError(401, "Please log in again.")
+    return account
+
+
+def _web_open_unpaid_orders(user_id: int) -> int:
+    conn = sqlite3.connect(DB_PATH)
+    n = conn.execute("SELECT COUNT(*) FROM orders WHERE user_id = ? AND status IN ('awaiting_payment', "
+                     "'awaiting_receipt')", (user_id,)).fetchone()[0]
+    conn.close()
+    return n
+
+
+def web_order_problem(user_id: int, data: dict):
+    """Why a web customer's checkout can't be placed (None when it can): payment method not offered on the website,
+    an item not sold there, too many open unpaid orders, too many orders today."""
+    method = data.get("payment_method") if isinstance(data, dict) else None
+    if method not in WEB_PAYMENT_METHODS:
+        return "Choose one of the payment methods shown."
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    if any(not isinstance(e, dict) or web_item_hidden(e.get("id")) for e in items):
+        return "Your cart has a subscription that can't be bought on the website. Please remove it."
+    if _web_open_unpaid_orders(user_id) >= WEB_MAX_UNPAID_ORDERS:
+        return (f"You already have {WEB_MAX_UNPAID_ORDERS} orders waiting for payment. Pay or cancel one of them "
+                "(Pending Orders) before placing another.")
+    if not _web_rate(f"weborder:{user_id}", WEB_ORDERS_PER_DAY, 86400, record=False):
+        return "You've placed many orders today. Please try again tomorrow or contact us."
+    return None
+
+
+def _web_order_row(order_id: int, user_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT id, user_id, items_json, total, status, created_at, payment_method, payer_name, "
+                       "discount_code FROM orders WHERE id = ? AND user_id = ?", (order_id, user_id)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+_WEB_STATUS_TEXT = {
+    "awaiting_payment": "Waiting for your payment and receipt",
+    "awaiting_receipt": "Waiting for your payment receipt",
+    "awaiting_confirmation": "Receipt received: we're checking your payment",
+    "paid": "Payment confirmed: being prepared",
+    "delivered": "Delivered",
+    "rejected": "Payment not accepted: please contact us",
+    "cancelled": "Cancelled",
+}
+
+
+def _web_order_view(row: dict) -> dict:
+    try:
+        items = json.loads(row["items_json"] or "{}")
+    except ValueError:
+        items = {}
+    status = row["status"]
+    local, code = expected_local_amount(float(row["total"] or 0), row["payment_method"])
+    can_pay = status in ("awaiting_payment", "awaiting_receipt") and not promo_order_lapsed(row["id"])
+    return {"order_id": row["id"], "status": status, "status_text": _WEB_STATUS_TEXT.get(status, status),
+            "total": round(float(row["total"] or 0), 2), "payment_method": row["payment_method"] or "",
+            "local_amount": local, "local_currency": code, "created_at": row["created_at"],
+            "items": [f"{q}× {MENU.get(i, (i,))[0]}" for i, q in (items.items() if isinstance(items, dict) else [])],
+            "can_pay": can_pay, "discount_code": row["discount_code"] or "",
+            "missing_details": db_order_missing_details(row["id"]) if status not in ("cancelled", "rejected") else []}
+
+
+async def web_orders(request):
+    """GET: this customer's orders (newest first, 30), each with its status and whether it can still be paid."""
+    account = _web_verified_account(request)
+    conn = sqlite3.connect(DB_PATH)
+    ids = [r[0] for r in conn.execute("SELECT id FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 30",
+                                      (account["user_id"],))]
+    conn.close()
+    out = [_web_order_view(r) for r in (_web_order_row(i, account["user_id"]) for i in ids) if r]
+    return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"])})
+
+
+async def web_order(request):
+    """GET ?order_id=: one of this customer's orders, for the Pay screen."""
+    account = _web_verified_account(request)
+    try:
+        order_id = int(request.query.get("order_id", ""))
+    except ValueError:
+        raise _WebError(400, "Invalid request.")
+    row = _web_order_row(order_id, account["user_id"])
+    if not row:
+        raise _WebError(404, "Order not found.")
+    return _web_reply(request, {"ok": True, "order": _web_order_view(row)})
+
+
+def _web_need_details(user_id: int) -> list:
+    """The units of this customer's orders that wait for account details from them (none given yet, or asked again
+    🔁), for the website's details form; plus paid iMD units still waiting for delivery, whose details iMD may have
+    refused (new ones restart the registration, as the support chat does)."""
+    conn = sqlite3.connect(DB_PATH)
+    orders = conn.execute("SELECT id, status FROM orders WHERE user_id = ? AND status NOT IN ('cancelled', 'rejected') "
+                          "ORDER BY id DESC LIMIT 30", (user_id,)).fetchall()
+    stuck = conn.execute(
+        "SELECT f.id, f.order_id, f.item_id, f.unit_no FROM fulfilment f JOIN orders o ON o.id = f.order_id "
+        "WHERE f.user_id = ? AND f.state = 'awaiting_delivery' AND o.status IN ('paid', 'delivered') "
+        f"AND f.item_id IN ({','.join('?' * len(IMD_TRIGGER_ITEMS))}) ORDER BY f.id DESC LIMIT 20",
+        (user_id, *sorted(IMD_TRIGGER_ITEMS))).fetchall()
+    conn.close()
+    out = []
+    for order_id, status in orders:
+        for fid, item_id, unit_no in _units_open_for_details(order_id, user_id):
+            kind = _register_kind(item_id)
+            forced = db_get_reask(fid).get("type")
+            out.append({"fulfilment_id": fid, "order_id": order_id, "item_id": item_id, "unit": unit_no,
+                        "name": fid_title(fid, item_id), "kind": kind, "paid": status in ("paid", "delivered"),
+                        "asked_again": _reask_waiting(fid, "needs_info"),
+                        "account_type": forced if forced in ("new", "renew") else "",
+                        "fields": {"new": REGISTER_FIELDS[(kind, "new")], "renew": REGISTER_FIELDS[(kind, "renew")]}})
+    for fid, order_id, item_id, unit_no in stuck:
+        out.append({"fulfilment_id": fid, "order_id": order_id, "item_id": item_id, "unit": unit_no,
+                    "name": fid_title(fid, item_id), "kind": "imd", "paid": True, "imd_retry": True,
+                    "account_type": "", "fields": {"new": REGISTER_FIELDS[("imd", "new")],
+                                                   "renew": REGISTER_FIELDS[("imd", "renew")]}})
+    return out
+
+
+async def web_unit_details(request):
+    """POST {fulfilment_id, account_type: new|renew, fields: {...}}: the account details of one of the customer's
+    units that waits for them (instead of answering in a Telegram chat). Checked like the support chat's
+    (_chat_details_check: the same rules as the forms, iMD's password rule included); stored; a paid order then goes on
+    exactly as after a chat answer (process_next_in_queue: iMD runs, @Utdreg_bot, or the admin's 📝 Ready to deliver).
+    A paid iMD unit waiting for delivery takes new details as a retry of its registration (iMD refused the old)."""
+    from telegram.ext import CallbackContext
+    data = await _web_body(request)
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    if not _web_rate(f"webdetails:{user_id}", 30, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    fid = data.get("fulfilment_id")
+    if isinstance(fid, bool) or not isinstance(fid, int):
+        raise _WebError(400, "Invalid request.")
+    row = db_get_fulfilment(fid)
+    if not row or row[2] != user_id:
+        raise _WebError(404, "Not found.")
+    order_id, item_id = row[1], row[3]
+    order = db_get_order(order_id)
+    if not order or order[5] in ("cancelled", "rejected"):
+        raise _WebError(409, "This order is closed.")
+    atype = str(data.get("account_type") or "new").lower()
+    fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
+    info = {str(k)[:40]: str(v).strip()[:200] for k, v in fields.items()
+            if v is not None and not isinstance(v, (dict, list))}
+    info["account_type"] = "renew" if atype in ("renew", "renewal") else "new"
+    application = request.app["application"]
+    open_units = [u for u in _units_open_for_details(order_id, user_id) if u[0] == fid]
+    if not open_units:
+        if row[5] == "awaiting_delivery" and item_id in IMD_TRIGGER_ITEMS and order[5] in ("paid", "delivered"):
+            resp = await _retry_stuck_imd_unit(application, order_id, user_id, item_id, info)
+            if resp is not None:
+                try:
+                    body = json.loads(resp.body.decode("utf-8"))
+                except Exception:
+                    body = {}
+                if resp.status == 200:
+                    return _web_reply(request, {"ok": True, "message": "Thanks! We're registering it again with "
+                                                                       "these details."})
+                raise _WebError(400 if resp.status == 400 else 409, str(body.get("error") or "")[:300]
+                                or "These details can't be used right now.")
+        raise _WebError(409, "This item isn't waiting for details any more.")
+    clean, problem = _chat_details_check(item_id, info, user_id, fid, order_id)
+    if problem:
+        raise _WebError(400, problem[0].upper() + problem[1:] + ".")
+    db_set_fulfilment_info(fid, clean)
+    db_reask_answered(fid)
+    logger.info("web: order #%s unit %s details given on the website (%s)", order_id, fid,
+                ", ".join(sorted(k for k in clean if k != "account_type")))
+    now = db_get_order(order_id)
+    if now and now[5] in ("paid", "delivered"):
+        context = CallbackContext(application, chat_id=user_id, user_id=user_id)
+        application.create_task(process_next_in_queue(context, user_id, order_id))
+        return _web_reply(request, {"ok": True, "message": "Thanks! We're setting it up now."})
+    return _web_reply(request, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."})
+
+
+async def _web_unit_notices(bot, order_id: int) -> None:
+    """The admin's '📝 Credentials received … 📤 Send Credentials' notice of each unit whose details came with a website
+    order. A Mini App order sends them when it is placed; a website order only once its receipt is uploaded (so
+    unpaid web orders never reach the admin's chat). Once per order."""
+    if not ADMIN_CHAT_ID or db_get_meta(f"web_unit_notices:{order_id}"):
+        return
+    db_set_meta(f"web_unit_notices:{order_id}", _web_now())
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, item_id, info_json FROM fulfilment WHERE order_id = ? AND state = 'awaiting_delivery' "
+                        "ORDER BY id", (order_id,)).fetchall()
+    conn.close()
+    order = db_get_order(order_id)
+    who = customer_label(order[1]) if order else "🌐"
+    for fid, iid, info_json in rows:
+        if iid in IMD_TRIGGER_ITEMS or iid in UPTODATE_AI_TRIGGER_ITEMS:
+            continue
+        info = _unit_info(info_json)
+        item_name = fid_title(fid, iid)
+        if iid in MANUAL_ACCESS_ITEMS:
+            text = (f"🤖 {item_name} — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n\n"
+                    "Grant access once payment is confirmed, using the 📤 Send Credentials button.")
+        elif info.get("account_type", "new") == "new":
+            text = (f"📝 Credentials received (🆕 NEW) — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n"
+                    f"Product: {item_name}\n\nFirst name: {info.get('first_name', '')}\nLast name: "
+                    f"{info.get('last_name', '')}\nEmail: {info.get('email', '')}\nUsername: {info.get('username', '')}\n"
+                    f"Password: {info.get('password', '')}\n\nDeliver once payment is confirmed using the 📤 Send "
+                    "Credentials button.")
+        else:
+            text = (f"📝 Credentials received (🔄 RENEWAL) — 🌐 Order #{order_id} (receipt uploaded)\nCustomer: {who}\n"
+                    f"Product: {item_name}\n\nUsername/Email: {info.get('login_username', '')}\nPassword: "
+                    f"{info.get('login_password', '')}\n\nDeliver once payment is confirmed using the 📤 Send "
+                    "Credentials button.")
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text, reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("📤 Send Credentials", callback_data=f"deliver:{fid}")]]))
+        except Exception:
+            logger.exception("web: couldn't send the details of order #%s unit %s to the admin", order_id, fid)
+
+
+def _web_receipt_type(data: bytes):
+    """'photo' (JPEG / PNG / WebP) or 'pdf', from the file's first bytes (never the browser's label), else None."""
+    if data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+        return "photo"
+    if data[:5] == b"%PDF-":
+        return "pdf"
+    return None
+
+
+async def web_receipt(request):
+    """POST {order_id, payer_name, receipts: [{data: base64}]}: the receipt of one of the customer's unpaid orders,
+    uploaded on the website. Images (JPEG/PNG/WebP) and PDFs only, judged by their bytes; 1–5 files, 10 MB each,
+    20 MB together; 10 uploads an hour. Nothing is kept on the server or shown back from our domain: the files are
+    posted to the admin's chat (quietly, to get Telegram file ids) and then go through exactly the approval of a
+    receipt sent in the bot (_verify_submitted_receipts: AI check, duplicates, auto-confirm or ✅/❌ by the admin)."""
+    import base64 as _b64
+    import io
+    from telegram import InputFile
+    from telegram.ext import CallbackContext
+    data = await _web_body(request, limit=WEB_RECEIPT_MAX_BODY)
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    try:
+        order_id = int(data.get("order_id"))
+    except (TypeError, ValueError):
+        raise _WebError(400, "Invalid request.")
+    payer_name = " ".join(str(data.get("payer_name") or "").split())
+    if not 2 <= len(payer_name) <= 100:
+        raise _WebError(400, "Enter the full name of the person who paid (as on the receipt).")
+    raw = data.get("receipts")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= RECEIPT_MAX_FILES:
+        raise _WebError(400, f"Add between 1 and {RECEIPT_MAX_FILES} receipt files.")
+    files = []
+    for r in raw:
+        try:
+            blob = _b64.b64decode((r or {}).get("data") or "", validate=True)
+        except (ValueError, TypeError, AttributeError):
+            raise _WebError(400, "A file couldn't be read. Please choose it again.")
+        kind = _web_receipt_type(blob) if blob else None
+        if kind is None:
+            raise _WebError(400, "Each receipt must be a photo (JPG, PNG, WebP) or a PDF.")
+        if len(blob) > RECEIPT_MAX_BYTES:
+            raise _WebError(400, f"Each file can be at most {RECEIPT_MAX_BYTES // (1024 * 1024)} MB.")
+        files.append({"type": kind, "data": blob})
+    if sum(len(f["data"]) for f in files) > WEB_RECEIPT_MAX_TOTAL:
+        raise _WebError(400, f"The files together can be at most {WEB_RECEIPT_MAX_TOTAL // (1024 * 1024)} MB.")
+    order = db_get_order(order_id)
+    if not order or order[1] != user_id:
+        raise _WebError(404, "Order not found.")
+    status = order[5]
+    if status in ("awaiting_payment", "awaiting_receipt") and promo_order_lapsed(order_id):
+        raise _WebError(409, PROMO_ENDED_PAY_TEXT.format(order_id=order_id))
+    if status not in ("awaiting_payment", "awaiting_receipt"):
+        raise _WebError(409, f"Order #{order_id} isn't waiting for a payment ({_WEB_STATUS_TEXT.get(status, status)}).")
+    if not _web_rate(f"webreceipt:{user_id}", WEB_RECEIPTS_PER_HOUR, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    if not ADMIN_CHAT_ID:
+        raise _WebError(503, "Receipts can't be received right now. Please contact us.")
+    application = request.app["application"]
+    bot = application.bot
+    label = f"🌐 {account['email']}"
+    items = []
+    for index, f in enumerate(files):
+        caption = (f"🌐 Receipt for order #{order_id} from the website ({account['email']}, payer: {payer_name}). "
+                   "The review follows." if index == 0 else None)
+        try:
+            if f["type"] == "pdf":
+                sent = await bot.send_document(
+                    chat_id=ADMIN_CHAT_ID, caption=caption, disable_notification=True,
+                    document=InputFile(io.BytesIO(f["data"]), filename=f"receipt_order_{order_id}.pdf"))
+                items.append({"type": "pdf", "file_id": sent.document.file_id,
+                              "keys": _receipt_keys(f["data"], sent.document)})
+            else:
+                sent = await bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=f["data"], caption=caption,
+                                            disable_notification=True)
+                items.append({"type": "photo", "file_id": sent.photo[-1].file_id,
+                              "keys": _receipt_keys(f["data"], sent.photo[-1])})
+        except Exception:
+            logger.exception("web: couldn't post a receipt of order #%s to the admin chat", order_id)
+            raise _WebError(502, "The receipt couldn't be uploaded. Please try again in a minute.")
+    if not _record_receipt_submission(order_id, items, payer_name):
+        raise _WebError(409, f"Order #{order_id} is already paid. Nothing else is needed.")
+    logger.info("web: receipt for order #%s uploaded on the website by %s (%d file(s))", order_id, label[:2] + "…",
+                len(items))
+    context = CallbackContext(application, chat_id=user_id, user_id=user_id)
+
+    async def review():
+        await _web_unit_notices(bot, order_id)
+        await _verify_submitted_receipts(context, order, items, payer_name)
+    application.create_task(review())
+    return _web_reply(request, {"ok": True, "order_id": order_id, "status": "awaiting_confirmation",
+                                "status_text": _WEB_STATUS_TEXT["awaiting_confirmation"],
+                                "missing_details": db_order_missing_details(order_id)})
+
+
+# --- the website itself: / and /img/<name>, only with WEB_SHOP_ENABLED --------------------------------------------
+
+_WEB_PAGE_CACHE: dict = {}
+_WEB_DIR = os.path.dirname(os.path.abspath(__file__))
+_WEB_IMG_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+                  ".gif": "image/gif", ".svg": "image/svg+xml", ".mp4": "video/mp4", ".ico": "image/x-icon"}
+_WEB_TG_SCRIPT_RE = re.compile(r'<script[^>]*src="https://telegram\.org/js/telegram-web-app\.js"[^>]*></script>\s*')
+
+
+def _web_page_html() -> str:
+    """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
+    in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
+    path = os.path.join(_WEB_DIR, "index.html")
+    mtime = os.path.getmtime(path)
+    config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
+    key = (mtime, config)
+    if _WEB_PAGE_CACHE.get("key") != key:
+        with open(path, encoding="utf-8") as fh:
+            page = fh.read()
+        page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
+        safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        block = f"<script>window.__WEB__={safe};</script>"
+        page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+        _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(page.encode()).hexdigest()[:32] + '"')
+    return _WEB_PAGE_CACHE["html"]
+
+
+_WEB_PAGE_HEADERS = {
+    "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
+                                "'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src "
+                                "'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"),
+}
+
+
+async def http_site_index(request):
+    from aiohttp import web
+    if not _web_enabled():
+        raise web.HTTPNotFound()
+    html = _web_page_html()
+    etag = _WEB_PAGE_CACHE["etag"]
+    if request.headers.get("If-None-Match") == etag:
+        return web.Response(status=304, headers={**_WEB_PAGE_HEADERS, "ETag": etag})
+    return web.Response(text=html, content_type="text/html", charset="utf-8",
+                        headers={**_WEB_PAGE_HEADERS, "ETag": etag})
+
+
+async def http_site_img(request):
+    from aiohttp import web
+    if not _web_enabled():
+        raise web.HTTPNotFound()
+    name = request.match_info.get("name", "")
+    ext = os.path.splitext(name)[1].lower()
+    path = os.path.join(_WEB_DIR, "img", name)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name) or ext not in _WEB_IMG_TYPES or \
+            not os.path.isfile(path):
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={"Cache-Control": "public, max-age=86400", "Content-Type": _WEB_IMG_TYPES[ext],
+                                           "X-Content-Type-Options": "nosniff"})
 
 
 async def ignore_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -16015,7 +16479,7 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         items.append({
             "fid": fid, "order_id": oid, "item_id": iid, "name": unit_title(iid, adds),
             "user_id": uid, "customer": (alabel or "🧾 by admin") if by_admin and uid == ADMIN_ORDER_USER_ID
-            else (f"@{uname}" if uname else str(uid)),
+            else (_who(uid, uname)),
             "date": start or (dat or created or "")[:10], "text": (msg or "")[:2000], "delivery_id": did,
             # 🧾 an order the admin entered for a sale made outside the bot (23 Nov 2026)
             "admin": {"label": alabel or "", "coworker": acw or "Me", **({"start": start} if start else {})}
@@ -16182,7 +16646,7 @@ def db_admin_pending() -> list:
             "fid": fid, "order_id": oid, "item_id": iid, "name": title, "unit": unit_no,
             "addons": [a["id"] for a in addons.get(fid, [])],
             "addons_sent": addon_sent_lines(addons.get(fid)),   # a code the customer already has (older orders)
-            "user_id": uid, "customer": (alabel or "🧾 by admin") if by_admin else (f"@{uname}" if uname else str(uid)),
+            "user_id": uid, "customer": (alabel or "🧾 by admin") if by_admin else (_who(uid, uname)),
             "state": state, "date": (created or "")[:10],
             # 🧾 an order by the admin (23 Nov 2026): tagged like the Delivered tab; no customer to ask again
             "admin": {"label": alabel or "", "coworker": acw or "Me", "customer": not by_admin,
@@ -16524,7 +16988,7 @@ def _replacement_customer_label(order_id: int, user_id: int) -> str:
     if not user_id or user_id == ADMIN_ORDER_USER_ID:
         return _admin_order_info(order_id)[0] or "🧾 by admin"
     uname = db_get_username(user_id)
-    return f"@{uname}" if uname else str(user_id)
+    return _who(user_id, uname)
 
 
 def _replacement_delivery_target(delivery_id) -> dict:
@@ -17698,8 +18162,19 @@ async def _admin_json(request):
     return data if isinstance(data, dict) else None
 
 
+def _who_id(user_id, username) -> str:
+    """'name (ID: n)' as the receipt messages show a customer; '🌐 email (web #n)' for a website customer."""
+    if is_web_user(user_id):
+        return customer_label(user_id)
+    return f"{username or 'unknown'} (ID: {user_id})"
+
+
 def _who(user_id, username) -> str:
-    return f"@{username}" if username else str(user_id)
+    """@username, else the id; 🌐 and the email for a website customer (2 Dec 2026)."""
+    if is_web_user(user_id):
+        account = db_web_account(user_id=int(user_id))
+        return f"🌐 {account['email'] if account else 'web customer'}"
+    return _who(user_id, username)
 
 
 def db_admin_tickets(status: str, limit: int = 100) -> list:
@@ -19059,6 +19534,8 @@ def build_api_app(application):
     api_app.router.add_options("/api/submit_order", http_submit_order_options)
     # 🌐 web shop accounts (1 Dec 2026): one route; answers 404 for everything unless WEB_SHOP_ENABLED
     api_app.router.add_route("*", "/api/web/{name}", http_web_api)
+    api_app.router.add_get("/", http_site_index)          # 🌐 the website (404 unless WEB_SHOP_ENABLED)
+    api_app.router.add_get("/img/{name}", http_site_img)
     return api_app
 
 
@@ -19209,7 +19686,7 @@ async def delivered_subscriptions_menu(update: Update, context: ContextTypes.DEF
     lines = [f"📦 Delivered Subscriptions ({len(rows)} most recent)\n"]
     for item_id, delivered_at, uid, username, adds in rows:
         name = unit_title(item_id, adds)
-        who  = f"@{username}" if username else str(uid)
+        who  = _who(uid, username)
         date = delivered_at[:10] if delivered_at else "?"
         lines.append(f"✅ {name}\n   → {who}  ·  {date}")
 
@@ -19230,7 +19707,7 @@ async def credits_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     lines = ["💳 Customer Credits:", ""]
     for user_id, username, credits in rows:
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         lines.append(f"{who} (ID: {user_id}) — {credits} credits ({CURRENCY}{credits * CREDIT_VALUE_USD})")
 
     text = "\n".join(lines)
@@ -19277,7 +19754,7 @@ def _tickets_list_keyboard(status: str) -> InlineKeyboardMarkup:
     rows = db_list_tickets(status)
     buttons = []
     for ticket_id, user_id, username, category, sub_label, created_at in rows:
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         what = sub_label or category
         buttons.append(
             [InlineKeyboardButton(f"#{ticket_id} — {who} — {what}"[:60], callback_data=f"ticketview:{ticket_id}")]
@@ -19345,7 +19822,7 @@ async def ticket_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
     (_, user_id, username, category, sub_item_id, sub_label, self_help,
      message, photo, status, resolution, created_at, resolved_at,
      _resolution_message_id) = ticket
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     text = (
         f"🎫 Ticket #{ticket_id} — {who} (ID: {user_id})\n"
@@ -20177,7 +20654,7 @@ async def coworker_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         if len(item_names) > 80:
             item_names = item_names[:77] + "..."
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         icon = ORDER_STATUS_ICONS.get(status, "•")
         lines.append(
             f"{icon} #{order_id} — {CURRENCY}{total:.2f} — {status}\n"
@@ -20312,7 +20789,7 @@ async def coworker_pending_list(update: Update, context: ContextTypes.DEFAULT_TY
         name = fid_title(fid, item_id)
         suffix = f" #{unit_no}" if unit_no > 1 else ""
         flag = "📝" if state == "awaiting_delivery" else "⌛"
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         label = f"{flag} {name}{suffix} — {who} (#{order_id})"
         buttons.append([InlineKeyboardButton(label[:64], callback_data=f"apend:{fid}")])
     buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"coworker:{coworker_id}")])
@@ -20540,7 +21017,7 @@ async def admin_pending_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
         suffix = f" #{unit_no}" if unit_no > 1 else ""
         flag = "📝" if state == "awaiting_delivery" else "⌛"
         who = (_admin_order_who(order_id) if user_id == ADMIN_ORDER_USER_ID
-               else f"@{username}" if username else str(user_id))
+               else _who(user_id, username))
         label = f"{flag} {name}{suffix} — {who} (#{order_id}) — {_short_submitted(created_at)}"
         buttons.append([InlineKeyboardButton(label[:64], callback_data=f"apend:{fid}")])
 
@@ -20549,7 +21026,7 @@ async def admin_pending_list(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if rejected:
         text += "\n\n💳 Payment Pending (receipt rejected):"
         for order_id, user_id, username, total, created_at in rejected:
-            who = f"@{username}" if username else str(user_id)
+            who = _who(user_id, username)
             label = f"💳 {CURRENCY}{total:.2f} — {who} (#{order_id}) — {_short_submitted(created_at)}"
             buttons.append([InlineKeyboardButton(label[:64], callback_data=f"apend_rejected:{order_id}")])
 
@@ -20586,7 +21063,7 @@ async def admin_pending_rejected_detail(update: Update, context: ContextTypes.DE
     oid, user_id, username, items_json, total, status, created_at = order
     items = json.loads(items_json)
     item_names = ", ".join(MENU[i][0] for i in items if i in MENU)
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     text = (
         f"💳 Payment Pending — Order #{oid}\n"
@@ -20624,7 +21101,7 @@ async def rejected_order_delete_confirm(update: Update, context: ContextTypes.DE
         await query.edit_message_text("Order not found.", reply_markup=back)
         return
     oid, user_id, username, items_json, total, status, created_at = order
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     await query.edit_message_text(
         f"Delete Order #{oid} ({who}, {CURRENCY}{total:.2f})?\n\n"
@@ -20654,7 +21131,7 @@ async def rejected_order_delete_execute(update: Update, context: ContextTypes.DE
         await query.edit_message_text("Order not found.", reply_markup=back)
         return
     oid, user_id, username, items_json, total, status, created_at = order
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     db_delete_order(order_id)
 
@@ -20736,7 +21213,7 @@ async def inbox_message_detail(update: Update, context: ContextTypes.DEFAULT_TYP
 
     order = db_get_order(order_id)
     username = order[2] if order else None
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     text = (
         f"From: {who} (Order #{order_id})\n"
@@ -22778,7 +23255,7 @@ async def admin_pending_back(update: Update, context: ContextTypes.DEFAULT_TYPE)
         suffix = f" #{unit_no}" if unit_no > 1 else ""
         flag = "📝" if state == "awaiting_delivery" else "⌛"
         who = (_admin_order_who(order_id) if user_id == ADMIN_ORDER_USER_ID
-               else f"@{username}" if username else str(user_id))
+               else _who(user_id, username))
         label = f"{flag} {name}{suffix} — {who} (#{order_id}) — {_short_submitted(created_at)}"
         buttons.append([InlineKeyboardButton(label[:64], callback_data=f"apend:{fid}")])
 
@@ -22786,7 +23263,7 @@ async def admin_pending_back(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if rejected:
         text += "\n\n💳 Payment Pending (receipt rejected):"
         for order_id, user_id, username, total, created_at in rejected:
-            who = f"@{username}" if username else str(user_id)
+            who = _who(user_id, username)
             label = f"💳 {CURRENCY}{total:.2f} — {who} (#{order_id}) — {_short_submitted(created_at)}"
             buttons.append([InlineKeyboardButton(label[:64], callback_data=f"apend_rejected:{order_id}")])
 
@@ -25875,7 +26352,7 @@ async def customer_history(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for order_id, user_id, username, items_json, status, created_at in rows:
         items = json.loads(items_json)
         item_names = ", ".join(MENU[i][0] for i in items if i in MENU)
-        who = "🧾 by admin" if user_id == ADMIN_ORDER_USER_ID else (f"@{username}" if username else str(user_id))
+        who = "🧾 by admin" if user_id == ADMIN_ORDER_USER_ID else (_who(user_id, username))
         label = f"#{order_id} {who} — {item_names} — {status} — {_short_submitted(created_at)}"
         row = [InlineKeyboardButton(label[:60], callback_data=f"ordlkview:{order_id}")]
         if user_id != ADMIN_ORDER_USER_ID:   # an order by the admin has no customer to message
@@ -26112,7 +26589,7 @@ async def order_lookup_delete_confirm(update: Update, context: ContextTypes.DEFA
         await query.edit_message_text("Order not found.")
         return
     oid, user_id, username, items_json, total, status, created_at = order
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     await query.edit_message_text(
         f"Delete Order #{oid} ({who}, {CURRENCY}{total:.2f}, status: {status})?\n\n"
@@ -26160,7 +26637,7 @@ async def order_lookup_delete_execute(update: Update, context: ContextTypes.DEFA
         await query.edit_message_text("Order not found.")
         return
     oid, user_id, username, items_json, total, status, created_at = order
-    who = f"@{username}" if username else str(user_id)
+    who = _who(user_id, username)
 
     db_delete_order(order_id)
 
@@ -26524,6 +27001,9 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
         if promo_refused_items([item_id], user_id):
             skipped.append(MENU[item_id][0] + " (not available right now)")
             continue
+        if is_web_user(user_id) and web_item_hidden(item_id):   # 🌐 sold in Telegram only
+            skipped.append(MENU[item_id][0] + " (not available on the website)")
+            continue
         order_items[item_id] = order_items.get(item_id, 0) + 1
 
     if not order_items:
@@ -26588,6 +27068,12 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     order_id = db_create_order(user_id, username, order_items, total)
     if created is not None:
         created.append(order_id)
+    web_order = is_web_user(user_id)
+    if web_order:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("UPDATE orders SET source = 'web' WHERE id = ?", (order_id,))   # 🌐 placed on the website
+        conn.commit()
+        conn.close()
     if credits_applied or applied_discount_code or coworker_id:
         conn = sqlite3.connect(DB_PATH)
         conn.execute(
@@ -26657,8 +27143,10 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
         # for credentials — they've already been collected in the Mini App.
         if iid not in IMD_TRIGGER_ITEMS and iid not in UPTODATE_AI_TRIGGER_ITEMS:
             db_set_fulfilment_state(fid, "awaiting_delivery")
-            if postpaid:
-                continue    # fulfilment starts right away below and tells the admin then
+            if postpaid or web_order:
+                # postpaid: fulfilment starts right away below and tells the admin then. 🌐 web: the admin hears of a
+                # website order only once a receipt is uploaded (no Telegram notices for orders nobody paid)
+                continue
             # Notify admin immediately with the stored credentials so they
             # can register as soon as the payment is confirmed.
             item_name = fid_title(fid, iid)
@@ -26667,7 +27155,7 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
                 # No credential fields to show — just a clean "grant access"
                 # notice, so the admin isn't shown a wall of blank fields.
                 if ADMIN_CHAT_ID:
-                    who = f"@{username}" if username else str(user_id)
+                    who = _who(user_id, username)
                     try:
                         await context.bot.send_message(
                             chat_id=ADMIN_CHAT_ID,
@@ -26858,10 +27346,10 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     )
     await safe_reply_markdown(message, receipt_prompt, reply_markup=cancel_order_button)
 
-    # Notify admin
-    if ADMIN_CHAT_ID:
+    # Notify admin (🌐 not for a website order: the receipt's review is the first the admin hears of it)
+    if ADMIN_CHAT_ID and not web_order:
         item_names = ", ".join(MENU[i][0] for i in order_items)
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         detail_lines = []
         for entry in items_raw:
             iid = entry.get("id", "")
@@ -26896,7 +27384,7 @@ async def _place_postpaid_order(context, message, order_id, user_id, username, c
         f"We're preparing it now.\n\n{summary}")
     coworker = db_get_coworker(coworker_id)
     if ADMIN_CHAT_ID:
-        who = f"@{username}" if username else str(user_id)
+        who = _who(user_id, username)
         try:
             await context.bot.send_message(
                 chat_id=ADMIN_CHAT_ID,
@@ -26924,14 +27412,20 @@ async def http_submit_order(request):
     user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=_post_cors_headers())
-    if is_web_user(user_id):   # 🌐 web ordering comes with slice 2 of the web shop
-        return web.json_response({"ok": False, "error": "Not available on the website yet."}, status=403, headers=_post_cors_headers())
     try:
         data = await request.json()
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request body"}, status=400, headers=_post_cors_headers())
     if not isinstance(data, dict) or not data.get("items"):
         return web.json_response({"ok": False, "error": "Your cart was empty."}, status=400, headers=_post_cors_headers())
+    web_customer = is_web_user(user_id)
+    if web_customer:
+        # 🌐 a website order (slice 2, 2 Dec 2026; only a verified web session gets here): the website's payment
+        # methods, no items sold only in Telegram, no credits, caps on open unpaid orders and orders a day
+        problem = web_order_problem(user_id, data)
+        if problem:
+            return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
+        data = {**data, "use_credits": False}
 
     # Everything below must always resolve to a JSON response — an
     # unhandled exception anywhere in here (a locked DB connection, a bad
@@ -26944,7 +27438,13 @@ async def http_submit_order(request):
         application = request.app["application"]
         username = db_get_username(user_id)
         context = CallbackContext(application, chat_id=user_id, user_id=user_id)
-        result = await process_full_order(context, user_id, username, data)
+        if web_customer:
+            with web_event("order_placed"):   # its chat texts are kept on record, never emailed
+                result = await process_full_order(context, user_id, username, data)
+            if result.get("ok"):
+                _web_rate(f"weborder:{user_id}", WEB_ORDERS_PER_DAY, 86400)
+        else:
+            result = await process_full_order(context, user_id, username, data)
     except Exception:
         logger.exception("http_submit_order: failed to place order for user %s", user_id)
         return web.json_response(
@@ -27128,7 +27628,8 @@ def _utd_order_payload(row, info: dict) -> dict:
             "item_name": fid_title(fid, item_id), "kind": kind, "info": info,
             "username": db_get_username(user_id) or "",
             # 🧾 an order by the admin (user 0): @Utdreg_bot shows this instead of a @username (23 Nov 2026)
-            **({"customer_label": _admin_order_customer_label(order_id)} if user_id == ADMIN_ORDER_USER_ID else {})}
+            **({"customer_label": _admin_order_customer_label(order_id)} if user_id == ADMIN_ORDER_USER_ID else
+               {"customer_label": _who(user_id, None)} if is_web_user(user_id) else {})}   # 🌐 a website customer
 
 
 def _utd_digest(info_json: str, addons_json=None) -> str:
