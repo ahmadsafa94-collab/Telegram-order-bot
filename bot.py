@@ -14909,6 +14909,11 @@ _WEB_IMG_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/pn
 _WEB_TG_SCRIPT_RE = re.compile(r'<script[^>]*src="https://telegram\.org/js/telegram-web-app\.js"[^>]*></script>\s*')
 
 
+_WEB_LIGHT_THEME = ("--tg-theme-bg-color:#ffffff;--tg-theme-secondary-bg-color:#f4f6f8;--tg-theme-text-color:#111827;"
+                    "--tg-theme-hint-color:#6b7280;--tg-theme-button-color:#0d9488;--tg-theme-button-text-color:#ffffff;"
+                    "--tg-theme-link-color:#0f766e;--tg-theme-section-bg-color:#ffffff;color-scheme:light")
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
@@ -14921,7 +14926,10 @@ def _web_page_html() -> str:
             page = fh.read()
         page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
         safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-        block = f"<script>window.__WEB__={safe};</script>"
+        # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
+        # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
+        block = (f"<script>window.__WEB__={safe};</script>\n"
+                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>")
         page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(page.encode()).hexdigest()[:32] + '"')
     return _WEB_PAGE_CACHE["html"]
