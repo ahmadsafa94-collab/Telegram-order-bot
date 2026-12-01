@@ -5857,6 +5857,9 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
             **({"dx": delivered_more} if delivered_more else {}),
             # a running promo (PROMO) — customers only; coworkers keep their prices and see every item
             **({} if coworker_login else promo_mini_app_data()),
+            # 🌐 slice T: "Open the website" (a one-time link that logs this customer in on medicaccounts.app)
+            **({"wl": 1} if not coworker_login and user_id != ADMIN_CHAT_ID and not preview_coworker_id
+               and _web_tg_handoff_on() else {}),
         }
         if preview_coworker_id and coworker_login:
             data["cwn"] = coworker_login[1]
@@ -12769,6 +12772,11 @@ class ChatLoggingRequest(HTTPXRequest):
                 _log_outgoing(url.rsplit("/", 1)[-1], request_data.parameters)
         except Exception:
             logger.exception("chat_log: failed to record an outgoing message")
+        try:   # 🌐 slice T: a delivery that went to Telegram is also emailed to a linked website account (if on)
+            if request_data is not None:
+                _web_tg_delivery_email(url.rsplit("/", 1)[-1], request_data.parameters)
+        except Exception:
+            logger.exception("web: could not queue the delivery email")
         return result
 
 
@@ -13009,10 +13017,10 @@ _WEB_ACCOUNTS_COLS = (
     "pw_changed_at TEXT, name TEXT, whatsapp TEXT, lang TEXT DEFAULT 'en', failed_logins INTEGER DEFAULT 0, "
     "locked_until TEXT, notify_email INTEGER DEFAULT 1, status TEXT DEFAULT 'active', "
     "tg_id INTEGER, tg_username TEXT, tg_name TEXT, tg_linked_at TEXT, tg_reachable_at TEXT, "
-    "google_sub TEXT, google_email TEXT, google_linked_at TEXT")
+    "google_sub TEXT, google_email TEXT, google_linked_at TEXT, google_hd TEXT")
 _WEB_ACCOUNTS_NEW = (("tg_id", "INTEGER"), ("tg_username", "TEXT"), ("tg_name", "TEXT"), ("tg_linked_at", "TEXT"),
                      ("tg_reachable_at", "TEXT"), ("google_sub", "TEXT"), ("google_email", "TEXT"),
-                     ("google_linked_at", "TEXT"))
+                     ("google_linked_at", "TEXT"), ("google_hd", "TEXT"))   # google_hd: slice T's reset fix
 
 
 _WEB_ACCOUNTS_REBUILD_FAILED: dict = {}   # {"failed": True} when this start could not rebuild web_accounts
@@ -13738,6 +13746,12 @@ def _web_email_text(kind: str, link: str = "") -> tuple:
         return "Your password was changed", (
             "Hello,\n\nThe password of your account was just changed, and every other device was logged out.\n\n"
             f"If this wasn't you, reset your password now at {site}/#forgot and contact us." + sign)
+    if kind == "changed_google_removed":
+        return "Your password was changed", (
+            "Hello,\n\nThe password of your account was just changed, and every other device was logged out.\n\n"
+            "For your safety, Google sign-in was also disconnected from your account (\"Continue with Google\" no "
+            "longer opens it). You can connect Google again under My account.\n\n"
+            f"If this wasn't you, reset your password now at {site}/#forgot and contact us." + sign)
     if kind == "google_added":
         return "Google sign-in was added to your account", (
             "Hello,\n\nYou can now log in to your account with Google (\"Continue with Google\").\n\n"
@@ -14378,12 +14392,25 @@ async def web_reset(request):
     for key in [k for k in _WEB_RATE if email and (k == f"loginfail:{email}" or k.startswith(f"loginfail:{email}:"))]:
         _WEB_RATE.pop(key, None)   # the login throttle of this email starts again
     db_web_mark_verified(account_id)      # the link came to that mailbox, so the email is confirmed too
+    # P+G review fix (owner, 1–2 Dec 2026): an address that isn't Google-hosted (not Gmail, not this Google Workspace
+    # domain) can change hands; whoever held it before could have connected their Google account. A reset proves the
+    # mailbox, not that Google account, so the reset removes the Google link (its sessions end with all the others).
+    google_removed = bool(account.get("google_sub")) and not (email and _google_mailbox(email, account.get("google_hd")))
+    if google_removed:
+        db_web_drop_google(account_id)
+        logger.info("web: account #%s: password reset removed its Google link (address not Google-hosted)", account_id)
     db_web_delete_sessions(account_id)
     if email:
-        _web_send_auth_email(email, *_web_email_text("changed"), ip=_web_client_ip(request))
+        _web_send_auth_email(email, *_web_email_text("changed_google_removed" if google_removed else "changed"),
+                             ip=_web_client_ip(request))
     account = db_web_account(account_id=account_id)
     token = db_web_create_session(account_id, _web_client_ip(request), request.headers.get("User-Agent", ""))
-    return _web_reply(request, _web_logged_in(request, account, token))
+    out = _web_logged_in(request, account, token)
+    if google_removed:
+        out["google_removed"] = True
+        out["message"] = ("Your password was changed. For your safety, Google sign-in was disconnected from this "
+                          "account: you can connect it again under My account.")
+    return _web_reply(request, out)
 
 
 async def web_change_password(request):
@@ -14417,11 +14444,17 @@ async def web_me(request):
     out["config"] = _web_config()
     out["methods"] = _web_login_methods(account)
     out["via"] = account.get("session_via") or "password"
+    telegram = _web_tg_account_of(account)
+    if telegram:   # slice T: a Telegram customer on the website (their messages and chat are in Telegram)
+        out["telegram"] = {"reachable": bool(account.get("tg_reachable_at")), "credits": db_get_credits(user_id),
+                           "notify_email": bool(account.get("notify_email")),
+                           "email_ok": bool(account["email_verified_at"] and _web_account_email(account))}
+        out["chat"] = False
     if _web_account_trusted(account):
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
-        out["unread"] = _web_unread(user_id)
-        if _web_chat_enabled():
+        out["unread"] = 0 if telegram else _web_unread(user_id)
+        if _web_chat_enabled() and not telegram:
             out["chat_unread"] = _web_chat_unread(user_id)
     return _web_reply(request, out)
 
@@ -14452,7 +14485,18 @@ _OIDC_MAX_AGE = 600                 # an ID token's iat at most 10 minutes old
 _OIDC_LEEWAY = 60
 _GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 _GOOGLE_MAILBOX_DOMAINS = ("gmail.com", "googlemail.com")
-_WEB_LOGIN_ROUTES = {"oauth_start", "google_callback", "oauth_finish", "unlink"}
+_WEB_LOGIN_ROUTES = {"oauth_start", "google_callback", "oauth_finish", "unlink", "tg_callback", "tg_recheck",
+                     "notify_email"}
+
+
+def _web_login_route_on(name: str) -> bool:
+    """Which login-provider endpoints exist now: Google's with WEB_LOGIN_GOOGLE, Telegram's with WEB_LOGIN_TELEGRAM,
+    the shared ones (start, finish, unlink) with either."""
+    if name == "google_callback":
+        return _web_login_google_on()
+    if name in ("tg_callback", "tg_recheck", "notify_email"):
+        return _web_login_telegram_on()
+    return _web_login_google_on() or _web_login_telegram_on()
 _WEB_LOGIN_WARNED: dict = {}
 
 
@@ -14554,9 +14598,12 @@ async def _oidc_key(jwks_url: str, kid: str):
     return keys.get(kid)
 
 
-async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonce: str) -> dict:
+async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonce: str,
+                       nonce_required: bool = True) -> dict:
     """The claims of a provider's ID token after every check, else _OidcError('invalid', why). Only RS256 (never the
-    token's own choice of algorithm: no 'none', no HS256 with the public key)."""
+    token's own choice of algorithm: no 'none', no HS256 with the public key). nonce_required=False (Telegram, slice
+    T: its documented /auth parameters don't list nonce): a token without a nonce passes, one with a different nonce
+    never does. A numeric aud (Telegram's bot id) is compared as text."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -14584,7 +14631,8 @@ async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonc
     if claims.get("iss") not in issuers:
         raise _OidcError("invalid", "iss")
     aud = claims.get("aud")
-    auds = aud if isinstance(aud, list) else [aud]
+    auds = [str(a) if isinstance(a, int) and not isinstance(a, bool) else a
+            for a in (aud if isinstance(aud, list) else [aud])]
     if client_id not in auds or (len(auds) > 1 and claims.get("azp") != client_id):
         raise _OidcError("invalid", "aud")
     exp, iat = claims.get("exp"), claims.get("iat")
@@ -14594,7 +14642,9 @@ async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonc
             iat < now - _OIDC_MAX_AGE:
         raise _OidcError("invalid", "iat")
     got = claims.get("nonce")
-    if not isinstance(got, str) or not hmac.compare_digest(got.encode(), nonce.encode()):
+    if got is None and not nonce_required:
+        pass
+    elif not isinstance(got, str) or not hmac.compare_digest(got.encode(), nonce.encode()):
         raise _OidcError("invalid", "nonce")
     sub = claims.get("sub")
     if not isinstance(sub, str) or not 1 <= len(sub) <= 255:
@@ -14648,17 +14698,23 @@ def db_web_account_by_google(sub: str):
     return dict(row) if row else None
 
 
-def db_web_link_google(account_id: int, sub: str, google_email: str) -> bool:
-    """Puts Google on an account (if it has none and no other account has this sub). True when it did."""
+def _google_hd(hd):
+    """The Google Workspace domain of an ID token (its hd claim), cleaned, or None."""
+    return hd.strip().lower()[:253] if isinstance(hd, str) and hd.strip() else None
+
+
+def db_web_link_google(account_id: int, sub: str, google_email: str, hd=None) -> bool:
+    """Puts Google on an account (if it has none and no other account has this sub). True when it did. hd (the
+    token's Workspace domain) is kept: a password reset uses it to tell a Google-hosted mailbox (slice T fix)."""
     conn = _web_db()
     try:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("SELECT 1 FROM web_accounts WHERE google_sub = ? AND id != ?", (sub, account_id)).fetchone():
             conn.rollback()
             return False
-        cur = conn.execute("UPDATE web_accounts SET google_sub = ?, google_email = ?, google_linked_at = ? WHERE id = ? "
-                           "AND (google_sub IS NULL OR google_sub = ?)",
-                           (sub, google_email, _web_now(), account_id, sub))
+        cur = conn.execute("UPDATE web_accounts SET google_sub = ?, google_email = ?, google_linked_at = ?, google_hd = ? "
+                           "WHERE id = ? AND (google_sub IS NULL OR google_sub = ?)",
+                           (sub, google_email, _web_now(), _google_hd(hd), account_id, sub))
         conn.commit()
         return cur.rowcount == 1
     except sqlite3.IntegrityError:
@@ -14668,7 +14724,7 @@ def db_web_link_google(account_id: int, sub: str, google_email: str) -> bool:
         conn.close()
 
 
-def db_web_create_google_account(email: str, sub: str):
+def db_web_create_google_account(email: str, sub: str, hd=None):
     """(account_id, user_id) of a new account made by a Google sign-in: verified, no password; None if the email or
     the sub was taken meanwhile."""
     conn = _web_db()
@@ -14680,8 +14736,8 @@ def db_web_create_google_account(email: str, sub: str):
         now = _web_now()
         cur = conn.execute(
             "INSERT INTO web_accounts (email, pw_hash, user_id, created_at, email_verified_at, google_sub, google_email, "
-            "google_linked_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)",
-            (email, -(secrets.randbelow(1 << 62) + 1), now, now, sub, email, now))
+            "google_linked_at, google_hd) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)",
+            (email, -(secrets.randbelow(1 << 62) + 1), now, now, sub, email, now, _google_hd(hd)))
         account_id = cur.lastrowid
         user_id = WEB_UID_BASE + account_id
         conn.execute("UPDATE web_accounts SET user_id = ? WHERE id = ?", (user_id, account_id))
@@ -14695,7 +14751,7 @@ def db_web_create_google_account(email: str, sub: str):
     return account_id, user_id
 
 
-def db_web_google_takeover(account_id: int, sub: str, google_email: str) -> bool:
+def db_web_google_takeover(account_id: int, sub: str, google_email: str, hd=None) -> bool:
     """An account whose email was never confirmed, claimed by a Google sign-in that proves that mailbox: its password
     is removed (whoever registered it can't log in any more), its sessions and links end, Google is put on it and the
     email counts as confirmed. Such an account can't have orders, so nothing is lost. True when it did."""
@@ -14708,9 +14764,9 @@ def db_web_google_takeover(account_id: int, sub: str, google_email: str) -> bool
         now = _web_now()
         cur = conn.execute(
             "UPDATE web_accounts SET pw_hash = NULL, pw_changed_at = ?, email_verified_at = ?, google_sub = ?, "
-            "google_email = ?, google_linked_at = ?, failed_logins = 0, locked_until = NULL "
-            "WHERE id = ? AND email_verified_at IS NULL AND google_sub IS NULL", (now, now, sub, google_email, now,
-                                                                                 account_id))
+            "google_email = ?, google_linked_at = ?, google_hd = ?, failed_logins = 0, locked_until = NULL "
+            "WHERE id = ? AND email_verified_at IS NULL AND google_sub IS NULL",
+            (now, now, sub, google_email, now, _google_hd(hd), account_id))
         if cur.rowcount != 1:
             conn.rollback()
             return False
@@ -14724,6 +14780,17 @@ def db_web_google_takeover(account_id: int, sub: str, google_email: str) -> bool
         conn.close()
     db_web_mark_verified(account_id)   # the users row
     return True
+
+
+def db_web_drop_google(account_id: int, keep_session_hash: str = None) -> None:
+    """Removes Google from an account and ends its Google sessions (except keep_session_hash)."""
+    conn = _web_db()
+    conn.execute("UPDATE web_accounts SET google_sub = NULL, google_email = NULL, google_linked_at = NULL, "
+                 "google_hd = NULL WHERE id = ?", (account_id,))
+    conn.execute("DELETE FROM web_sessions WHERE account_id = ? AND via = 'google' AND token_hash != ?",
+                 (account_id, keep_session_hash or ""))
+    conn.commit()
+    conn.close()
 
 
 def _google_mailbox(email: str, hd) -> bool:
@@ -14757,20 +14824,36 @@ def _web_oauth_cookie(resp, value: str = "", max_age: int = 0):
 
 
 async def web_oauth_start(request):
-    """{provider: "google", intent: "login" | "link", password?}: the provider's URL to go to, and the state cookie.
-    "link" (from My account) needs the session, and the account's password when it has one."""
+    """{provider: "google" | "telegram", intent: "login" | "link", password?}: the provider's URL to go to, and the
+    state cookie. "link" (Google, from My account) needs the session, and the account's password when it has one.
+    Telegram is "login" only (connecting Telegram to an email account is slice L, not built)."""
     data = await _web_body(request)
     ip = _web_client_ip(request)
     if not _web_rate(f"oauth:start:{ip}", 20, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
-    if data.get("provider") != "google":
+    provider = data.get("provider")
+    if provider not in ("google", "telegram") or \
+            not (_web_login_google_on() if provider == "google" else _web_login_telegram_on()):
         raise _WebError(400, "Unknown sign-in method.")
     intent = data.get("intent") or "login"
-    if intent not in ("login", "link"):
+    if intent not in ("login", "link") or (provider == "telegram" and intent != "login"):
         raise _WebError(400, "Invalid request.")
+    if provider == "telegram":
+        cfg = _telegram_login_cfg()
+        state, verifier, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(48), secrets.token_urlsafe(24)
+        db_web_put_token(state, "oauth_state", _OAUTH_STATE_TTL, {"p": "telegram", "i": "login", "v": verifier,
+                                                                  "n": nonce})
+        from urllib.parse import urlencode
+        url = cfg["auth"] + "?" + urlencode({
+            "client_id": cfg["client_id"], "redirect_uri": cfg["redirect"], "response_type": "code",
+            "scope": "openid profile telegram:bot_access", "state": state, "nonce": nonce,
+            "code_challenge": _pkce_challenge(verifier), "code_challenge_method": "S256"})
+        return _web_oauth_cookie(_web_reply(request, {"ok": True, "url": url}), state, _OAUTH_STATE_TTL)
     account_id = None
     if intent == "link":
         account = _web_session(request)
+        if _web_tg_account_of(account):   # Telegram + Google on one account: slice L (linking), not built
+            raise _WebError(409, "Connecting Google to a Telegram login isn't available yet.")
         if not _web_account_trusted(account):
             raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
         if account.get("google_sub"):
@@ -14838,7 +14921,7 @@ def _web_google_login(sub: str, email: str, hd, ip: str):
             raise _OidcError("invite")
         if not _web_rate(f"reg:ip:{ip}", 5, 3600):
             raise _OidcError("busy")
-        created = db_web_create_google_account(email, sub)
+        created = db_web_create_google_account(email, sub, hd)
         if created is None:
             raise _OidcError("failed", "account taken meanwhile")
         return "login", created[0], "new"
@@ -14847,11 +14930,11 @@ def _web_google_login(sub: str, email: str, hd, ip: str):
     if account.get("google_sub"):        # this address's account has another Google account on it
         raise _OidcError("taken")
     if not account["email_verified_at"]:
-        if not db_web_google_takeover(account["id"], sub, email):
+        if not db_web_google_takeover(account["id"], sub, email, hd):
             raise _OidcError("failed", "takeover refused")
         return "login", account["id"], "unconfirmed account taken over"
     if _google_mailbox(email, hd):
-        if not db_web_link_google(account["id"], sub, email):
+        if not db_web_link_google(account["id"], sub, email, hd):
             raise _OidcError("taken")
         _web_send_auth_email(email, *_web_email_text("google_added"), ip=ip)
         return "login", account["id"], "joined"
@@ -14890,7 +14973,7 @@ async def web_google_callback(request):
             account = db_web_account(account_id=taken["account_id"]) if taken["account_id"] else None
             if not account or (account["status"] or "active") != "active":
                 raise _OidcError("blocked")
-            if not db_web_link_google(account["id"], sub, email):
+            if not db_web_link_google(account["id"], sub, email, claims.get("hd")):
                 raise _OidcError("taken")
             if _web_account_email(account):
                 _web_send_auth_email(_web_account_email(account), *_web_email_text("google_added"), ip=ip)
@@ -14906,7 +14989,8 @@ async def web_google_callback(request):
     logger.info("web: google sign-in account #%s (%s) %s", account_id, _web_mask_email(email), how)
     code_out = secrets.token_urlsafe(32)
     db_web_put_token(code_out, "oauth_done", _OAUTH_PASSWORD_TTL if action == "password" else _OAUTH_DONE_TTL,
-                     {"a": action, "s": _web_hash_token(state), "sub": sub, "email": email}, account_id)
+                     {"a": action, "p": "google", "s": _web_hash_token(state), "sub": sub, "email": email,
+                      "hd": _google_hd(claims.get("hd"))}, account_id)
     return _web_oauth_redirect("oauth=" + code_out)
 
 
@@ -14919,15 +15003,32 @@ async def web_oauth_finish(request):
         raise _WebError(429, _WEB_TOO_MANY)
     expired = "This sign-in has expired. Please try again."
     code = data.get("code")
-    taken = db_web_token_take(code, "oauth_done", use=False)
+    kind = "oauth_done"
+    taken = db_web_token_take(code, kind, use=False)
     cookie = request.cookies.get(_OAUTH_COOKIE, "")
-    if not taken or not isinstance(cookie, str) or not cookie or \
+    if taken is None and _web_login_telegram_on():
+        # slice T: the Mini App's "Open the website" link (made for a Telegram id proven by the Mini App's own token;
+        # opened in whatever browser Telegram picks, so no cookie: the 60-second single-use code alone)
+        kind = "tg_handoff"
+        taken = db_web_token_take(code, kind, use=False)
+    elif not taken or not isinstance(cookie, str) or not cookie or \
             not hmac.compare_digest(_web_hash_token(cookie).encode(), str(taken["payload"].get("s", "")).encode()):
         raise _WebError(400, expired)
+    if not taken:
+        raise _WebError(400, expired)
     st = taken["payload"]
+    provider = st.get("p") or "google"
+    if not (_web_login_telegram_on() if provider == "telegram" else _web_login_google_on()):
+        raise _WebError(400, expired)
     account = db_web_account(account_id=taken["account_id"]) if taken["account_id"] else None
     if not account or (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
+    if provider == "telegram":
+        refusal = _web_tg_refusal(account["user_id"]) if _web_tg_account_of(account) else "tg_invalid"
+        if refusal:   # the admin, a coworker (also re-checked on every request), or no longer a Telegram account
+            raise _WebError(403, {"tg_admin": "The admin account can't be used on the website.",
+                                  "tg_coworker": "Coworker accounts order in the Telegram bot."}.get(
+                                      refusal, "This sign-in can't be used. Please try again."))
     action = st.get("a")
     if action == "password":
         email = _web_account_email(account) or ""
@@ -14948,10 +15049,10 @@ async def web_oauth_finish(request):
             db_web_login_failed(account["id"])
             raise _WebError(403, "That isn't this account's password.")
         _web_login_give_back(email, ip)
-    if db_web_token_take(code, "oauth_done", use=True) is None:
+    if db_web_token_take(code, kind, use=True) is None:
         raise _WebError(400, expired)
     if action == "password":
-        if not db_web_link_google(account["id"], st.get("sub", ""), st.get("email", "")):
+        if not db_web_link_google(account["id"], st.get("sub", ""), st.get("email", ""), st.get("hd")):
             raise _WebError(409, "That Google account is already connected to another account here.")
         if _web_account_email(account):
             _web_send_auth_email(_web_account_email(account), *_web_email_text("google_added"), ip=ip)
@@ -14961,7 +15062,10 @@ async def web_oauth_finish(request):
                                                       "message": "Google is now connected to your account."}))
     db_web_login_ok(account["id"])
     account = db_web_account(account_id=account["id"])
-    token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""), via="google")
+    token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""),
+                                  via="telegram" if provider == "telegram" else "google")
+    if kind == "tg_handoff":
+        logger.info("web: account #%s logged in from the Mini App's link", account["id"])
     return _web_oauth_cookie(_web_reply(request, _web_logged_in(request, account, token)))
 
 
@@ -14979,18 +15083,457 @@ async def web_unlink(request):
     methods = _web_login_methods(account)
     if not methods["password"] and not methods["telegram"]:
         raise _WebError(409, "Set a password first, so you can still log in once Google is disconnected.")
-    conn = _web_db()
-    conn.execute("UPDATE web_accounts SET google_sub = NULL, google_email = NULL, google_linked_at = NULL WHERE id = ?",
-                 (account["id"],))
-    conn.execute("DELETE FROM web_sessions WHERE account_id = ? AND via = 'google' AND token_hash != ?",
-                 (account["id"], account["session_hash"]))
-    conn.commit()
-    conn.close()
+    db_web_drop_google(account["id"], account["session_hash"])
     if _web_account_email(account):
         _web_send_auth_email(_web_account_email(account), *_web_email_text("google_removed"),
                              ip=_web_client_ip(request))
     logger.info("web: account #%s disconnected Google", account["id"])
     return _web_reply(request, {"ok": True, "message": "Google was disconnected from your account."})
+
+
+# ------------------------------------------------------------------
+# 🌐 Login providers, slice T (1–2 Dec 2026): "Log in with Telegram" on medicaccounts.app. NOT LIVE: behind
+# WEB_LOGIN_TELEGRAM (and TELEGRAM_LOGIN_CLIENT_SECRET; TELEGRAM_LOGIN_CLIENT_ID defaults to the number before the ':'
+# of BOT_TOKEN); off, the button, the Mini App's "Open the website" and these endpoints are absent (404).
+# Telegram's OpenID Connect login (BotFather → the bot → Login Widget): the same redirect flow as Google (oauth_start,
+# state cookie, PKCE S256, tg_callback, the 60 s #oauth= hand-off, oauth_finish). The ID token is RS256 against
+# Telegram's JWKS, iss https://oauth.telegram.org, aud = the client id (bot id); the customer is the `id` claim
+# (profile scope), which must be an integer Telegram user id.
+# The id check (blocking in the plan: Telegram's page doesn't say in words that `id` is the Bot API user id): until it
+# has been confirmed once, every Telegram login is checked against the bot's own view of that id (getChat: a private
+# chat whose @username, or with no username the name, equals the token's); the first match is stored in app_meta
+# (web_tg_oidc_id_confirmed) and told to the admin; a login that can't be checked or doesn't match is refused with an
+# ⚠️ to the admin. The claim names and types of the first token are logged once (no values).
+# The session's user_id IS the Telegram id: My Orders shows the customer's Telegram orders and logins, and the choke
+# point (ChatLoggingRequest.post) never diverts it; everything still goes to their Telegram chat. Never the admin or a
+# coworker. A Telegram customer may order on the site once the bot can message them (the login's security notice got
+# through, or a re-check: sendChatAction), or when their account has a confirmed email with delivery emails on.
+# Website rules for a Telegram session: the website's payment methods, no Telegram-only items, no credits (balance
+# shown); the website's caps (unpaid orders, orders a day) don't apply (owner, 1 Dec 2026).
+# "Open the website" in the Mini App: POST /api/web_handoff with the Mini App's HMAC token → a 60 s one-time code →
+# https://medicaccounts.app/#oauth=<code> (no cookie: the code alone, single use, hashed at rest).
+# ------------------------------------------------------------------
+
+_TG_ISSUERS = ("https://oauth.telegram.org",)
+_TG_ID_CONFIRMED_META = "web_tg_oidc_id_confirmed"
+_TG_CLAIMS_LOGGED_META = "web_tg_oidc_claims_logged"
+_TG_HANDOFF_TTL = 60
+_TG_ALERTED: dict = {}
+
+
+def _telegram_login_cfg() -> dict:
+    """Telegram's OIDC endpoints (the _URL variables exist for the tests' fake Telegram only) and this site's client."""
+    env = lambda k, d="": (os.environ.get(k) or d).strip()
+    bot_id = (BOT_TOKEN or "").split(":", 1)[0]
+    return {"client_id": env("TELEGRAM_LOGIN_CLIENT_ID") or (bot_id if bot_id.isdigit() else ""),
+            "secret": env("TELEGRAM_LOGIN_CLIENT_SECRET"),
+            "auth": env("TELEGRAM_LOGIN_AUTH_URL", "https://oauth.telegram.org/auth"),
+            "token": env("TELEGRAM_LOGIN_TOKEN_URL", "https://oauth.telegram.org/token"),
+            "jwks": env("TELEGRAM_LOGIN_JWKS_URL", "https://oauth.telegram.org/.well-known/jwks.json"),
+            "redirect": _web_site_url() + "/api/web/tg_callback"}
+
+
+def _web_login_telegram_on() -> bool:
+    """WEB_LOGIN_TELEGRAM on, web_accounts rebuilt (Telegram-only accounts have no email) and the client secret set."""
+    if not _web_env_on("WEB_LOGIN_TELEGRAM"):
+        return False
+    if _WEB_ACCOUNTS_REBUILD_FAILED:
+        if time.monotonic() - _WEB_LOGIN_WARNED.get("tg_rebuild", -1e9) > 86400:
+            _WEB_LOGIN_WARNED["tg_rebuild"] = time.monotonic()
+            logger.warning("web: WEB_LOGIN_TELEGRAM is on but web_accounts could not be rebuilt at the start: "
+                           "Telegram login stays off")
+        return False
+    cfg = _telegram_login_cfg()
+    if cfg["client_id"] and cfg["secret"]:
+        return True
+    if time.monotonic() - _WEB_LOGIN_WARNED.get("telegram", -1e9) > 86400:
+        _WEB_LOGIN_WARNED["telegram"] = time.monotonic()
+        logger.warning("web: WEB_LOGIN_TELEGRAM is on but TELEGRAM_LOGIN_CLIENT_SECRET is not set: Telegram login "
+                       "stays off")
+    return False
+
+
+def _web_tg_handoff_on() -> bool:
+    """The Mini App's "Open the website": the website and Telegram login both on."""
+    return _web_enabled() and _web_login_telegram_on()
+
+
+def _web_tg_alert(text: str, key: str, every: float = 86400) -> None:
+    """An ⚠️ / ℹ️ to the admin about Telegram login, at most once per `every` seconds per key."""
+    now = time.monotonic()
+    if now - _TG_ALERTED.get(key, -1e12) < every:
+        return
+    _TG_ALERTED[key] = now
+    _web_chat_admin_alert(text)
+
+
+def _web_tg_account_of(account) -> bool:
+    """The account logs in with Telegram as the id it has (a Telegram customer on the website)."""
+    if not account:
+        return False
+    tg_id = account.get("tg_id") if isinstance(account, dict) else None
+    return bool(tg_id) and tg_id == account["user_id"] and not is_web_user(account["user_id"])
+
+
+def _web_tg_invited(tg_id: int) -> bool:
+    """Invite-only (WEB_INVITE_ONLY or WEB_INVITE_TG_IDS set): only the Telegram ids in WEB_INVITE_TG_IDS may get a
+    new account. Neither set: everyone."""
+    ids = {x.strip() for x in os.environ.get("WEB_INVITE_TG_IDS", "").split(",") if x.strip()}
+    if not ids and not os.environ.get("WEB_INVITE_ONLY", "").strip():
+        return True
+    return str(tg_id) in ids
+
+
+def _web_tg_refusal(tg_id) -> str:
+    """Why this Telegram id can't use the website (an _OidcError code), or ''. Checked before any account is touched."""
+    if not isinstance(tg_id, int) or isinstance(tg_id, bool) or tg_id <= 0 or tg_id >= WEB_UID_BASE:
+        return "tg_invalid"
+    if tg_id == ADMIN_CHAT_ID:
+        return "tg_admin"
+    if db_get_user_coworker(tg_id):
+        return "tg_coworker"
+    return ""
+
+
+def db_web_tg_account(tg_id: int, username, name, ip: str = "", new_ok: bool = True) -> dict:
+    """The web account of this Telegram id (found by tg_id, or a linked account whose user_id is it), made if there is
+    none (registration / invite rules, reg:ip limit); its username / name refreshed. Raises _OidcError."""
+    username = (str(username).lstrip("@")[:64] or None) if username else None
+    name = (re.sub(r"[\x00-\x1f\x7f]", "", str(name)).strip()[:80] or None) if name else None
+    conn = _web_db()
+    try:
+        row = conn.execute("SELECT * FROM web_accounts WHERE tg_id = ?", (tg_id,)).fetchone() or \
+            conn.execute("SELECT * FROM web_accounts WHERE user_id = ?", (tg_id,)).fetchone()
+        if row is not None:
+            if (row["status"] or "active") != "active":
+                raise _OidcError("tg_blocked")
+            conn.execute("UPDATE web_accounts SET tg_id = ?, tg_username = COALESCE(?, tg_username), "
+                         "tg_name = COALESCE(?, tg_name), tg_linked_at = COALESCE(tg_linked_at, ?) WHERE id = ?",
+                         (tg_id, username, name, _web_now(), row["id"]))
+            conn.commit()
+            return dict(conn.execute("SELECT * FROM web_accounts WHERE id = ?", (row["id"],)).fetchone())
+    finally:
+        conn.close()
+    if not new_ok:
+        raise _OidcError("tg_failed", "no account")
+    if os.environ.get("WEB_REGISTRATION", "1").strip() == "0":
+        raise _OidcError("tg_closed")
+    if not _web_tg_invited(tg_id):
+        raise _OidcError("tg_invite")
+    if ip and not _web_rate(f"reg:ip:{ip}", 5, 3600):
+        raise _OidcError("tg_busy")
+    now = _web_now()
+    conn = _web_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO web_accounts (email, pw_hash, user_id, created_at, name, tg_id, tg_username, tg_name, "
+                     "tg_linked_at) VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, ?)",
+                     (tg_id, now, name, tg_id, username, name, now))
+        conn.commit()
+    except sqlite3.IntegrityError:   # made meanwhile (a second tab): load it
+        conn.rollback()
+    finally:
+        conn.close()
+    if not db_user_exists(tg_id):
+        db_upsert_user(tg_id, username)
+    account = db_web_account(user_id=tg_id)
+    if not account:
+        raise _OidcError("tg_failed", "account not made")
+    logger.info("web: telegram account #%s made (tg …%s)", account["id"], str(tg_id)[-4:])
+    return account
+
+
+def db_web_tg_reachable(account_id: int, reachable: bool) -> None:
+    conn = _web_db()
+    conn.execute("UPDATE web_accounts SET tg_reachable_at = ? WHERE id = ?",
+                 (_web_now() if reachable else None, account_id))
+    conn.commit()
+    conn.close()
+
+
+def _web_tg_bot(request=None):
+    bot = None
+    if request is not None:
+        bot = getattr(request.app.get("application"), "bot", None)
+    return bot or _WEB_BOT.get("bot")
+
+
+async def _web_tg_can_message(bot, tg_id: int) -> bool:
+    """Can the shop bot message this Telegram id right now (a 'typing' action: nothing the customer sees stays)."""
+    if bot is None:
+        return False
+    try:
+        await asyncio.wait_for(bot.send_chat_action(chat_id=tg_id, action="typing"), 8)
+        return True
+    except Exception as e:
+        logger.info("web: telegram …%s not reachable by the bot (%s)", str(tg_id)[-4:], type(e).__name__)
+        return False
+
+
+async def _web_tg_notice(bot, account: dict, how: str) -> bool:
+    """The security notice in the customer's Telegram chat; True when it got through (then the bot can deliver)."""
+    tg_id = account["user_id"]
+    if bot is None:
+        return False
+    text = (f"🔐 You just logged in to {_web_site_url().split('://', 1)[-1]} with your Telegram account ({how}, "
+            f"{datetime.utcnow().strftime('%d %b %Y %H:%M')} UTC).\n\nNot you? Contact us right away: we'll log out "
+            "every device.")
+    try:
+        await asyncio.wait_for(bot.send_message(chat_id=tg_id, text=text), 8)
+        ok = True
+    except Exception as e:
+        logger.info("web: telegram …%s: login notice not delivered (%s)", str(tg_id)[-4:], type(e).__name__)
+        ok = False
+    db_web_tg_reachable(account["id"], ok)
+    return ok
+
+
+def _web_tg_log_claims_once(claims: dict) -> None:
+    """The first Telegram ID token's claim names and types (never values) in the log, once."""
+    if db_get_meta(_TG_CLAIMS_LOGGED_META):
+        return
+    db_set_meta(_TG_CLAIMS_LOGGED_META, _web_now())
+    shape = ", ".join(f"{k}:{type(v).__name__}" for k, v in sorted(claims.items()))[:600]
+    same = str(claims.get("id")) == str(claims.get("sub"))
+    logger.info("web: telegram ID token claims (first login; names and types only): %s; id equals sub: %s",
+                shape, "yes" if same else "no")
+
+
+async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
+    """The blocking check of the plan: is the token's `id` the Bot API user id? Until it has been confirmed once, the
+    bot's own view of that id (getChat) must match the token (@username; with no username on either side, the name).
+    Raises _OidcError when it can't be confirmed (the admin hears why)."""
+    if db_get_meta(_TG_ID_CONFIRMED_META):
+        return
+    chat = None
+    if bot is not None:
+        try:
+            chat = await asyncio.wait_for(bot.get_chat(chat_id=tg_id), 8)
+        except Exception as e:
+            logger.info("web: telegram id check: getChat failed (%s)", type(e).__name__)
+    if chat is None or getattr(chat, "type", "") != "private":
+        _web_tg_alert("⚠️ Website: a Telegram login was refused because the id in Telegram's token could not be "
+                      "checked yet (the bot can't see that account: they never pressed Start). The first login must "
+                      "be by someone who has used @MedicAccounts_bot. Nothing else is needed.", "tg_id_unchecked")
+        raise _OidcError("tg_start", "id not checkable yet")
+    want_user = str(claims.get("preferred_username") or "").lstrip("@").lower()
+    have_user = str(getattr(chat, "username", "") or "").lower()
+    if want_user or have_user:
+        match = bool(want_user) and want_user == have_user
+    else:
+        full = " ".join(x for x in (getattr(chat, "first_name", ""), getattr(chat, "last_name", "")) if x).strip()
+        match = bool(full) and str(claims.get("name") or "").strip() == full
+    if not match:
+        logger.warning("web: telegram id check FAILED: the token's id is not the account the bot knows by that id")
+        _web_tg_alert("⚠️ Website: a Telegram login was REFUSED: the id in Telegram's token does not match the "
+                      "account the bot knows by that id. Telegram login stays refused until this is looked at; "
+                      "consider turning WEB_LOGIN_TELEGRAM off.", "tg_id_mismatch", 3600)
+        raise _OidcError("tg_unconfirmed", "id mismatch")
+    db_set_meta(_TG_ID_CONFIRMED_META, _web_now() + " getChat")
+    logger.info("web: telegram id check passed: the token's id claim is the Bot API user id (getChat matched)")
+    _web_tg_alert("ℹ️ Website: Telegram login checked: the id in Telegram's token is the customer's Telegram id (the "
+                  "bot's own view of the account matched). Telegram logins are trusted from now on.", "tg_id_ok", 0)
+
+
+async def _telegram_identity(code: str, verifier: str, nonce: str) -> dict:
+    """The verified claims for a Telegram authorization code (token endpoint with Basic auth + ID token checks)."""
+    cfg = _telegram_login_cfg()
+    basic = base64.b64encode(f"{cfg['client_id']}:{cfg['secret']}".encode()).decode("ascii")
+    r = await _oidc_http("POST", cfg["token"], headers={"Accept": "application/json", "Authorization": "Basic " + basic},
+                         data={"grant_type": "authorization_code", "code": code, "redirect_uri": cfg["redirect"],
+                               "client_id": cfg["client_id"], "code_verifier": verifier})
+    if r.status_code >= 500 or r.status_code == 429:
+        raise _OidcError("tg_unavailable", f"token endpoint answered {r.status_code}")
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code != 200 or not isinstance(body, dict) or not isinstance(body.get("id_token"), str):
+        raise _OidcError("tg_failed", f"token endpoint answered {r.status_code} "
+                                      f"({str(body.get('error') if isinstance(body, dict) else '')[:40]})")
+    try:
+        claims = await _oidc_verify(body["id_token"], jwks_url=cfg["jwks"], issuers=_TG_ISSUERS,
+                                    client_id=cfg["client_id"], nonce=nonce,
+                                    nonce_required=_web_env_on("TELEGRAM_LOGIN_REQUIRE_NONCE"))
+    except _OidcError as e:
+        raise _OidcError("tg_" + e.code, e.why)
+    return claims
+
+
+async def web_tg_callback(request):
+    """GET from Telegram (a top-level navigation): always a redirect back to this site, #oauth=<code> or
+    #login_error=tg_<word>."""
+    ip = _web_client_ip(request)
+    try:
+        if not _web_rate(f"oauth:cb:{ip}", 30, 3600):
+            return _web_oauth_redirect("login_error=tg_busy")
+        state = request.query.get("state", "")
+        cookie = request.cookies.get(_OAUTH_COOKIE, "")
+        if not _WEB_TOKEN_RE.fullmatch(state) or not isinstance(cookie, str) or \
+                not hmac.compare_digest(cookie.encode(), state.encode()):
+            logger.info("web: telegram callback refused (state missing or not this browser's)")
+            return _web_oauth_redirect("login_error=tg_expired")
+        taken = db_web_token_take(state, "oauth_state", use=True)
+        if not taken or taken["payload"].get("p") != "telegram":
+            logger.info("web: telegram callback refused (state expired or used)")
+            return _web_oauth_redirect("login_error=tg_expired")
+        if request.query.get("error"):
+            return _web_oauth_redirect("login_error=tg_cancelled")
+        code = request.query.get("code", "")
+        if not code or len(code) > 2048:
+            return _web_oauth_redirect("login_error=tg_failed")
+        st = taken["payload"]
+        claims = await _telegram_identity(code, st.get("v", ""), st.get("n", ""))
+        _web_tg_log_claims_once(claims)
+        tg_id = claims.get("id")
+        refusal = _web_tg_refusal(tg_id)
+        if refusal == "tg_invalid":
+            _web_tg_alert("⚠️ Website: a Telegram login was refused: Telegram's token has no usable Telegram id "
+                          f"(the 'id' claim is {type(tg_id).__name__}, not a whole number). Telegram login can't work "
+                          "until this is looked at.", "tg_id_type")
+            raise _OidcError("tg_invalid", f"id claim is {type(tg_id).__name__}")
+        if refusal:
+            raise _OidcError(refusal)
+        bot = _web_tg_bot(request)
+        await _web_tg_confirm_id(bot, tg_id, claims)
+        account = db_web_tg_account(tg_id, claims.get("preferred_username"), claims.get("name"), ip)
+        reachable = await _web_tg_notice(bot, account, "Log in with Telegram")
+    except _OidcError as e:
+        logger.info("web: telegram login refused (%s: %s)", e.code, e.why)
+        return _web_oauth_redirect("login_error=" + (e.code if e.code.startswith("tg_") else "tg_" + e.code))
+    except Exception as e:   # a top-level navigation: never a JSON error page (and never the exception's text)
+        logger.error("web: telegram callback failed (%s)", type(e).__name__)
+        return _web_oauth_redirect("login_error=tg_failed")
+    logger.info("web: telegram login account #%s (tg …%s) %s", account["id"], str(tg_id)[-4:],
+                "reachable" if reachable else "NOT reachable by the bot")
+    code_out = secrets.token_urlsafe(32)
+    db_web_put_token(code_out, "oauth_done", _OAUTH_DONE_TTL, {"a": "login", "p": "telegram",
+                                                               "s": _web_hash_token(state)}, account["id"])
+    return _web_oauth_redirect("oauth=" + code_out)
+
+
+async def http_web_handoff(request):
+    """POST /api/web_handoff?uid=&tok= (the Mini App's HMAC token, never a web session): a 60-second one-time link that
+    opens medicaccounts.app logged in as this Telegram customer. 404 while the website or Telegram login is off."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=headers)
+    if not _web_tg_handoff_on():
+        raise web.HTTPNotFound()
+    if _is_web_session_request(request):
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    if not user_id or is_web_user(user_id):
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    if not _web_rate(f"handoff:{user_id}", 10, 3600):
+        return web.json_response({"ok": False, "error": _WEB_TOO_MANY}, status=429, headers=headers)
+    refusal = _web_tg_refusal(user_id)
+    texts = {"tg_admin": "The admin account can't be used on the website.",
+             "tg_coworker": "Coworker accounts order in the Telegram bot.",
+             "tg_invite": "The website is by invitation only for now.",
+             "tg_closed": "New website accounts can't be made right now. Please try again later.",
+             "tg_blocked": "Your website account is blocked. Please contact us."}
+    try:
+        if refusal:
+            raise _OidcError(refusal)
+        account = db_web_tg_account(user_id, db_get_username(user_id), None, _web_client_ip(request))
+    except _OidcError as e:
+        logger.info("web: website hand-off refused for tg …%s (%s)", str(user_id)[-4:], e.code)
+        return web.json_response({"ok": False, "error": texts.get(e.code, "This isn't available right now.")},
+                                 status=403, headers=headers)
+    if not account.get("tg_reachable_at"):   # opened from the bot: check that the bot can deliver there
+        db_web_tg_reachable(account["id"], await _web_tg_can_message(_web_tg_bot(request), user_id))
+    code = secrets.token_urlsafe(32)
+    db_web_put_token(code, "tg_handoff", _TG_HANDOFF_TTL, {"a": "login", "p": "telegram"}, account["id"])
+    logger.info("web: website hand-off link for account #%s (tg …%s)", account["id"], str(user_id)[-4:])
+    return web.json_response({"ok": True, "url": _web_site_url() + "/#oauth=" + code, "expires_in": _TG_HANDOFF_TTL},
+                             headers={**headers, "Cache-Control": "no-store"})
+
+
+async def web_tg_recheck(request):
+    """POST: "I've pressed Start" — can the bot message this Telegram customer now? {reachable}."""
+    account = _web_verified_account(request)
+    if not _web_tg_account_of(account):
+        raise _WebError(409, "This account doesn't log in with Telegram.")
+    if not _web_rate(f"tgrecheck:{account['id']}", 10, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    ok = await _web_tg_can_message(_web_tg_bot(request), account["user_id"])
+    db_web_tg_reachable(account["id"], ok)
+    return _web_reply(request, {"ok": True, "reachable": ok, "message": (
+        "✅ All set: we can deliver your orders to you on Telegram." if ok else
+        "We still can't message you on Telegram. Open @MedicAccounts_bot, press Start, then try again.")})
+
+
+async def web_notify_email(request):
+    """POST {on: bool}: a Telegram customer with a confirmed email also gets their logins by email (on by default).
+    Deliveries always go to Telegram too."""
+    data = await _web_body(request)
+    account = _web_verified_account(request)
+    if not _web_tg_account_of(account):
+        raise _WebError(409, "Your orders are always emailed to you.")
+    if not isinstance(data.get("on"), bool):
+        raise _WebError(400, "Invalid request.")
+    if data["on"] and not (account["email_verified_at"] and _web_account_email(account)):
+        raise _WebError(409, "Add and confirm an email address first.")
+    conn = _web_db()
+    conn.execute("UPDATE web_accounts SET notify_email = ? WHERE id = ?", (1 if data["on"] else 0, account["id"]))
+    conn.commit()
+    conn.close()
+    logger.info("web: account #%s delivery emails %s", account["id"], "on" if data["on"] else "off")
+    return _web_reply(request, {"ok": True, "notify_email": data["on"], "message": (
+        "Your logins will also be emailed to you." if data["on"] else
+        "Your logins won't be emailed any more; they still come to you on Telegram and under My Orders.")})
+
+
+def _web_tg_delivery_email(endpoint: str, params: dict) -> None:
+    """After a delivery / replacement really went to a Telegram customer's chat: when their website account has a
+    confirmed email and delivery emails on, the same text is queued to be emailed too (slice T; the email job sends
+    it). Never changes what Telegram got."""
+    if endpoint not in ("sendMessage",) and endpoint not in _WEB_MEDIA:
+        return
+    kind, order_id = _web_event_now()
+    if kind not in ("delivery", "replacement") or not _web_env_on("WEB_LOGIN_TELEGRAM"):
+        return
+    try:
+        tg_id = int(params.get("chat_id"))
+    except (TypeError, ValueError):
+        return
+    if tg_id <= 0 or is_web_user(tg_id):
+        return
+    account = db_web_account(user_id=tg_id)
+    if not _web_tg_account_of(account) or not account["notify_email"] or not account["email_verified_at"] or \
+            not _web_account_email(account) or (account["status"] or "active") != "active":
+        return
+    if endpoint == "sendMessage":
+        body = _web_plain(params.get("text"), params.get("parse_mode"))
+    else:
+        body = _web_plain(params.get("caption"), params.get("parse_mode"))
+    if body.strip():
+        db_web_outbox_add(tg_id, endpoint, body)
+        logger.info("web: %s for order #%s also queued by email for account #%s", kind, order_id, account["id"])
+
+
+async def web_tg_order_problem(request, user_id: int, data: dict):
+    """Why a Telegram customer's checkout on the website can't be placed (None when it can): the website's payment
+    methods, no Telegram-only items, and the bot must be able to deliver (or their confirmed email, with delivery
+    emails on). The website's caps don't apply (owner, 1 Dec 2026)."""
+    method = data.get("payment_method") if isinstance(data, dict) else None
+    if method not in WEB_PAYMENT_METHODS:
+        return "Choose one of the payment methods shown."
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+    if any(not isinstance(e, dict) or web_item_hidden(e.get("id")) for e in items):
+        return ("Your cart has a subscription that is sold in the Telegram shop only. Please remove it, or buy it in "
+                "@MedicAccounts_bot.")
+    account = db_web_account(user_id=user_id)
+    if account and (account["tg_reachable_at"] or (account["email_verified_at"] and _web_account_email(account)
+                                                   and account["notify_email"])):
+        return None
+    if account and await _web_tg_can_message(_web_tg_bot(request), user_id):   # pressed Start since the login
+        db_web_tg_reachable(account["id"], True)
+        return None
+    return ("Open @MedicAccounts_bot on Telegram and press Start, so we can deliver your order there. Then place your "
+            "order again.")
 
 
 _WEB_ROUTES = {
@@ -15021,6 +15564,10 @@ _WEB_ROUTES = {
     ("GET", "google_callback"): web_google_callback,
     ("POST", "oauth_finish"): web_oauth_finish,
     ("POST", "unlink"): web_unlink,
+    # slice T (1–2 Dec 2026): only with WEB_LOGIN_TELEGRAM too
+    ("GET", "tg_callback"): web_tg_callback,
+    ("POST", "tg_recheck"): web_tg_recheck,
+    ("POST", "notify_email"): web_notify_email,
 }
 
 
@@ -15035,7 +15582,7 @@ async def http_web_api(request):
         _WEB_BOT["bot"] = getattr(request.app.get("application"), "bot", None)
     methods = {m for m, n in _WEB_ROUTES if n == name}
     if not methods or (name in _WEB_CHAT_ROUTES and not _web_chat_enabled()) or \
-            (name in _WEB_LOGIN_ROUTES and not _web_login_google_on()):
+            (name in _WEB_LOGIN_ROUTES and not _web_login_route_on(name)):
         raise web.HTTPNotFound()
     origin = request.headers.get("Origin")
     if origin and origin.rstrip("/") not in _web_allowed_origins() and not _web_same_origin(request, origin):
@@ -15092,7 +15639,8 @@ def _web_config() -> dict:
             "telegram": (os.environ.get("WEB_TELEGRAM_URL") or "https://t.me/MedicAccounts_chatbot").strip(),
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
             "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
-            "chat": _web_chat_enabled(), "login_google": _web_login_google_on()}
+            "chat": _web_chat_enabled(), "login_google": _web_login_google_on(),
+            "login_telegram": _web_login_telegram_on()}
 
 
 def _web_public_shop_data() -> dict:
@@ -15121,7 +15669,7 @@ def _web_shop_data(data: dict) -> dict:
     data = dict(data or {})
     data["rm"] = sorted(set(data.get("rm") or []) | WEB_HIDDEN_ITEMS)
     data["c"] = [c for c in (data.get("c") or []) if isinstance(c, list) and c and not web_item_hidden(c[0])]
-    for key in ("cr", "ref", "uid", "tok", "api", "adm", "cw", "cwid", "cwp", "cwn", "cwpost", "cwa"):
+    for key in ("cr", "ref", "uid", "tok", "api", "adm", "cw", "cwid", "cwp", "cwn", "cwpost", "cwa", "wl"):
         data.pop(key, None)
     return data
 
@@ -15566,6 +16114,8 @@ def _web_unread(user_id: int) -> int:
 async def web_inbox(request):
     """GET: the customer's messages (what the bot "sent" them: web_outbox), newest first, at most 100; plain text."""
     account = _web_verified_account(request)
+    if not is_web_user(account["user_id"]):   # slice T: a Telegram customer's messages are in their Telegram chat
+        return _web_reply(request, {"ok": True, "messages": [], "unread": 0, "telegram": True})
     conn = _web_db()
     rows = conn.execute(f"SELECT id, kind, order_id, body, created_at, edited_at, read_at FROM web_outbox "
                         f"WHERE user_id = ? AND deleted_at IS NULL AND kind NOT IN "
@@ -15821,11 +16371,16 @@ def _web_chat_row(r) -> dict:
     return {"id": r["id"], "from": who, "text": r["body"] or "", "at": (r["created_at"] or "")[:19]}
 
 
+_WEB_CHAT_TG_TEXT = "You logged in with Telegram: chat with us there, @MedicAccounts_chatbot."
+
+
 async def web_chat_send(request):
     """POST {text, client_id}: one message from the customer to the assistant (1–1,000 characters, text only)."""
     data = await _web_body(request)
     account = _web_verified_account(request)
     user_id = account["user_id"]
+    if not is_web_user(user_id):   # slice T: a Telegram customer talks to us in Telegram (the chatbot answers web ids)
+        raise _WebError(409, _WEB_CHAT_TG_TEXT)
     text = _web_chat_clean(data.get("text"))
     if text is None:
         raise _WebError(400, "Write a message first.")
@@ -15889,6 +16444,8 @@ async def web_chat(request):
     panel is open) marks the answers read."""
     account = _web_verified_account(request)
     user_id = account["user_id"]
+    if not is_web_user(user_id):
+        raise _WebError(409, _WEB_CHAT_TG_TEXT)
     try:
         after = int(request.query.get("after") or 0)
     except ValueError:
@@ -21322,6 +21879,7 @@ def build_api_app(application):
     api_app.router.add_post("/api/set_coworker_price", http_set_coworker_price)
     api_app.router.add_options("/api/set_coworker_price", http_set_coworker_price_options)
     api_app.router.add_post("/api/submit_order", http_submit_order)
+    api_app.router.add_route("*", "/api/web_handoff", http_web_handoff)   # slice T: the Mini App's "Open the website"
     api_app.router.add_options("/api/submit_order", http_submit_order_options)
     # 🌐 web shop accounts (1 Dec 2026): one route; answers 404 for everything unless WEB_SHOP_ENABLED
     api_app.router.add_route("*", "/api/web/{name}", http_web_api)
@@ -29259,6 +29817,12 @@ async def http_submit_order(request):
         if problem:
             return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
         data = {**data, "use_credits": False}
+    if _is_web_session_request(request) and not web_customer:
+        # 🌐 slice T (1–2 Dec 2026): a Telegram customer ordering on the website: the website's payment methods, no
+        # Telegram-only items, and the bot must be able to deliver to them; no caps (owner, 1 Dec 2026)
+        problem = await web_tg_order_problem(request, user_id, data)
+        if problem:
+            return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
     if _is_web_session_request(request):
         # Slice P (1–2 Dec 2026): what follows "placed on the website" keys on the session type, not on the id (a
         # Telegram-id session, slice T, is a Telegram customer everywhere else): source='web', no credits.
