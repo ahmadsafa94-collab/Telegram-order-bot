@@ -60,3 +60,5 @@ html.web .wc-gate .wc-alt{display:block;margin-top:10px;color:var(--w-teal-d);fo
     border:1px solid var(--w-line);box-shadow:0 24px 60px rgba(15,23,42,.25);overflow:hidden}
   html.web .wc-head{padding-top:12px}
 }
+html.web .wc-wa .wc-ic{display:none}
+@media (max-width:440px){html.web .wc-wa .wc-lb{display:none}html.web .wc-wa .wc-ic{display:inline;font-size:18px}html.web .wc-wa{padding:6px}}
