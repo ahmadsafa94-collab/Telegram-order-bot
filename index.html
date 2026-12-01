@@ -4752,7 +4752,7 @@ async function applyDiscountCode(){
         appliedDiscountPct=0;
         appliedDiscountCode='';
         msg.style.color='#f87171';
-        msg.textContent="❌ This code isn't valid or has expired.";
+        msg.textContent=data.used?"❌ You've already used this code on another order.":"❌ This code isn't valid or has expired.";
         buildPaymentPage();
         return;
       }
@@ -5853,6 +5853,10 @@ function webDrawAuth(){
     h=note+'<div style="font-size:14px;margin-bottom:6px">Logged in as <strong id="waMe"></strong></div>'
       +(v?'<div style="font-size:12.5px;color:#16a34a;margin-bottom:12px">✅ Email confirmed</div>'
          :'<div style="font-size:13px;line-height:1.6;margin-bottom:10px">📧 Confirm your email to order: open the link we emailed you.</div><button class="btn" id="waResend" style="margin-bottom:10px">Send the link again</button>')
+      +(v?'<button class="btn sec" id="waOrders" style="margin-bottom:8px">📦 My Orders</button><button class="btn sec" id="waInbox" style="margin-bottom:12px">✉️ Messages</button>'
+         +'<div class="sl" style="margin-top:2px">Change password</div>'+webField('waOld','Current password','password','current-password')
+         +webField('waNew','New password (at least 8 characters)','password','new-password')
+         +'<button class="btn" id="waChg" style="margin:10px 0 12px">Change password</button>':'')
       +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:4px 2px"></div>'
       +'<button class="btn sec" id="waOut" style="margin-bottom:8px">Log out</button><button class="btn sec" id="waOutAll">Log out on every device</button>';
   }
@@ -5862,6 +5866,15 @@ function webDrawAuth(){
   const go=document.getElementById('waGo'); if(go) go.onclick=webAuthSubmit;
   b.querySelectorAll('input').forEach(i=>i.addEventListener('keydown',e=>{ if(e.key==='Enter'&&go){ e.preventDefault(); go.click(); } }));
   const rs=document.getElementById('waResend'); if(rs) rs.onclick=async()=>{ rs.disabled=true; const d=await webApi('POST','resend_verification',{}); webMsg(d.message||d.error,d.ok); rs.disabled=false; };
+  const wo=document.getElementById('waOrders'); if(wo) wo.onclick=()=>{ webCloseAuth(); switchTab('pending'); };
+  const wi=document.getElementById('waInbox'); if(wi) wi.onclick=()=>{ webCloseAuth(); webOpenInbox(); };
+  const ch=document.getElementById('waChg'); if(ch) ch.onclick=async()=>{
+    const old=webVal('waOld'), nw=webVal('waNew');
+    if(!old||!nw){ webMsg('Enter your current and your new password.'); return; }
+    ch.disabled=true; const d=await webApi('POST','change_password',{old,new:nw}); ch.disabled=false;
+    webMsg(d.ok?d.message:(d.error||'Please try again.'),d.ok);
+    if(d.ok){ ['waOld','waNew'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; }); }
+  };
   const o1=document.getElementById('waOut'); if(o1) o1.onclick=()=>webLogout(false);
   const o2=document.getElementById('waOutAll'); if(o2) o2.onclick=()=>webLogout(true);
 }
@@ -6010,8 +6023,10 @@ async function webSubmitReceipt(){
     +'<button class="btn" onclick="webCloseOverlay(\'webPayOverlay\');switchTab(\'pending\')">See my orders</button>';
   renderPending();
 }
-// ── Pending Orders on the website: every order with its status, Pay, and the details still needed ──
-let webNeed=[];
+// ── My Orders on the website (slice 3, 2 Dec 2026): every order with its status, Pay, ✖️ Cancel for an unpaid one,
+// the details still needed, and the delivered logins. Delivered texts are written by the admin or the automation:
+// they are only ever put on the page with textContent (never as HTML).
+let webNeed=[], webOrders=[];
 async function webRenderPending(){
   const el=document.getElementById('pendingContent');
   if(!WEB_SESSION){ el.innerHTML='<div class="empty-sheet"><div class="eico">🔐</div><div style="font-size:14px;font-weight:600;margin-bottom:10px">Log in to see your orders</div><button class="btn" onclick="webOpenAuth(\'login\')">Log in</button></div>'; return; }
@@ -6019,21 +6034,73 @@ async function webRenderPending(){
   el.innerHTML='<div class="t-meta" style="padding:12px">Loading…</div>';
   const d=await webApi('GET','orders');
   if(!d.ok){ el.textContent=d.error||'Could not load your orders.'; return; }
-  webNeed=d.need_details||[];
-  if(!d.orders.length){ el.innerHTML='<div class="empty-sheet"><div class="eico">🛍</div><div style="font-size:14px;font-weight:600">No orders yet</div></div>'; return; }
-  el.innerHTML=d.orders.map((o,k)=>{
+  webNeed=d.need_details||[]; webOrders=d.orders||[];
+  if(typeof d.unread==='number') webSetUnread(d.unread);
+  if(!webOrders.length){ el.innerHTML='<div class="empty-sheet"><div class="eico">🛍</div><div style="font-size:14px;font-weight:600">No orders yet</div></div>'; return; }
+  el.innerHTML=webOrders.map((o,k)=>{
     const need=webNeed.map((n,i)=>[n,i]).filter(([n])=>n.order_id===o.order_id);
-    return '<div class="sub-row no-tap" style="flex-direction:column;align-items:stretch;gap:6px;padding:12px 15px">'
-      +'<div style="display:flex;justify-content:space-between;gap:8px"><strong>Order #'+(+o.order_id)+'</strong><span>$'+o.total.toFixed(2)+'</span></div>'
+    const dels=(o.deliveries||[]).map((x,j)=>'<div class="wo-del" style="border:1px solid rgba(var(--fg-rgb),.12);border-radius:10px;padding:9px 11px;margin-top:2px">'
+      +'<div style="font-size:12.5px;font-weight:700;margin-bottom:5px">🔑 <span class="wo-dn" data-k="'+k+'" data-j="'+j+'"></span></div>'
+      +'<div class="cred-text wo-dt" data-k="'+k+'" data-j="'+j+'" style="white-space:pre-wrap;word-break:break-word;font-size:13px;user-select:text"></div>'
+      +'<button class="cred-copy" style="margin-top:7px" onclick="webCopyDelivery(this,'+k+','+j+')">📋 Copy</button></div>').join('');
+    return '<div class="sub-row no-tap web-order" style="flex-direction:column;align-items:stretch;gap:6px;padding:12px 15px">'
+      +'<div style="display:flex;justify-content:space-between;gap:8px"><strong>Order #'+(+o.order_id)+'</strong><span>$'+(+o.total).toFixed(2)+'</span></div>'
       +'<div class="sub-meta wo-items" data-k="'+k+'"></div><div class="sub-meta" style="font-weight:600" data-st="'+k+'"></div>'
+      +dels
       +(o.can_pay?'<button class="pend-action teal" onclick="webOpenPay('+(+o.order_id)+')">💳 Pay / upload receipt →</button>':'')
       +need.map(([n,i])=>n.imd_retry
         ?'<button class="tk-btn" onclick="webOpenDetails('+i+')">✍️ Did we ask you for other iMD details? Send them</button>'
         :'<button class="pend-action" onclick="webOpenDetails('+i+')">✍️ '+(n.asked_again?'Send your details again':'Fill in your account details')+' — <span class="wn" data-i="'+i+'"></span></button>').join('')
+      +(o.can_cancel?'<button class="tk-btn web-cancel" style="color:#dc2626" onclick="webCancelOrder('+(+o.order_id)+',this)">✖️ Cancel order</button>':'')
       +'</div>';
   }).join('');
-  d.orders.forEach((o,k)=>{ const it=el.querySelector('[data-k="'+k+'"]'); if(it) it.textContent=o.items.join(', '); const st=el.querySelector('[data-st="'+k+'"]'); if(st) st.textContent=o.status_text; });
+  webOrders.forEach((o,k)=>{
+    const it=el.querySelector('.wo-items[data-k="'+k+'"]'); if(it) it.textContent=(o.items||[]).join(', ');
+    const st=el.querySelector('[data-st="'+k+'"]'); if(st) st.textContent=o.status_text;
+    (o.deliveries||[]).forEach((x,j)=>{
+      const n=el.querySelector('.wo-dn[data-k="'+k+'"][data-j="'+j+'"]'); if(n) n.textContent=String(x.name||'');
+      const t=el.querySelector('.wo-dt[data-k="'+k+'"][data-j="'+j+'"]'); if(t) t.textContent=String(x.text||'');
+    });
+  });
   el.querySelectorAll('.wn').forEach(s=>{ const n=webNeed[+s.dataset.i]; s.textContent=n?n.name:''; });
+}
+function webCopyDelivery(btn,k,j){
+  const x=((webOrders[k]||{}).deliveries||[])[j]; if(!x) return;
+  copyToClipboard(btn,String(x.text||''));
+}
+async function webCancelOrder(orderId,btn){
+  if(!confirm('Cancel order #'+(+orderId)+'? Only do this if you have not paid for it.')) return;
+  if(btn) btn.disabled=true;
+  const d=await webApi('POST','cancel',{order_id:+orderId});
+  if(btn) btn.disabled=false;
+  if(!d.ok){ showToast(d.error||'The order could not be cancelled.'); return; }
+  showToast('Order #'+(+orderId)+' cancelled.');
+  renderPending();
+}
+// ── Messages (the inbox): everything we sent this customer, newest first, as plain text ──
+let webUnread=0;
+function webSetUnread(n){
+  webUnread=Math.max(0,+n||0);
+  const b=document.getElementById('webInboxBadge'); if(!b) return;
+  b.textContent=webUnread>99?'99+':String(webUnread); b.classList.toggle('vis',webUnread>0);
+}
+async function webOpenInbox(){
+  if(!WEB_SESSION){ webOpenAuth('login','Log in to see your messages.'); return; }
+  if(!webVerified()){ webOpenAuth('account','Confirm your email address first.'); return; }
+  const ov=document.getElementById('webInboxOverlay'), b=document.getElementById('webInboxBody');
+  b.innerHTML='<div class="t-meta">Loading…</div>'; ov.classList.add('on');
+  const d=await webApi('GET','inbox');
+  if(!d.ok){ b.textContent=d.error||'Could not load your messages.'; return; }
+  const list=d.messages||[];
+  if(!list.length){ b.innerHTML='<div class="empty-sheet"><div class="eico">✉️</div>No messages yet.</div>'; webSetUnread(0); return; }
+  b.innerHTML=list.map((m,i)=>'<div class="web-msg" style="border-bottom:1px solid rgba(var(--fg-rgb),.1);padding:10px 2px">'
+    +'<div class="t-meta wm-at" data-i="'+i+'" style="font-size:11.5px;margin-bottom:4px"></div>'
+    +'<div class="wm-tx" data-i="'+i+'" style="white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.5"></div></div>').join('');
+  list.forEach((m,i)=>{
+    const at=b.querySelector('.wm-at[data-i="'+i+'"]'); if(at) at.textContent=(m.read?'':'🔵 ')+String(m.at||'').replace('T',' ').slice(0,16)+' UTC'+(m.order_id?' · Order #'+(+m.order_id):'')+(m.edited?' · edited':'');
+    const tx=b.querySelector('.wm-tx[data-i="'+i+'"]'); if(tx) tx.textContent=String(m.text||'');
+  });
+  if(list.some(m=>!m.read)){ const r=await webApi('POST','inbox_read',{all:true}); if(r.ok) webSetUnread(r.unread||0); }
 }
 // The details form: the very same form and checks as the Mini App's checkout (makeDetailBlock, validateDetails).
 let webDetEntry=null;
@@ -6071,14 +6138,22 @@ function webInit(){
   const add=html=>{ const w=document.createElement('div'); w.innerHTML=html; document.body.appendChild(w.firstElementChild); };
   const sheet=(id,title)=>'<div class="overlay" id="'+id+'Overlay" onclick="if(event.target===this)webCloseOverlay(\''+id+'Overlay\')"><div class="sheet"><div class="sheet-handle"></div>'
     +'<div class="sheet-title" id="'+id+'Title">'+title+'</div><div id="'+id+'Body" style="padding:6px 15px 22px;max-height:78vh;overflow-y:auto"></div></div></div>';
-  add(sheet('webAuth','')); add(sheet('webPay','Pay')); add(sheet('webDet','Account details'));
+  add(sheet('webAuth','')); add(sheet('webPay','Pay')); add(sheet('webDet','Account details')); add(sheet('webInbox','Messages'));
+  // slice 3: "Pending Orders" is the customer's whole order list here, with the delivered logins: My Orders
+  TAB_TITLES.pending='My Orders';
+  const pt=document.querySelector('.tabbar .tb[data-tab="pending"] span:nth-child(2)'); if(pt) pt.textContent='My Orders';
   document.title='Medic Accounts';
   // header: the account button instead of credits; no book requests, referrals or Telegram-only rows
   const cr=document.querySelector('.credits-btn'); if(cr) cr.remove();
   const icons=document.querySelector('.hdr-icons');
   if(icons){ const a=document.createElement('button'); a.className='ico-btn'; a.id='webAccBtn';
     a.title=WEB_SESSION?'My account':'Log in'; a.textContent=WEB_SESSION?'👤':'🔐';
-    a.onclick=()=>webOpenAuth(WEB_SESSION?'account':'login'); icons.insertBefore(a,icons.firstChild); }
+    a.onclick=()=>webOpenAuth(WEB_SESSION?'account':'login'); icons.insertBefore(a,icons.firstChild);
+    if(WEB_SESSION&&webVerified()){   // ✉️ Messages, with the number not read yet
+      const m=document.createElement('button'); m.className='ico-btn'; m.id='webInboxBtn'; m.title='Messages';
+      m.innerHTML='✉️<div class="ico-badge" id="webInboxBadge">0</div>'; m.onclick=webOpenInbox; icons.insertBefore(m,a);
+      webSetUnread(WEB_ME&&WEB_ME.unread);
+    } }
   document.querySelectorAll('.book-btn,#freeRow').forEach(x=>x.style.display='none');
   document.querySelectorAll('#pContact .contact-row').forEach(r=>{ if(/t\.me\//.test(r.getAttribute('onclick')||'')) r.style.display='none'; });
   const pc=document.getElementById('pContact');
@@ -6098,6 +6173,8 @@ function webRoute(){
   const hsh=location.hash||'', m=hsh.match(/^#(verify|reset)=([A-Za-z0-9_-]{43})$/);
   if(m){ webAuthToken=m[2]; webOpenAuth(m[1]); }
   else if(/^#(login|forgot|register)$/.test(hsh)) webOpenAuth(hsh.slice(1));
+  else if(hsh==='#orders') switchTab('pending');           // the link in our order emails
+  else if(hsh==='#messages') webOpenInbox();
   else return false;
   try{ history.replaceState(null,'',location.pathname); }catch(e){}
   return true;
