@@ -1177,6 +1177,11 @@ body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on sh
 <script>
 // The real Telegram WebApp once telegram-web-app.js has loaded, else the stand-in from <head> (29 Nov 2026).
 const tg = window.__medicTg || window.Telegram.WebApp;
+// 🌐 WEB_MODE (web shop slice 2, 2 Dec 2026): set only when the bot's own server serves this page as the website
+// (medicaccounts.app), which puts window.__WEB__ first in <head>. The Telegram Mini App (GitHub Pages) never has it,
+// so everything gated by WEB_MODE below changes nothing there.
+const WEB = (window.__WEB__ && typeof window.__WEB__ === 'object') ? window.__WEB__ : null;
+const WEB_MODE = !!WEB;
 tg.ready(); tg.expand();
 // setHeaderColor needs Bot API 6.1+ — on an older Telegram client it's
 // missing entirely, and calling it unguarded would throw here and halt
@@ -1196,7 +1201,7 @@ function applyColorScheme(){
 applyColorScheme();
 try { tg.onEvent && tg.onEvent('themeChanged', applyColorScheme); } catch(e) {}
 
-const _qs = new URLSearchParams(window.location.search);
+const _qs = new URLSearchParams(WEB_MODE ? '' : window.location.search);   // the website takes no uid/tok/subs from a link
 
 // ── Load subscription data from URL query param ──────────────────────
 // The bot encodes the user's subscriptions + custom catalog items as
@@ -1242,13 +1247,43 @@ if (!_qs.get('subs') && !_qs.get('uid') && tg.initData) {
     if (x.status === 200) { const d = JSON.parse(x.responseText); if (d && d.ok) BOOT = d; }
   } catch(e) { /* the page still opens, without personal data */ }
 }
+// 🌐 The website: a saved login (session) asks /api/web/me for this customer's data, like /api/bootstrap above; a
+// visitor (or an email not confirmed yet) gets the public catalogue from /api/web/boot.
+let WEB_SESSION = null, WEB_ME = null;
+if (WEB_MODE) {
+  try { WEB_SESSION = JSON.parse(localStorage.getItem('medic_web_session') || 'null'); } catch(e) { WEB_SESSION = null; }
+  if (WEB_SESSION && WEB_SESSION.tok) {
+    try {
+      const x = new XMLHttpRequest();
+      x.open('GET', '/api/web/me', false);
+      x.setRequestHeader('Authorization', 'Bearer ' + WEB_SESSION.tok);
+      x.send();
+      if (x.status === 200) {
+        const d = JSON.parse(x.responseText);
+        if (d && d.ok) { WEB_ME = d; WEB_SESSION.verified = !!d.verified; WEB_SESSION.email = d.email; }
+        if (d && d.ok && d.verified && d.subs) BOOT = {ok:true, uid:d.uid, tok:WEB_SESSION.tok, api:location.origin, subs:d.subs};
+      } else if (x.status === 401) {
+        WEB_SESSION = null; try { localStorage.removeItem('medic_web_session'); } catch(e) {}
+      }
+    } catch(e) { /* offline: the catalogue below still opens */ }
+  }
+  if (!BOOT) {
+    try {
+      const x = new XMLHttpRequest();
+      x.open('GET', '/api/web/boot', false);
+      x.send();
+      if (x.status === 200) { const d = JSON.parse(x.responseText); if (d && d.ok) SUBS_DATA = d.subs || null; }
+    } catch(e) {}
+  }
+}
 if (BOOT) SUBS_DATA = BOOT.subs || null;
 const AUTH_UID = _qs.get('uid') || (BOOT && String(BOOT.uid)) || (SUBS_DATA && SUBS_DATA.uid) || '';
 const AUTH_TOK = _qs.get('tok') || (BOOT && BOOT.tok) || (SUBS_DATA && SUBS_DATA.tok) || '';
 // An api= in the link (or in the subs= blob) is used only when it is this shop's own API: a link pointing the page
 // elsewhere would send the customer's token and typed account details there (audit, 26 Nov 2026).
 const _ownApi = a => (a && String(a).replace(/\/+$/, '') === BOT_API_DEFAULT) ? BOT_API_DEFAULT : '';
-const API_BASE = _ownApi(_qs.get('api')) || (BOOT && BOOT.api) || _ownApi(SUBS_DATA && SUBS_DATA.api) || '';
+const API_BASE = WEB_MODE ? location.origin
+  : (_ownApi(_qs.get('api')) || (BOOT && BOOT.api) || _ownApi(SUBS_DATA && SUBS_DATA.api) || '');
 // Admin-only: set when this is a '👁 Preview Shop as This Coworker' link,
 // so My Orders/purchase history can show THAT coworker's data too, not
 // just the catalog's preview pricing — see withAuth() below.
@@ -1952,6 +1987,7 @@ function renderOrders(){
 // being checked, or are approved and waiting for delivery; each has a ticket
 // button, since this tab (and a subscription's own page) is where tickets start.
 function renderPending(){
+  if(WEB_MODE){ webRenderPending(); return; }   // 🌐 the website's own list: orders, Pay, details forms
   const el=document.getElementById('pendingContent');
   if(!SUBS_DATA){
     el.innerHTML=`<div class="empty-sheet">
@@ -2089,6 +2125,7 @@ function copyOrderCredentials(){
 // A Shop opened from the menu button cannot use sendData, so they go over HTTP, and
 // the app closes so the customer sees the bot's message.
 async function botAction(payload){
+  if(WEB_MODE){ showToast('Not available on the website — contact us on WhatsApp or Telegram.'); return; }
   if(ordersUnavailableReason()){ try{ tg.sendData(JSON.stringify(payload)); }catch(e){ showToast('Please reopen the Shop and try again.'); } return; }
   try{
     const resp=await fetch(withAuth('/api/bot_action'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -2203,6 +2240,7 @@ function switchTab(name){
     if(ADMIN_EDIT) loadAdminDelivered(true); else renderOrders();
   }
   if(name==='pending'){ if(ADMIN_EDIT) renderAdminPending(); else renderPending(); }
+  if(WEB_MODE&&name==='subs'&&!(WEB_SESSION&&WEB_SESSION.verified)) webOpenAuth(WEB_SESSION?'account':'login','Log in to see your subscriptions.');
   window.scrollTo(0,0);
 }
 function openTg(url){
@@ -3700,6 +3738,7 @@ async function sendBookRequest(){
 }
 function goDetails(){
   if(!cartSize()){showToast('Add at least one item first');return;}
+  if(WEB_MODE&&!webCanOrder()) return;   // 🌐 log in (and confirm the email) first; the basket is kept
   const upProblem=uptodateAddonProblem(); if(upProblem){showToast(upProblem);return;}
   closeBasket();buildDetailForms();
   showPage('p2');document.getElementById('hdrTitle').textContent='Account Details';tg.MainButton.hide();window.scrollTo(0,0);
@@ -4805,7 +4844,7 @@ function buildPaymentPage(){
    {id:'app:Revolut',ico:'🔄',img:LOGOS.revolut,lbl:'Revolut',sub:'Card transfer'},
    {id:'app:TapTap Send',ico:'📲',img:LOGOS.taptap,lbl:'TapTap Send',sub:'Money transfer'},
    ...((appliedCreditsFlag||IS_COWORKER)?[]:[{id:'credits',ico:'🎁',lbl:'My Credits',sub:'Use earned credits'}]),
-  ].forEach(m=>{
+  ].filter(m=>!WEB_MODE||(m.id!=='stars'&&m.id!=='credits')).forEach(m=>{   // 🌐 no Stars, no credits on the website
     const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;
     const icoHtml=m.img?`<img src="${m.img}" class="pm-logo" loading="lazy" alt="">`:m.ico;
     d.innerHTML=`<div class="ico">${icoHtml}</div><div class="lbl">${m.lbl}</div><div class="sub">${m.sub}</div>`;
@@ -4820,18 +4859,25 @@ function buildPaymentPage(){
   }
   addSectionLabel('💱 Pay in your own currency');
   Object.keys(FLAGS).map(c=>({id:`country:${c}`,ico:FLAGS[c],lbl:c,sub:'Local transfer'}))
-    .concat([{id:'country_missing',ico:'🌐',lbl:'Not Listed?',sub:'Other countries'}])
+    .concat(WEB_MODE?[]:[{id:'country_missing',ico:'🌐',lbl:'Not Listed?',sub:'Other countries'}])
     .forEach(m=>{
       const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;
       d.innerHTML=`<div class="ico">${m.ico}</div><div class="lbl">${m.lbl}</div><div class="sub">${m.sub}</div>`;
       d.onclick=()=>selMethod(m.id,total);
       pmGrid.appendChild(d);
     });
+  if(WEB_MODE){   // 🌐 instead of "Not Listed?" (a Telegram chat with the admin)
+    const c=document.createElement('div'); c.className='web-contact-line'; c.style.cssText='grid-column:1/-1';
+    c.innerHTML=webContactHtml(); pmGrid.appendChild(c);
+  }
   const sc=document.getElementById('sumCard');
   sc.innerHTML=summaryRowsHtml('Total', total);
   // (state already reset at top of buildPaymentPage)
 }
 
+// The card and crypto instructions (also the website's Pay screen, webPayInstrHtml)
+function cardInstrHtml(total){ return `<div class="pdtl on">1. <a href="https://payments.suyool.com/pay/g401_MD" target="_blank" style="color:var(--teal2)">Open Payment Link ↗</a><br>2. "Pay online with your card"<br>3. From: your name · Amount: <strong>$${total.toFixed(2)}</strong> · Message: empty<br>4. Enter card details and complete</div>`; }
+function cryptoInstrHtml(total){ return `<div class="pdtl on"><strong>USDT BEP20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'0xefbab9265bb3a22492e4a100c27791da385eeb37')">0xefbab9265bb3a22492e4a100c27791da385eeb37</span><br><br><strong>USDT TRC20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF')">TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF</span><br><br><strong>BTC:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x')">18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x</span><br><br><strong>Bybit UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'65577310')">65577310</span><br><strong>OKX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'847060953866125494')">847060953866125494</span><br><strong>BingX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'10276647')">10276647</span><br><br>(Tap any address/UID to copy)<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`; }
 function selMethod(id,total){
   selPay=id; selCountry=null; selApp=null;
   document.querySelectorAll('.pm').forEach(c=>c.classList.toggle('sel',c.dataset.id===id));
@@ -4863,7 +4909,7 @@ function selMethod(id,total){
     det.innerHTML=`<div class="pdtl on">📒 <strong>Pay later</strong> — this order of <strong>$${total.toFixed(2)}</strong> is added to your account and settled with us afterwards. There is nothing to pay now, and delivery starts right away.</div>`;
     sub.textContent='Place order — pay later ✅'; sub.style.display='block';
   }else if(id==='card'){
-    det.innerHTML=`<div class="pdtl on">1. <a href="https://payments.suyool.com/pay/g401_MD" target="_blank" style="color:var(--teal2)">Open Payment Link ↗</a><br>2. "Pay online with your card"<br>3. From: your name · Amount: <strong>$${total.toFixed(2)}</strong> · Message: empty<br>4. Enter card details and complete</div>`;
+    det.innerHTML=cardInstrHtml(total);
     sub.textContent="I've Paid ✅"; sub.style.display='block';
   }else if(id==='paypal'){
     det.innerHTML=`<div class="pdtl on">1. <a href="https://www.paypal.com/ncp/payment/QA24N96VRQALU" target="_blank" style="color:var(--teal2)">Open Payment Link ↗</a><br>2. Enter the amount: <strong>$${total.toFixed(2)}</strong> USD<br>3. Pay with your PayPal balance, bank, card, or Venmo</div>`;
@@ -4877,7 +4923,7 @@ function selMethod(id,total){
     det.innerHTML=`<div class="sl" style="margin-top:0">Select your country</div><div class="cg">${OTHER_COUNTRIES.map(c=>`<div class="cb" data-oc="${c}" onclick="selOtherCountry('${c}')">${c}</div>`).join('')}</div><div id="ocDtl"></div>`;
     sub.style.display='none';
   }else if(id==='crypto'){
-    det.innerHTML=`<div class="pdtl on"><strong>USDT BEP20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'0xefbab9265bb3a22492e4a100c27791da385eeb37')">0xefbab9265bb3a22492e4a100c27791da385eeb37</span><br><br><strong>USDT TRC20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF')">TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF</span><br><br><strong>BTC:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x')">18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x</span><br><br><strong>Bybit UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'65577310')">65577310</span><br><strong>OKX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'847060953866125494')">847060953866125494</span><br><strong>BingX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'10276647')">10276647</span><br><br>(Tap any address/UID to copy)<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`;
+    det.innerHTML=cryptoInstrHtml(total);
     sub.textContent="I've Paid ✅"; sub.style.display='block';
   }else if(id.startsWith('app:')){
     const appName=id.slice(4);
@@ -4940,6 +4986,7 @@ let _submittingOrder=false;
 function submitOrder(){
   if(_submittingOrder) return;
   if(!selPay){showToast('Choose a payment method');return;}
+  if(WEB_MODE&&!webCanOrder()) return;
   let pay=selPay;
   if(selPay.startsWith('country:')) pay=selPay.slice(8);
   else if(selPay.startsWith('app:')) pay=selPay.slice(4);
@@ -4962,7 +5009,8 @@ function submitOrder(){
   }).then(r=>r.json().catch(()=>({ok:false,error:'Unexpected response from server.'})).then(j=>({status:r.status,body:j})))
     .then(({status,body})=>{
       if(body&&body.ok){
-        tg.close();
+        if(WEB_MODE){ _submittingOrder=false; if(sub){sub.textContent=prevLabel;sub.disabled=false;sub.style.opacity='1';} webAfterOrder(body.order_id); }
+        else tg.close();
       }else{
         // A 401 here means the signed token embedded in this page's link
         // no longer verifies — e.g. the bot's Telegram token was rotated
@@ -5023,7 +5071,7 @@ const ADS = [
     action: () => usePromoCode('BLACKFRIDAY26')
   }] : []),
   // Referral credits (16 Nov 2026): opens 🎁 How to get accounts for free, with the customer's link. Not for coworkers.
-  ...(IS_COWORKER ? [] : [{
+  ...((IS_COWORKER || WEB_MODE) ? [] : [{
     promo: true,
     kicker: 'Free credits',
     title: 'Invite friends, get subscriptions for free',
@@ -5722,6 +5770,339 @@ async function sendSheetFile(){
   catch(e){ m.style.color='#dc2626'; m.textContent=e.message; }
   finally{ btn.disabled=false; }
 }
+
+// ══ 🌐 The website (WEB_MODE, web shop slice 2, 2 Dec 2026) ══════════════════════════════════════════════════
+// Only runs when this page is served by the bot's own server as medicaccounts.app (window.__WEB__). Log in /
+// create an account / confirm the email / reset the password, a "Pay" screen with the receipt upload, the
+// customer's orders, and a form for account details still needed. Every text typed by someone else is shown with
+// textContent / escHtml only. No Telegram: no Stars, credits, referrals or book requests here.
+const WEB_SESSION_KEY='medic_web_session', WEB_CART_KEY='medic_web_cart';
+function webStore(k,v){ try{ if(v==null) localStorage.removeItem(k); else localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+function webVerified(){ return !!(WEB_SESSION&&WEB_SESSION.verified); }
+async function webApi(method,path,body){
+  const h={'Content-Type':'application/json'};
+  if(WEB_SESSION&&WEB_SESSION.tok) h.Authorization='Bearer '+WEB_SESSION.tok;
+  let r;
+  try{ r=await fetch('/api/web/'+path,{method,headers:h,body:body?JSON.stringify(body):undefined}); }
+  catch(e){ return {ok:false,error:'Network error — check your connection and try again.'}; }
+  const d=await r.json().catch(()=>({ok:false,error:'Unexpected answer from the server. Please try again.'}));
+  if(r.status===401&&WEB_SESSION&&path!=='login'&&path!=='verify'&&path!=='change_password'){ webStore(WEB_SESSION_KEY,null); }
+  d._status=r.status; return d;
+}
+function webContactHtml(){
+  const t=(WEB&&WEB.telegram)||'', w=(WEB&&WEB.whatsapp)||'';
+  const tl=t?'<a href="'+escHtml(t)+'" target="_blank" rel="noopener" style="color:var(--teal2);font-weight:700">Telegram</a>':'';
+  const wl=w?'<a href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener" style="color:var(--teal2);font-weight:700">WhatsApp</a>':'';
+  return '<div style="font-size:12.5px;color:var(--hint);margin:10px 2px 4px;line-height:1.5">Need another local payment method? Contact us on '
+    +[tl,wl].filter(Boolean).join(' or ')+'.</div>';
+}
+// Keeps the basket across the reload that follows a login.
+function webSaveCart(){ webStore(WEB_CART_KEY,{cart,upSaved:(typeof upSaved!=='undefined'?upSaved:[])}); }
+function webRestoreCart(){
+  let saved=null; try{ saved=JSON.parse(localStorage.getItem(WEB_CART_KEY)||'null'); }catch(e){}
+  webStore(WEB_CART_KEY,null);
+  if(!saved||!saved.cart) return;
+  Object.entries(saved.cart).forEach(([id,i])=>{ for(let q=0;q<Math.min(+i.qty||0,MAX_QTY);q++) if(IMAP[id]&&!REMOVED_IDS.has(id)) addItem(id); });
+  if(Array.isArray(saved.upSaved)){ upSaved=saved.upSaved.filter(s=>s&&IMAP[s.plan]); try{ paintUpRows(); }catch(e){} }
+}
+function webLoggedIn(d){   // a session from /login or /reset: kept, then the page reloads with this customer's data
+  WEB_SESSION={uid:d.uid,tok:d.tok,email:d.email,verified:!!d.verified};
+  webStore(WEB_SESSION_KEY,WEB_SESSION); webSaveCart();
+  try{ history.replaceState(null,'',location.pathname); }catch(e){}
+  location.reload();
+}
+// ── the account sheet: login, register, forgot, reset, verify, account ──
+let webAuthView='login', webAuthToken='', webAuthNote='';
+function webOpenAuth(view,note){ ['webPayOverlay','webDetOverlay'].forEach(i=>{ const o=document.getElementById(i); if(o) o.classList.remove('on'); }); webAuthView=view||'login'; webAuthNote=note||''; webDrawAuth(); document.getElementById('webAuthOverlay').classList.add('on'); }
+function webCloseAuth(){ document.getElementById('webAuthOverlay').classList.remove('on'); }
+function webField(id,label,type,ac){ return '<label for="'+id+'" style="display:block;font-size:12px;color:var(--hint);margin:8px 2px 4px">'+label+'</label><input id="'+id+'" class="cw-input" type="'+type+'" autocomplete="'+(ac||'off')+'" spellcheck="false">'; }
+function webMsg(t,ok){ const m=document.getElementById('webAuthMsg'); if(m){ m.style.color=ok?'#16a34a':'#dc2626'; m.textContent=t||''; } }
+function webLink(view,text){ return '<a href="#" onclick="event.preventDefault();webOpenAuth(\''+view+'\')" style="color:var(--teal2);font-weight:600">'+text+'</a>'; }
+function webDrawAuth(){
+  const titles={login:'Log in',register:'Create an account',forgot:'Forgot your password?',reset:'Choose a new password',
+    verify:'Confirm your email',sent:'Check your inbox',account:'My account'};
+  document.getElementById('webAuthTitle').textContent=titles[webAuthView]||'';
+  const b=document.getElementById('webAuthBody');
+  const note=webAuthNote?'<div class="web-note" style="font-size:13px;margin-bottom:6px"></div>':'';
+  let h='';
+  if(webAuthView==='login'){
+    h=note+webField('waEmail','Email','email','username')+webField('waPass','Password','password','current-password')
+      +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="waGo">Log in</button>'
+      +'<div style="font-size:13px;margin-top:12px;line-height:1.9">New here? '+webLink('register','Create an account')+'<br>'+webLink('forgot','Forgot your password?')+'</div>';
+  }else if(webAuthView==='register'){
+    h=note+webField('waEmail','Email','email','email')+webField('waPass','Password (at least 8 characters)','password','new-password')
+      +webField('waName','Your name (optional)','text','name')+webField('waWa','WhatsApp number with country code (optional)','tel','tel')
+      +'<input id="waHp" type="text" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px;width:1px;height:1px" aria-hidden="true">'
+      +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="waGo">Create account</button>'
+      +'<div style="font-size:13px;margin-top:12px">Already have an account? '+webLink('login','Log in')+'</div>';
+  }else if(webAuthView==='forgot'){
+    h=note+webField('waEmail','Email','email','email')+'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="waGo">Send me a link</button>'
+      +'<div style="font-size:13px;margin-top:12px">'+webLink('login','Back to log in')+'</div>';
+  }else if(webAuthView==='reset'){
+    h=webField('waPass','New password (at least 8 characters)','password','new-password')+webField('waPass2','New password again','password','new-password')
+      +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="waGo">Save the new password</button>';
+  }else if(webAuthView==='verify'){
+    h='<div style="font-size:13px;margin-bottom:4px">To confirm your email, enter the password you chose for this account.</div>'
+      +webField('waEmail','Email','email','username')+webField('waPass','Password','password','current-password')
+      +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="waGo">Confirm and log in</button>'
+      +'<div style="font-size:13px;margin-top:12px">Didn\'t create this account, or forgot the password? '+webLink('forgot','Set a new password')+'</div>';
+  }else if(webAuthView==='sent'){
+    h='<div class="web-note" style="font-size:14px;line-height:1.6;margin-bottom:12px"></div><div style="font-size:12.5px;color:var(--hint);margin-bottom:12px">Not there after a few minutes? Check your spam folder.</div><button class="btn sec" onclick="webCloseAuth()">Close</button>';
+  }else if(webAuthView==='account'){
+    const v=webVerified();
+    h=note+'<div style="font-size:14px;margin-bottom:6px">Logged in as <strong id="waMe"></strong></div>'
+      +(v?'<div style="font-size:12.5px;color:#16a34a;margin-bottom:12px">✅ Email confirmed</div>'
+         :'<div style="font-size:13px;line-height:1.6;margin-bottom:10px">📧 Confirm your email to order: open the link we emailed you.</div><button class="btn" id="waResend" style="margin-bottom:10px">Send the link again</button>')
+      +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:4px 2px"></div>'
+      +'<button class="btn sec" id="waOut" style="margin-bottom:8px">Log out</button><button class="btn sec" id="waOutAll">Log out on every device</button>';
+  }
+  b.innerHTML=h;
+  const n=b.querySelector('.web-note'); if(n) n.textContent=webAuthNote;
+  const me=document.getElementById('waMe'); if(me) me.textContent=(WEB_SESSION&&WEB_SESSION.email)||'';
+  const go=document.getElementById('waGo'); if(go) go.onclick=webAuthSubmit;
+  b.querySelectorAll('input').forEach(i=>i.addEventListener('keydown',e=>{ if(e.key==='Enter'&&go){ e.preventDefault(); go.click(); } }));
+  const rs=document.getElementById('waResend'); if(rs) rs.onclick=async()=>{ rs.disabled=true; const d=await webApi('POST','resend_verification',{}); webMsg(d.message||d.error,d.ok); rs.disabled=false; };
+  const o1=document.getElementById('waOut'); if(o1) o1.onclick=()=>webLogout(false);
+  const o2=document.getElementById('waOutAll'); if(o2) o2.onclick=()=>webLogout(true);
+}
+const webVal=id=>{ const e=document.getElementById(id); return e?e.value:''; };
+async function webAuthSubmit(){
+  const go=document.getElementById('waGo'); if(go.disabled) return;
+  const email=webVal('waEmail').trim(), pass=webVal('waPass');
+  go.disabled=true; webMsg('');
+  try{
+    if(webAuthView==='login'){
+      const d=await webApi('POST','login',{email,password:pass});
+      if(d.ok) return webLoggedIn(d);
+      webMsg(d.error);
+    }else if(webAuthView==='register'){
+      const d=await webApi('POST','register',{email,password:pass,name:webVal('waName').trim(),whatsapp:webVal('waWa').trim(),hp:webVal('waHp')});
+      if(d.ok){ webAuthNote=d.message; webAuthView='sent'; return webDrawAuth(); }
+      webMsg(d.error);
+    }else if(webAuthView==='forgot'){
+      const d=await webApi('POST','forgot',{email});
+      if(d.ok){ webAuthNote=d.message; webAuthView='sent'; return webDrawAuth(); }
+      webMsg(d.error);
+    }else if(webAuthView==='reset'){
+      if(pass!==webVal('waPass2')){ webMsg('The two passwords are not the same.'); return; }
+      const d=await webApi('POST','reset',{token:webAuthToken,password:pass});
+      if(d.ok) return webLoggedIn(d);
+      webMsg(d.error);
+    }else if(webAuthView==='verify'){
+      const d=await webApi('POST','verify',{token:webAuthToken,password:pass});
+      if(!d.ok){ webMsg(d.error); return; }
+      webMsg('✅ Email confirmed. Logging you in…',true);
+      const l=await webApi('POST','login',{email:email||d.email,password:pass});
+      if(l.ok) return webLoggedIn(l);
+      webAuthView='login'; webAuthNote='✅ Your email is confirmed. Log in with your password.'; webDrawAuth();
+    }
+  }finally{ const g=document.getElementById('waGo'); if(g) g.disabled=false; }
+}
+async function webLogout(all){
+  await webApi('POST','logout',all?{all:true}:{});
+  webStore(WEB_SESSION_KEY,null); WEB_SESSION=null;
+  try{ history.replaceState(null,'',location.pathname); }catch(e){}
+  location.reload();
+}
+function webCanOrder(){
+  if(!WEB_SESSION){ webSaveCart(); webOpenAuth('login','Log in or create an account to place your order. Your basket is kept.'); return false; }
+  if(!webVerified()){ webOpenAuth('account','Confirm your email address before ordering.'); return false; }
+  return true;
+}
+// ── the Pay screen: instructions, payer's name, receipt upload ──
+function webPayInstrHtml(method,total){
+  if(method==='card') return cardInstrHtml(total);
+  if(method==='Cryptocurrency'||method==='crypto') return cryptoInstrHtml(total);
+  if(USA_APPS[method]) return '<div class="pdtl on">'+USA_APPS[method]+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
+  if(FLAGS[method]) return '<div class="pdtl on">'+payInstr(method,total)+'</div>';
+  return '<div class="pdtl on">Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
+}
+let webPayOrder=null, webPayFiles=[];
+function webAfterOrder(orderId){
+  try{ closePmDetail(); }catch(e){}
+  appliedDiscountCode=''; appliedDiscountPct=0; appliedDiscountItems=null;
+  const di=document.getElementById('discountInput'); if(di) di.value='';
+  const dm=document.getElementById('discountMsg'); if(dm) dm.textContent='';
+  cart={}; try{ upSaved=[]; }catch(e){}
+  syncBasket(); try{ drawUpConfigurator(); }catch(e){}
+  webStore(WEB_CART_KEY,null);
+  document.querySelectorAll('.add-btn.in,[id^="ab-"].in').forEach(b=>{ b.classList.remove('in'); });
+  switchTab('pending');
+  webOpenPay(orderId);
+}
+async function webOpenPay(orderId){
+  webPayOrder=null; webPayFiles=[];
+  const ov=document.getElementById('webPayOverlay'), b=document.getElementById('webPayBody');
+  document.getElementById('webPayTitle').textContent='Order #'+(+orderId);
+  b.innerHTML='<div class="t-meta">Loading…</div>'; ov.classList.add('on');
+  const d=await webApi('GET','order?order_id='+encodeURIComponent(orderId));
+  if(!d.ok){ b.textContent=d.error||'Could not load the order.'; return; }
+  const o=webPayOrder=d.order;
+  const local=(o.local_currency&&o.local_currency!=='USD')?' ('+o.local_amount.toLocaleString()+' '+o.local_currency+')':'';
+  let h='<div class="card" style="margin-bottom:10px"><div id="wpItems" style="font-size:13px;line-height:1.6"></div>'
+    +'<div class="sumrow" style="margin-top:6px"><div>Total</div><div class="r">$'+o.total.toFixed(2)+escHtml(local)+'</div></div></div>'
+    +'<div style="font-size:13px;margin-bottom:10px">Status: <strong id="wpStatus"></strong></div>';
+  if(o.can_pay){
+    h+='<div class="sl" style="margin-top:4px">1. Pay</div>'+webPayInstrHtml(o.payment_method,o.total)
+      +'<div class="sl">2. Upload your receipt</div>'
+      +webField('wpName','Full name of the person who paid','text','name')
+      +'<input id="wpFile" type="file" accept="image/*,application/pdf" multiple style="margin:10px 0;font-size:13px;max-width:100%">'
+      +'<div id="wpList" style="font-size:12.5px;color:var(--hint);margin-bottom:6px"></div>'
+      +'<div style="font-size:12px;color:var(--hint);margin-bottom:8px">Photos or PDF, up to '+((WEB&&WEB.receipt_max_files)||5)+' files. The receipt should show the amount and a transaction reference.</div>'
+      +'<div id="wpMsg" class="t-meta" style="min-height:18px;margin:4px 2px"></div><button class="btn" id="wpGo">Submit receipt</button>';
+  }
+  if((o.missing_details||[]).length) h+='<button class="tk-btn" style="margin-top:10px" onclick="webCloseOverlay(\'webPayOverlay\');switchTab(\'pending\')">✍️ Account details still needed — fill them in</button>';
+  h+=webContactHtml().replace('Need another local payment method? ','Questions? ');
+  b.innerHTML=h;
+  document.getElementById('wpItems').innerHTML=o.items.map(i=>'<div>'+escHtml(String(i))+'</div>').join('');
+  document.getElementById('wpStatus').textContent=o.status_text;
+  const f=document.getElementById('wpFile'); if(f) f.onchange=webPickFiles;
+  const g=document.getElementById('wpGo'); if(g) g.onclick=webSubmitReceipt;
+}
+function webCloseOverlay(id){ document.getElementById(id).classList.remove('on'); }
+function webB64(buf){ let s=''; const a=new Uint8Array(buf); for(let i=0;i<a.length;i+=0x8000) s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000)); return btoa(s); }
+// A photo is redrawn as a JPEG of at most 2000 px (smaller upload, no location data, iPhone HEIC turned into JPEG
+// where the browser can open it); a PDF is sent as it is.
+function webShrink(file){
+  return new Promise(res=>{
+    const url=URL.createObjectURL(file), img=new Image();
+    img.onload=()=>{
+      const k=Math.min(1,2000/Math.max(img.naturalWidth,img.naturalHeight)), c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(img.naturalWidth*k)); c.height=Math.max(1,Math.round(img.naturalHeight*k));
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(url);
+      c.toBlob(b=>res(b),'image/jpeg',0.85);
+    };
+    img.onerror=()=>{ URL.revokeObjectURL(url); res(null); };
+    img.src=url;
+  });
+}
+async function webPickFiles(e){
+  const maxN=(WEB&&WEB.receipt_max_files)||5, maxB=((WEB&&WEB.receipt_max_mb)||10)*1024*1024;
+  const msg=document.getElementById('wpMsg'); msg.textContent=''; msg.style.color='#dc2626';
+  for(const file of Array.from(e.target.files||[])){
+    if(webPayFiles.length>=maxN){ msg.textContent='At most '+maxN+' files.'; break; }
+    const isPdf=file.type==='application/pdf'||/\.pdf$/i.test(file.name);
+    let blob=isPdf?file:await webShrink(file);
+    if(!blob&&/^image\/(jpeg|png|webp)$/.test(file.type)) blob=file;
+    if(!blob){ msg.textContent=file.name+": this picture can't be opened. Send a JPG or PNG screenshot, or a PDF."; continue; }
+    if(blob.size>maxB){ msg.textContent=file.name+' is too large (at most '+(maxB/1048576)+' MB).'; continue; }
+    webPayFiles.push({name:file.name, data:webB64(await blob.arrayBuffer())});
+  }
+  e.target.value='';
+  const l=document.getElementById('wpList');
+  l.innerHTML=webPayFiles.map((f,i)=>'<div>📎 <span class="wpf"></span> <a href="#" onclick="event.preventDefault();webPayFiles.splice('+i+',1);webPickFiles({target:{files:[]}})" style="color:#dc2626">remove</a></div>').join('');
+  l.querySelectorAll('.wpf').forEach((s,i)=>s.textContent=webPayFiles[i].name);
+}
+async function webSubmitReceipt(){
+  const g=document.getElementById('wpGo'), msg=document.getElementById('wpMsg');
+  const name=webVal('wpName').trim();
+  msg.style.color='#dc2626';
+  if(name.length<2){ msg.textContent='Enter the full name of the person who paid.'; return; }
+  if(!webPayFiles.length){ msg.textContent='Choose a photo or PDF of your receipt.'; return; }
+  g.disabled=true; g.textContent='Uploading…'; msg.textContent='';
+  const d=await webApi('POST','receipt',{order_id:webPayOrder.order_id,payer_name:name,receipts:webPayFiles.map(f=>({data:f.data}))});
+  g.disabled=false; g.textContent='Submit receipt';
+  if(!d.ok){ msg.textContent=d.error||'The upload failed. Please try again.'; return; }
+  webPayFiles=[];
+  document.getElementById('webPayBody').innerHTML='<div style="font-size:15px;line-height:1.6;margin-bottom:10px">✅ Receipt received for order #'+(+d.order_id)
+    +'.<br>We\'re checking your payment now and will email you when it is confirmed.</div>'
+    +((d.missing_details||[]).length?'<div style="font-size:13px;margin-bottom:10px">✍️ We still need account details for this order: fill them in under Pending Orders.</div>':'')
+    +'<button class="btn" onclick="webCloseOverlay(\'webPayOverlay\');switchTab(\'pending\')">See my orders</button>';
+  renderPending();
+}
+// ── Pending Orders on the website: every order with its status, Pay, and the details still needed ──
+let webNeed=[];
+async function webRenderPending(){
+  const el=document.getElementById('pendingContent');
+  if(!WEB_SESSION){ el.innerHTML='<div class="empty-sheet"><div class="eico">🔐</div><div style="font-size:14px;font-weight:600;margin-bottom:10px">Log in to see your orders</div><button class="btn" onclick="webOpenAuth(\'login\')">Log in</button></div>'; return; }
+  if(!webVerified()){ el.innerHTML='<div class="empty-sheet"><div class="eico">📧</div><div style="font-size:14px;font-weight:600;margin-bottom:10px">Confirm your email to order</div><button class="btn" onclick="webOpenAuth(\'account\')">My account</button></div>'; return; }
+  el.innerHTML='<div class="t-meta" style="padding:12px">Loading…</div>';
+  const d=await webApi('GET','orders');
+  if(!d.ok){ el.textContent=d.error||'Could not load your orders.'; return; }
+  webNeed=d.need_details||[];
+  if(!d.orders.length){ el.innerHTML='<div class="empty-sheet"><div class="eico">🛍</div><div style="font-size:14px;font-weight:600">No orders yet</div></div>'; return; }
+  el.innerHTML=d.orders.map((o,k)=>{
+    const need=webNeed.map((n,i)=>[n,i]).filter(([n])=>n.order_id===o.order_id);
+    return '<div class="sub-row no-tap" style="flex-direction:column;align-items:stretch;gap:6px;padding:12px 15px">'
+      +'<div style="display:flex;justify-content:space-between;gap:8px"><strong>Order #'+(+o.order_id)+'</strong><span>$'+o.total.toFixed(2)+'</span></div>'
+      +'<div class="sub-meta wo-items" data-k="'+k+'"></div><div class="sub-meta" style="font-weight:600" data-st="'+k+'"></div>'
+      +(o.can_pay?'<button class="pend-action teal" onclick="webOpenPay('+(+o.order_id)+')">💳 Pay / upload receipt →</button>':'')
+      +need.map(([n,i])=>n.imd_retry
+        ?'<button class="tk-btn" onclick="webOpenDetails('+i+')">✍️ Did we ask you for other iMD details? Send them</button>'
+        :'<button class="pend-action" onclick="webOpenDetails('+i+')">✍️ '+(n.asked_again?'Send your details again':'Fill in your account details')+' — <span class="wn" data-i="'+i+'"></span></button>').join('')
+      +'</div>';
+  }).join('');
+  d.orders.forEach((o,k)=>{ const it=el.querySelector('[data-k="'+k+'"]'); if(it) it.textContent=o.items.join(', '); const st=el.querySelector('[data-st="'+k+'"]'); if(st) st.textContent=o.status_text; });
+  el.querySelectorAll('.wn').forEach(s=>{ const n=webNeed[+s.dataset.i]; s.textContent=n?n.name:''; });
+}
+// The details form: the very same form and checks as the Mini App's checkout (makeDetailBlock, validateDetails).
+let webDetEntry=null;
+function webOpenDetails(i){
+  const n=webNeed[i]; if(!n) return; webDetEntry=n;
+  const ov=document.getElementById('webDetOverlay'), b=document.getElementById('webDetBody');
+  document.getElementById('webDetTitle').textContent='Account details — order #'+(+n.order_id);
+  b.innerHTML='';
+  const blk=makeDetailBlock(n.item_id,n.name,'',900+i);
+  blk.querySelectorAll('.rm,.ptag').forEach(x=>x.remove());
+  b.appendChild(blk);
+  if(n.account_type){
+    const btns=blk.querySelectorAll('.tbtn'); const want=n.account_type==='renew'?btns[1]:btns[0];
+    if(want) want.click(); const t=blk.querySelector('.toggle'); if(t) t.style.display='none';
+  }
+  const tail=document.createElement('div');
+  tail.innerHTML='<div id="wdMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="wdGo">Send details</button>';
+  b.appendChild(tail);
+  document.getElementById('wdGo').onclick=webSendDetails;
+  ov.classList.add('on');
+}
+async function webSendDetails(){
+  const b=document.getElementById('webDetBody'), msg=document.getElementById('wdMsg'), g=document.getElementById('wdGo');
+  if(!validateDetails(b)) return;
+  const e=collectDetails(b)[0]||{}; const fields={};
+  Object.keys(e).forEach(k=>{ if(!['id','account_type','with_plan','with_unit'].includes(k)) fields[k]=e[k]; });
+  g.disabled=true;
+  const d=await webApi('POST','unit_details',{fulfilment_id:webDetEntry.fulfilment_id,account_type:e.account_type||'new',fields});
+  g.disabled=false;
+  msg.style.color=d.ok?'#16a34a':'#dc2626'; msg.textContent=d.ok?d.message:(d.error||'Please try again.');
+  if(d.ok){ g.style.display='none'; renderPending(); }
+}
+// ── page set-up for the website ──
+function webInit(){
+  const add=html=>{ const w=document.createElement('div'); w.innerHTML=html; document.body.appendChild(w.firstElementChild); };
+  const sheet=(id,title)=>'<div class="overlay" id="'+id+'Overlay" onclick="if(event.target===this)webCloseOverlay(\''+id+'Overlay\')"><div class="sheet"><div class="sheet-handle"></div>'
+    +'<div class="sheet-title" id="'+id+'Title">'+title+'</div><div id="'+id+'Body" style="padding:6px 15px 22px;max-height:78vh;overflow-y:auto"></div></div></div>';
+  add(sheet('webAuth','')); add(sheet('webPay','Pay')); add(sheet('webDet','Account details'));
+  document.title='Medic Accounts';
+  // header: the account button instead of credits; no book requests, referrals or Telegram-only rows
+  const cr=document.querySelector('.credits-btn'); if(cr) cr.remove();
+  const icons=document.querySelector('.hdr-icons');
+  if(icons){ const a=document.createElement('button'); a.className='ico-btn'; a.id='webAccBtn';
+    a.title=WEB_SESSION?'My account':'Log in'; a.textContent=WEB_SESSION?'👤':'🔐';
+    a.onclick=()=>webOpenAuth(WEB_SESSION?'account':'login'); icons.insertBefore(a,icons.firstChild); }
+  document.querySelectorAll('.book-btn,#freeRow').forEach(x=>x.style.display='none');
+  document.querySelectorAll('#pContact .contact-row').forEach(r=>{ if(/t\.me\//.test(r.getAttribute('onclick')||'')) r.style.display='none'; });
+  const pc=document.getElementById('pContact');
+  if(pc){
+    const box=document.createElement('div');
+    const t=(WEB&&WEB.telegram)||'', w=(WEB&&WEB.whatsapp)||'';
+    box.innerHTML=(w?'<a class="contact-row" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="ci-i">💬</span><span class="ci-t"><div class="ci-n">WhatsApp</div><div class="ci-s">Chat with our team</div></span><span class="ci-c">›</span></a>':'')
+      +(t?'<a class="contact-row" href="'+escHtml(t)+'" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="ci-i">✈️</span><span class="ci-t"><div class="ci-n">Telegram</div><div class="ci-s">Our support chat</div></span><span class="ci-c">›</span></a>':'');
+    pc.insertBefore(box,pc.children[1]||null);
+  }
+  if(!webRoute()&&WEB_SESSION&&!webVerified()) webOpenAuth('account','Confirm your email address to order: open the link we emailed you.');
+  window.addEventListener('hashchange',webRoute);
+  webRestoreCart();
+}
+// Links from our emails: #verify=…, #reset=…, #login, #forgot, #register (the token leaves the address bar at once).
+function webRoute(){
+  const hsh=location.hash||'', m=hsh.match(/^#(verify|reset)=([A-Za-z0-9_-]{43})$/);
+  if(m){ webAuthToken=m[2]; webOpenAuth(m[1]); }
+  else if(/^#(login|forgot|register)$/.test(hsh)) webOpenAuth(hsh.slice(1));
+  else return false;
+  try{ history.replaceState(null,'',location.pathname); }catch(e){}
+  return true;
+}
+if(WEB_MODE){ try{ webInit(); }catch(e){ console.error(e); } }
 </script>
 </body>
 </html>

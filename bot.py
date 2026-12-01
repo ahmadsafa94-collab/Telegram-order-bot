@@ -13651,6 +13651,16 @@ _WEB_TOO_MANY = "Too many attempts. Please wait a while and try again."
 _WEB_BAD_LOGIN = "Email or password is incorrect."
 
 
+def _web_same_origin(request, origin: str) -> bool:
+    """The website's own page calling its API (served from this app, slice 2): the Origin's host is this request's
+    Host (any of the service's domains). Another site's page always sends its own Origin, so it never matches."""
+    from urllib.parse import urlsplit
+    try:
+        return bool(origin) and urlsplit(origin).netloc.lower() == (request.host or "").lower()
+    except ValueError:
+        return False
+
+
 def _web_headers(request) -> dict:
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                "Vary": "Origin"}
@@ -14013,7 +14023,7 @@ async def http_web_api(request):
     if not methods:
         raise web.HTTPNotFound()
     origin = request.headers.get("Origin")
-    if origin and origin.rstrip("/") not in _web_allowed_origins():
+    if origin and origin.rstrip("/") not in _web_allowed_origins() and not _web_same_origin(request, origin):
         return web.json_response({"ok": False, "error": "Forbidden"}, status=403,
                                  headers={"Cache-Control": "no-store", "Vary": "Origin"})
     if request.method == "OPTIONS":
