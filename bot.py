@@ -13794,7 +13794,8 @@ async def web_reset(request):
         raise _WebError(400, expired)
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
-    db_web_set_password(account_id, pw_hash)
+    db_web_set_password(account_id, pw_hash)   # also ends a lockout
+    _WEB_RATE.pop(f"loginfail:{account['email']}", None)
     db_web_mark_verified(account_id)      # the link came to that mailbox, so the email is confirmed too
     db_web_delete_sessions(account_id)
     _web_send_auth_email(account["email"], *_web_email_text("changed"))
