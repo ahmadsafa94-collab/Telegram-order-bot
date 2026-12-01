@@ -12781,6 +12781,7 @@ class ChatLoggingRequest(HTTPXRequest):
 # No web ordering yet (slice 2): /api/submit_order, /api/request_book and /api/bot_action refuse web ids.
 # ------------------------------------------------------------------
 import contextvars  # noqa: E402
+import weakref  # noqa: E402
 import collections  # noqa: E402
 from contextlib import contextmanager  # noqa: E402
 
@@ -13195,13 +13196,33 @@ def customer_label(user_id, username=None) -> str:
 _WEB_EVENT = contextvars.ContextVar("web_event", default=("message", None))
 
 
+def _web_task_ref():
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    return weakref.ref(task) if task is not None else None
+
+
 @contextmanager
 def web_event(kind: str, order_id=None):
-    reset = _WEB_EVENT.set((kind, order_id))
+    """The kind and order of what is sent to a web customer inside this block. It applies to sends of the task that
+    set it only (final review, 2 Dec 2026): a task or a job-queue job started inside the block inherits the context
+    variable (the scheduler's timers would then carry it into every later job), and its sends are plain messages."""
+    reset = _WEB_EVENT.set((kind, order_id, _web_task_ref()))
     try:
         yield
     finally:
         _WEB_EVENT.reset(reset)
+
+
+def _web_event_now() -> tuple:
+    kind, order_id, *owner = _WEB_EVENT.get()
+    if owner:
+        mine = _web_task_ref()
+        if (owner[0]() if owner[0] is not None else None) is not (mine() if mine is not None else None):
+            return "message", None
+    return kind, order_id
 
 
 _WEB_MEDIA = {"sendPhoto": ("[photo]", "photo"), "sendDocument": ("[file]", "document"),
@@ -13228,7 +13249,7 @@ def _web_plain(text, parse_mode=None) -> str:
 
 
 def db_web_outbox_add(user_id: int, method: str, body: str, buttons=None, email_state: str = "queued") -> int:
-    kind, order_id = _WEB_EVENT.get()
+    kind, order_id = _web_event_now()
     if kind in _WEB_SITE_ONLY_KINDS:
         email_state = "none"   # kept (the record, slice 3's inbox), never emailed: e.g. the chat texts of a web checkout
     conn = _web_db()
@@ -13784,16 +13805,24 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
         ok, err = result["ok"], result["error"]
         tries = max(r["email_tries"] or 0 for r in items) + 1
         conn = _web_db()
+        # A message edited while its email was on the way (✏️ Edit delivery during the send) keeps waiting with its
+        # new text: only a row whose text is still the one that was sent is marked (final review, 2 Dec 2026).
         if ok:
-            conn.execute(f"UPDATE web_outbox SET email_state = 'sent', email_sent_at = ?, email_tries = ?, "
-                         f"email_error = NULL WHERE id IN ({marks})", (_web_now(), tries, *ids))
+            now_sent = _web_now()
+            for r in items:
+                conn.execute("UPDATE web_outbox SET email_state = CASE WHEN body IS ? THEN 'sent' ELSE email_state END, "
+                             "email_tries = CASE WHEN body IS ? THEN ? ELSE email_tries END, email_sent_at = ?, "
+                             "email_error = NULL WHERE id = ?", (r["body"], r["body"], tries, now_sent, r["id"]))
+            conn.commit()
             _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
             logger.info("web: emailed %s%s to %s (%d message(s))", kind, f" of order #{order_id}" if order_id else "",
                         _web_mask_email(account["email"]), len(ids))
             sent += 1
         elif tries >= WEB_EMAIL_MAX_TRIES or not _web_email_transient(result):
-            conn.execute(f"UPDATE web_outbox SET email_state = 'failed', email_tries = ?, email_error = ? "
-                         f"WHERE id IN ({marks})", (tries, (err or "")[:300], *ids))
+            for r in items:
+                conn.execute("UPDATE web_outbox SET email_state = 'failed', email_tries = ?, email_error = ? "
+                             "WHERE id = ? AND body IS ?", (tries, (err or "")[:300], r["id"], r["body"]))
+            conn.commit()   # before the admin is told: no write lock on the shop's DB during a Telegram call
             _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
             logger.warning("web: the %s email to %s failed for good after %d tr%s (%s)", kind,
                            _web_mask_email(account["email"]), tries, "y" if tries == 1 else "ies", (err or "")[:120])
@@ -16902,8 +16931,10 @@ async def http_clear_unpaid(request):
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if is_web_user(user_id):   # 🌐 never an order whose receipt is being checked (slice 3, same rule as ✖️ Cancel)
         conn = sqlite3.connect(DB_PATH)
+        busy = [int(o) for o in _WEB_RECEIPT_BUSY]   # nor one whose receipt is being uploaded right now
         count = conn.execute("UPDATE orders SET status = 'cancelled' WHERE user_id = ? AND status IN "
-                             "('awaiting_payment', 'awaiting_receipt')", (user_id,)).rowcount
+                             f"('awaiting_payment', 'awaiting_receipt') AND id NOT IN ({','.join('?' * len(busy))})",
+                             (user_id, *busy)).rowcount
         conn.commit()
         conn.close()
         return web.json_response({"ok": True, "count": count}, headers=headers)
