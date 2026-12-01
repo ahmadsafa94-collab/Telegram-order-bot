@@ -12865,6 +12865,40 @@ def _web_mask_email(email) -> str:
     return (local[:1] or "") + "***@" + domain
 
 
+def _web_account_email(account):
+    """The account's email address, or None (a Telegram-only account has none; slice P, 1–2 Dec 2026). Every reader
+    of web_accounts.email goes through this or _web_account_label."""
+    if not account:
+        return None
+    email = account.get("email") if isinstance(account, dict) else account["email"]
+    return email if isinstance(email, str) and "@" in email else None
+
+
+def _web_account_label(account) -> str:
+    """How the admin sees a web account: '🌐 a@b.com', or '🌐 @name (ID: n)' / '🌐 web #n' without an email."""
+    email = _web_account_email(account)
+    if email:
+        return f"🌐 {email}"
+    if not account:
+        return "🌐 web customer"
+    user_id = account["user_id"]
+    if not is_web_user(user_id):
+        name = account.get("tg_username") if isinstance(account, dict) else None
+        return f"🌐 @{name} (ID: {user_id})" if name else f"🌐 ID: {user_id}"
+    return f"🌐 web #{int(user_id) - WEB_UID_BASE}"
+
+
+def _web_account_trusted(account) -> bool:
+    """May this account order (slice P): its email was verified (an email link, or Google's email_verified), or
+    (slice T) it logged in with Telegram as the id it has."""
+    if not account:
+        return False
+    if account["email_verified_at"]:
+        return True
+    tg_id = account.get("tg_id") if isinstance(account, dict) else None
+    return bool(tg_id) and tg_id == account["user_id"]
+
+
 def _web_norm_email(value):
     if not isinstance(value, str):
         return None
@@ -12966,16 +13000,86 @@ async def _web_dummy_check(password) -> None:
 
 # --- database ------------------------------------------------------------------------------------------------
 
+# web_accounts (login providers, slice P, 1–2 Dec 2026): email and pw_hash may be NULL (a Google-only account has no
+# password; a Telegram-only one, slice T, will have neither). One row = one customer on the web, several ways to log in:
+# email + password, Google (google_sub, the key; never the email), Telegram (tg_id, slice T).
+_WEB_ACCOUNTS_COLS = (
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE, pw_hash TEXT, "
+    "user_id INTEGER NOT NULL UNIQUE, email_verified_at TEXT, created_at TEXT NOT NULL, last_login_at TEXT, "
+    "pw_changed_at TEXT, name TEXT, whatsapp TEXT, lang TEXT DEFAULT 'en', failed_logins INTEGER DEFAULT 0, "
+    "locked_until TEXT, notify_email INTEGER DEFAULT 1, status TEXT DEFAULT 'active', "
+    "tg_id INTEGER, tg_username TEXT, tg_name TEXT, tg_linked_at TEXT, tg_reachable_at TEXT, "
+    "google_sub TEXT, google_email TEXT, google_linked_at TEXT")
+_WEB_ACCOUNTS_NEW = (("tg_id", "INTEGER"), ("tg_username", "TEXT"), ("tg_name", "TEXT"), ("tg_linked_at", "TEXT"),
+                     ("tg_reachable_at", "TEXT"), ("google_sub", "TEXT"), ("google_email", "TEXT"),
+                     ("google_linked_at", "TEXT"))
+
+
+def _web_accounts_migrate(conn) -> bool:
+    """Once: rebuilds web_accounts so email and pw_hash may be NULL (SQLite can't drop NOT NULL in place). One
+    BEGIN IMMEDIATE transaction: a copy of the old rows is kept as web_accounts_pre_login_backup, the rows are copied
+    with their ids, the row count and every id are checked before the commit, and the AUTOINCREMENT counter is
+    carried over (a web customer's user_id is WEB_UID_BASE + id, so an id must never be given out twice). Anything
+    unexpected rolls back and leaves the table as it was. Idempotent: a table whose email is nullable is left alone.
+    True when it rebuilt the table."""
+    cols = {r[1]: r for r in conn.execute("PRAGMA table_info(web_accounts)").fetchall()}
+    if not cols or not cols.get("email") or not cols["email"][3]:
+        return False                                   # new table (already nullable) or migrated before
+    conn.commit()                                      # db_init's own pending writes first
+    old_cols = [c for c in cols]
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cols = {r[1]: r for r in conn.execute("PRAGMA table_info(web_accounts)").fetchall()}
+        if not cols["email"][3]:                       # another process did it meanwhile
+            conn.rollback()
+            return False
+        before = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM web_accounts").fetchone()
+        ids_before = [r[0] for r in conn.execute("SELECT id FROM web_accounts ORDER BY id")]
+        seq_row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'web_accounts'").fetchone()
+        seq = max(int(seq_row[0]) if seq_row else 0, int(before[1]))
+        conn.execute("DROP TABLE IF EXISTS web_accounts_pre_login_backup")
+        conn.execute("CREATE TABLE web_accounts_pre_login_backup AS SELECT * FROM web_accounts")
+        conn.execute("DROP TABLE IF EXISTS web_accounts_new")
+        conn.execute(f"CREATE TABLE web_accounts_new ({_WEB_ACCOUNTS_COLS})")
+        new_cols = [r[1] for r in conn.execute("PRAGMA table_info(web_accounts_new)").fetchall()]
+        common = ", ".join(c for c in old_cols if c in new_cols)
+        conn.execute(f"INSERT INTO web_accounts_new ({common}) SELECT {common} FROM web_accounts")
+        after = conn.execute("SELECT COUNT(*) FROM web_accounts_new").fetchone()[0]
+        ids_after = [r[0] for r in conn.execute("SELECT id FROM web_accounts_new ORDER BY id")]
+        if after != before[0] or ids_after != ids_before:
+            raise RuntimeError(f"row check failed ({before[0]} before, {after} after)")
+        conn.execute("DROP TABLE web_accounts")
+        conn.execute("ALTER TABLE web_accounts_new RENAME TO web_accounts")
+        conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('web_accounts', 'web_accounts_new')")
+        conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('web_accounts', ?)", (seq,))
+        info = {r[1]: r for r in conn.execute("PRAGMA table_info(web_accounts)").fetchall()}
+        if info["email"][3] or info["pw_hash"][3] or not info["user_id"][3]:
+            raise RuntimeError("the new table has the wrong NOT NULL columns")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        logger.exception("web: web_accounts migration failed; the table is as it was")
+        raise
+    logger.info("web: web_accounts rebuilt (email and password optional): %d account(s) kept, next id after %d; "
+                "the old rows are kept in web_accounts_pre_login_backup", before[0], seq)
+    return True
+
+
 def _web_db_init(conn) -> None:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS web_accounts ("
-        "id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, "
-        "user_id INTEGER NOT NULL UNIQUE, email_verified_at TEXT, created_at TEXT NOT NULL, last_login_at TEXT, "
-        "pw_changed_at TEXT, name TEXT, whatsapp TEXT, lang TEXT DEFAULT 'en', failed_logins INTEGER DEFAULT 0, "
-        "locked_until TEXT, notify_email INTEGER DEFAULT 1, status TEXT DEFAULT 'active')")
+    conn.execute(f"CREATE TABLE IF NOT EXISTS web_accounts ({_WEB_ACCOUNTS_COLS})")
+    _web_accounts_migrate(conn)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(web_accounts)").fetchall()}
+    for col, kind in _WEB_ACCOUNTS_NEW:
+        if col not in have:
+            conn.execute(f"ALTER TABLE web_accounts ADD COLUMN {col} {kind}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_accounts_google ON web_accounts (google_sub) "
+                 "WHERE google_sub IS NOT NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_accounts_tg ON web_accounts (tg_id) WHERE tg_id IS NOT NULL")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS web_sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, "
-        "created_at TEXT, expires_at TEXT, last_seen TEXT, ip TEXT, ua TEXT)")
+        "created_at TEXT, expires_at TEXT, last_seen TEXT, ip TEXT, ua TEXT, via TEXT)")
+    if "via" not in {r[1] for r in conn.execute("PRAGMA table_info(web_sessions)").fetchall()}:
+        conn.execute("ALTER TABLE web_sessions ADD COLUMN via TEXT")   # how it was made: password / google / telegram
     conn.execute("CREATE INDEX IF NOT EXISTS web_sessions_account ON web_sessions (account_id)")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS web_tokens (token_hash TEXT PRIMARY KEY, account_id INTEGER, kind TEXT, "
@@ -13077,18 +13181,20 @@ def db_web_login_ok(account_id: int) -> None:
     conn.close()
 
 
-def db_web_create_session(account_id: int, ip: str = "", ua: str = "") -> str:
-    """A new session token (ws_…); only its sha256 is stored. An account keeps its newest 20 sessions."""
+def db_web_create_session(account_id: int, ip: str = "", ua: str = "", via: str = "password") -> str:
+    """A new session token (ws_…); only its sha256 is stored. An account keeps its newest 20 sessions. `via` is how
+    it was made (password / google / telegram): rules about where an order was placed, and unlinking a login method
+    (which ends that method's sessions), key on it."""
     token = "ws_" + secrets.token_urlsafe(32)
     now = _web_now()
     # headers can carry bytes that are not UTF-8 (aiohttp keeps them as lone surrogates, which SQLite refuses)
     ip, ua = ((v or "").encode("utf-8", "replace").decode("utf-8") for v in (ip, ua))
     conn = _web_db()
     conn.execute(
-        "INSERT INTO web_sessions (token_hash, account_id, created_at, expires_at, last_seen, ip, ua) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO web_sessions (token_hash, account_id, created_at, expires_at, last_seen, ip, ua, via) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (_web_hash_token(token), account_id, now, _web_at(WEB_SESSION_DAYS * 86400), now,
-         (ip or "")[:64], (ua or "")[:200]))
+         (ip or "")[:64], (ua or "")[:200], via if via in ("password", "google", "telegram") else "password"))
     conn.execute(
         "DELETE FROM web_sessions WHERE account_id = ? AND token_hash NOT IN (SELECT token_hash FROM web_sessions "
         "WHERE account_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)",
@@ -13107,7 +13213,8 @@ def db_web_session(token):
     now = _web_now()
     conn = _web_db()
     row = conn.execute(
-        "SELECT a.*, s.token_hash AS session_hash, s.last_seen AS session_seen FROM web_sessions s "
+        "SELECT a.*, s.token_hash AS session_hash, s.last_seen AS session_seen, s.created_at AS session_created, "
+        "COALESCE(s.via, 'password') AS session_via FROM web_sessions s "
         "JOIN web_accounts a ON a.id = s.account_id WHERE s.token_hash = ? AND s.expires_at > ?",
         (token_hash, now)).fetchone()
     if row is not None and (row["session_seen"] or "") < _web_at(-3600):
@@ -13190,12 +13297,15 @@ def customer_label(user_id, username=None) -> str:
     """How the admin sees a customer: '🌐 a@b.com (web #12)' for a web id, '@name (ID: n)' otherwise."""
     if is_web_user(user_id):
         account = db_web_account(user_id=int(user_id))
-        email = account["email"] if account else "unknown email"
+        email = _web_account_email(account) or ("no email" if account else "unknown email")
         return f"🌐 {email} (web #{int(user_id) - WEB_UID_BASE})"
     return f"@{username} (ID: {user_id})" if username else f"ID: {user_id}"
 
 
 # --- the choke point: what the bot "sends" to a web id -------------------------------------------------------
+
+# True inside a request made with a web session (ws_…): the order it places is tagged source='web' (slice P).
+_WEB_PLACED_ON_SITE = contextvars.ContextVar("web_placed_on_site", default=False)
 
 # (kind, order_id) of the message being sent; slice 3 sets it around the delivery / payment / ticket sends.
 _WEB_EVENT = contextvars.ContextVar("web_event", default=("message", None))
@@ -13795,14 +13905,16 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
         if user_id not in accounts:
             accounts[user_id] = db_web_account(user_id=user_id)
         account = accounts[user_id]
-        if not account or not account["email_verified_at"] or (account["status"] or "active") != "active" or (
+        if not account or not account["email_verified_at"] or not _web_account_email(account) or (
+                account["status"] or "active") != "active" or (
                 not is_web_user(user_id) and not account["notify_email"]):
             conn = _web_db()
             conn.execute(f"UPDATE web_outbox SET email_state = 'suppressed' WHERE id IN ({marks})", ids)
             conn.commit()
             conn.close()
             continue
-        if not _web_order_mail_budget_ok(account["email"]):
+        to = _web_account_email(account)
+        if not _web_order_mail_budget_ok(to):
             continue                                       # stays queued: sent once the budget has room
         subject, text, html = _web_order_email(kind, order_id, [r["body"] or "" for r in items],
                                                (account["name"] or "").strip()[:60])
@@ -13810,7 +13922,7 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
         # after Resend had accepted it) is not sent twice
         key = "medic-outbox-" + hashlib.sha256(json.dumps(
             [ids, [r["body"] or "" for r in items], kind]).encode("utf-8")).hexdigest()[:40]
-        result = await _web_send_email(account["email"], subject, text, html, idempotency_key=key)
+        result = await _web_send_email(to, subject, text, html, idempotency_key=key)
         ok, err = result["ok"], result["error"]
         tries = max(r["email_tries"] or 0 for r in items) + 1
         conn = _web_db()
@@ -13825,7 +13937,7 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             conn.commit()
             _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
             logger.info("web: emailed %s%s to %s (%d message(s))", kind, f" of order #{order_id}" if order_id else "",
-                        _web_mask_email(account["email"]), len(ids))
+                        _web_mask_email(to), len(ids))
             sent += 1
         elif tries >= WEB_EMAIL_MAX_TRIES or not _web_email_transient(result):
             for r in items:
@@ -13834,11 +13946,11 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             conn.commit()   # before the admin is told: no write lock on the shop's DB during a Telegram call
             _WEB_EMAIL_NEXT_TRY.pop((user_id, kind, order_id), None)
             logger.warning("web: the %s email to %s failed for good after %d tr%s (%s)", kind,
-                           _web_mask_email(account["email"]), tries, "y" if tries == 1 else "ies", (err or "")[:120])
+                           _web_mask_email(to), tries, "y" if tries == 1 else "ies", (err or "")[:120])
             note = f" about order #{order_id}" if order_id else ""
             try:
                 await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
-                    f"⚠️ The email to {account['email']}{note} ({subject}) failed ({(err or 'unknown error')[:120]}). "
+                    f"⚠️ The email to {to}{note} ({subject}) failed ({(err or 'unknown error')[:120]}). "
                     "It is still on the website under My Orders; tell them on WhatsApp."))
             except Exception:
                 logger.exception("web: could not tell the admin about a failed email")
@@ -13848,7 +13960,7 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             wait = max(60 * 2 ** tries, result.get("retry_after") or 0)
             _WEB_EMAIL_NEXT_TRY[(user_id, kind, order_id)] = time.monotonic() + wait
             logger.info("web: the %s email to %s will be tried again in %ds (%s)", kind,
-                        _web_mask_email(account["email"]), wait, (err or "")[:120])
+                        _web_mask_email(to), wait, (err or "")[:120])
         conn.commit()
         conn.close()
     return sent
@@ -13998,7 +14110,7 @@ def _web_session_user_id(uid_str, token):
     user_id = account["user_id"]
     if str(uid_str).strip() != str(user_id) or user_id <= 0 or user_id == ADMIN_CHAT_ID:
         return None
-    if not account["email_verified_at"]:   # always (the WEB_REQUIRE_VERIFIED switch is gone, 2 Dec 2026)
+    if not _web_account_trusted(account):   # always (the WEB_REQUIRE_VERIFIED switch is gone, 2 Dec 2026)
         return None
     if db_get_user_coworker(user_id):
         return None
@@ -14013,8 +14125,8 @@ def _web_session(request, required: bool = True):
 
 
 def _web_logged_in(request, account: dict, token: str) -> dict:
-    return {"ok": True, "uid": account["user_id"], "tok": token, "email": account["email"],
-            "verified": bool(account["email_verified_at"])}
+    return {"ok": True, "uid": account["user_id"], "tok": token, "email": _web_account_email(account),
+            "verified": _web_account_trusted(account)}
 
 
 def _web_clean_text(value, limit: int):
@@ -14081,7 +14193,7 @@ async def web_verify(request):
         raise _WebError(400, "Enter the password you chose for this account.")
     if not _web_rate(f"verifytry:{_web_hash_token(token)}", 5, 86400):
         raise _WebError(429, _WEB_TOO_MANY)
-    if not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
+    if not account["pw_hash"] or not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
         raise _WebError(401, "That isn't this account's password. If you didn't create this account, or forgot the "
                              "password, choose \"Forgot password\" to set a new one.")
     if (account["status"] or "active") != "active":
@@ -14090,7 +14202,7 @@ async def web_verify(request):
         raise _WebError(400, expired)
     db_web_mark_verified(account_id)
     logger.info("web: account #%s confirmed its email", account_id)
-    return _web_reply(request, {"ok": True, "verified": True, "email": account["email"],
+    return _web_reply(request, {"ok": True, "verified": True, "email": _web_account_email(account),
                                 "message": "Your email is confirmed."})
 
 
@@ -14107,14 +14219,15 @@ async def web_resend_verification(request):
         account = db_web_account(email=email) if email else None
     elif account["email_verified_at"]:
         return _web_reply(request, {"ok": True, "verified": True, "message": "Your email is already confirmed."})
-    can_send = bool(account) and not account["email_verified_at"] and (account["status"] or "active") == "active" \
+    can_send = bool(account) and not account["email_verified_at"] and bool(_web_account_email(account)) \
+        and (account["status"] or "active") == "active" \
         and _web_rate(f"verifymail1:{account['id']}", 1, 60, record=False) \
         and _web_rate(f"verifymail:{account['id']}", 5, 86400)
     if can_send:
         _web_rate(f"verifymail1:{account['id']}", 1, 60)
         token = db_web_new_token(account["id"], "verify", WEB_VERIFY_HOURS * 3600)
-        _web_send_auth_email(account["email"], *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"),
-                             ip=_web_client_ip(request))
+        _web_send_auth_email(_web_account_email(account),
+                             *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"), ip=_web_client_ip(request))
     if not with_session:
         return _web_reply(request, {"ok": True, "message": "If this email has an account that isn't confirmed yet, "
                                                            "we sent a new link."})
@@ -14150,9 +14263,9 @@ async def web_login(request):
     _web_rate(f"loginfail:{email}:{ip}", 5, 900)
     _web_rate(f"loginfail:{email}", 20, 900)
     account = db_web_account(email=email)
-    if account:
+    if account and account["pw_hash"]:
         ok = await _web_run_hash(_web_check_password, password, account["pw_hash"])
-    else:
+    else:   # no such account, or one without a password (Google only): the same work, the same answer
         await _web_dummy_check(password)
         ok = False
     if not ok:
@@ -14216,7 +14329,8 @@ async def web_reset(request):
     if not account:
         raise _WebError(400, expired)
     password = data.get("password")
-    problem = _web_password_problem(password, account["email"])
+    email = _web_account_email(account) or ""
+    problem = _web_password_problem(password, email)
     if problem:
         raise _WebError(400, problem)
     pw_hash = await _web_run_hash(_web_hash_password, password)
@@ -14225,12 +14339,12 @@ async def web_reset(request):
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
     db_web_set_password(account_id, pw_hash)
-    for key in [k for k in _WEB_RATE if k == f"loginfail:{account['email']}" or
-                k.startswith(f"loginfail:{account['email']}:")]:
+    for key in [k for k in _WEB_RATE if email and (k == f"loginfail:{email}" or k.startswith(f"loginfail:{email}:"))]:
         _WEB_RATE.pop(key, None)   # the login throttle of this email starts again
     db_web_mark_verified(account_id)      # the link came to that mailbox, so the email is confirmed too
     db_web_delete_sessions(account_id)
-    _web_send_auth_email(account["email"], *_web_email_text("changed"), ip=_web_client_ip(request))
+    if email:
+        _web_send_auth_email(email, *_web_email_text("changed"), ip=_web_client_ip(request))
     account = db_web_account(account_id=account_id)
     token = db_web_create_session(account_id, _web_client_ip(request), request.headers.get("User-Agent", ""))
     return _web_reply(request, _web_logged_in(request, account, token))
@@ -14241,16 +14355,21 @@ async def web_change_password(request):
     account = _web_session(request)
     if not _web_rate(f"chpw:{account['id']}", 10, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
+    email = _web_account_email(account)
+    if not account["pw_hash"]:   # a Google-only account: a password is set with the emailed link (forgot / reset)
+        raise _WebError(409, "This account has no password yet. Choose \"Set a password\" and we'll email you a link."
+                        if email else "This account has no password.")
     old, new = data.get("old"), data.get("new")
     if not isinstance(old, str) or len(old) > 200 or \
             not await _web_run_hash(_web_check_password, old, account["pw_hash"]):
         raise _WebError(401, "Your current password is incorrect.")
-    problem = _web_password_problem(new, account["email"])
+    problem = _web_password_problem(new, email or "")
     if problem:
         raise _WebError(400, problem)
     db_web_set_password(account["id"], await _web_run_hash(_web_hash_password, new))
     db_web_delete_sessions(account["id"], keep_hash=account["session_hash"])
-    _web_send_auth_email(account["email"], *_web_email_text("changed"), ip=_web_client_ip(request))
+    if email:
+        _web_send_auth_email(email, *_web_email_text("changed"), ip=_web_client_ip(request))
     return _web_reply(request, {"ok": True, "message": "Your password was changed. Other devices were logged out."})
 
 
@@ -14260,7 +14379,9 @@ async def web_me(request):
     out = _web_logged_in(request, account, _web_request_token(request))
     out.update({"name": account["name"] or "", "linked_telegram": not is_web_user(user_id)})
     out["config"] = _web_config()
-    if account["email_verified_at"]:
+    out["methods"] = _web_login_methods(account)
+    out["via"] = account.get("session_via") or "password"
+    if _web_account_trusted(account):
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
         out["unread"] = _web_unread(user_id)
@@ -14403,7 +14524,7 @@ async def web_boot(request):
 
 def _web_verified_account(request) -> dict:
     account = _web_session(request)
-    if not account["email_verified_at"]:
+    if not _web_account_trusted(account):
         raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
     if _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
         raise _WebError(401, "Please log in again.")
@@ -14879,10 +15000,11 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
     user_id = account["user_id"]
     application = request.app["application"]
     bot = application.bot
-    label = f"🌐 {account['email']}"
+    label = _web_account_label(account)
     items = []
     for index, f in enumerate(files):
-        caption = (f"🌐 Receipt for order #{order_id} from the website ({account['email']}, payer: {payer_name}). "
+        caption = (f"🌐 Receipt for order #{order_id} from the website ({_web_account_label(account)[2:]}, payer: "
+                   f"{payer_name}). "
                    "The review follows." if index == 0 else None)
         try:
             if f["type"] == "pdf":
@@ -15122,7 +15244,7 @@ async def web_chat_send(request):
         if mine >= per_day:
             if _web_chat_once(f"webchat_cap:{user_id}:{_web_now()[:10]}"):
                 logger.info("web chat: account %s reached the daily limit (%d)", user_id, per_day)
-                _web_chat_admin_alert(f"🌐⏸ Website chat: {account['email']} reached today's limit of {per_day} "
+                _web_chat_admin_alert(f"🌐⏸ Website chat: {_web_account_label(account)[2:]} reached today's limit of {per_day} "
                                       "messages to the assistant. They were told to contact us on WhatsApp.")
             raise _WebError(429, _WEB_CHAT_DAY_LIMIT_TEXT)
         handed_over = bool(state["owner_since"] or state["waiting_since"])   # open hand-overs keep working
@@ -15235,7 +15357,7 @@ def _web_chat_turns(limit: int = WEB_CHAT_TURNS_PER_CALL) -> tuple:
                 "user_id": user_id, "turn_id": ids[-1], "new": [r["body"] or "" for r in rows],
                 "history": [{"role": h["role"], "text": h["body"] or "", "at": (h["created_at"] or "")[:19]}
                             for h in history],
-                "name": (account.get("name") or "").strip()[:80], "email": account["email"],
+                "name": (account.get("name") or "").strip()[:80], "email": _web_account_email(account) or "",
                 "state": _web_chat_state_name(state), "paused": bool(state["owner_since"]),
                 "waiting_admin": bool(state["waiting_since"]), "methods": sorted(WEB_PAYMENT_METHODS)})
         conn.commit()
@@ -15379,7 +15501,7 @@ async def _web_chat_watchdog(bot) -> int:
         if now - _WEB_CHAT_ALERTED.get(user_id, -1e9) >= 3600:
             _WEB_CHAT_ALERTED[user_id] = now
             account = db_web_account(user_id=user_id)
-            emails.append(account["email"] if account else f"web #{user_id - WEB_UID_BASE}")
+            emails.append(_web_account_email(account) or f"web #{user_id - WEB_UID_BASE}")
     if emails and bot and ADMIN_CHAT_ID and now - _WEB_CHAT_ALERTED.get("down", -1e9) >= 1800:
         _WEB_CHAT_ALERTED["down"] = now
         try:
@@ -19222,7 +19344,7 @@ def _who(user_id, username) -> str:
     """@username, else the id; 🌐 and the email for a website customer (2 Dec 2026)."""
     if is_web_user(user_id):
         account = db_web_account(user_id=int(user_id))
-        return f"🌐 {account['email'] if account else 'web customer'}"
+        return _web_account_label(account)
     return f"@{username}" if username else str(user_id)
 
 
@@ -28162,7 +28284,7 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     if created is not None:
         created.append(order_id)
     web_order = is_web_user(user_id)
-    if web_order:
+    if web_order or _WEB_PLACED_ON_SITE.get():   # the session type decides where it was placed (slice P)
         conn = sqlite3.connect(DB_PATH)
         conn.execute("UPDATE orders SET source = 'web' WHERE id = ?", (order_id,))   # 🌐 placed on the website
         conn.commit()
@@ -28521,6 +28643,11 @@ async def http_submit_order(request):
         problem = web_order_problem(user_id, data)
         if problem:
             return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
+        data = {**data, "use_credits": False}
+    if _is_web_session_request(request):
+        # Slice P (1–2 Dec 2026): what follows "placed on the website" keys on the session type, not on the id (a
+        # Telegram-id session, slice T, is a Telegram customer everywhere else): source='web', no credits.
+        _WEB_PLACED_ON_SITE.set(True)    # this request's task only
         data = {**data, "use_credits": False}
 
     # Everything below must always resolve to a JSON response — an
