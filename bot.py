@@ -15452,7 +15452,8 @@ def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
     path = os.path.join(_WEB_DIR, "index.html")
-    mtime = os.path.getmtime(path)
+    chat_files = [os.path.join(_WEB_DIR, n) for n in ("web_chat.css", "web_chat.js")]   # 🌐 web chat widget
+    mtime = (os.path.getmtime(path), *(os.path.getmtime(f) for f in chat_files if os.path.exists(f)))
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
     key = (mtime, config, _web_site_url())
     if _WEB_PAGE_CACHE.get("key") != key:
@@ -15467,6 +15468,15 @@ def _web_page_html() -> str:
         # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
         block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');</script>\n"
                  f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>\n" + _web_head_tags())
+        # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
+        # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
+        for name, tag in (("web_chat.css", "style"), ("web_chat.js", "script")):
+            fpath = os.path.join(_WEB_DIR, name)
+            if os.path.exists(fpath):
+                with open(fpath, encoding="utf-8") as fh:
+                    code = fh.read().replace("</" + tag, "<\\/" + tag)
+                block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
+
         page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
         page = re.sub(r"<title>[^<]*</title>", "<title>" + _WEB_BRAND + "</title>", page, count=1)
         page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)

@@ -786,66 +786,6 @@ html.web .w-foot a:hover{text-decoration:underline}
   html.web .tabbar .tb .tb-i{display:none}   /* text only, so the navigation fits between the logo and the buttons */
   html.web .tabbar .tb{padding:0 11px}
 }
-/* ══ 🌐 Website chat (owner, 1–2 Dec 2026): a floating button and a chat panel, website only (html.web) and only
-   when the shop says WEB.chat (WEB_CHAT_ENABLED). Phones: a full-screen sheet; computers: a card above the button. ══ */
-#wcBtn,#wcPanel{display:none}
-html.web #wcBtn{display:flex;position:fixed;right:16px;bottom:calc(var(--tabh) + 16px);z-index:170;width:56px;height:56px;border-radius:50%;
-  border:0;cursor:pointer;background:var(--w-teal);color:#fff;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(15,118,110,.35)}
-html.web #wcBtn:hover{background:var(--w-teal-d)}
-html.web #wcBtn:focus-visible{outline:3px solid #99f6e4;outline-offset:2px}
-html.web #wcBtn svg{width:26px;height:26px}
-html.web #wcBtn .wc-badge{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:99px;background:var(--red);color:#fff;
-  font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;padding:0 5px;border:2px solid #fff}
-html.web #wcBtn .wc-badge.vis{display:flex}
-html.web body:has(.floating-checkout.vis) #wcBtn{bottom:calc(var(--tabh) + 86px)}
-html.web body:has(.overlay.on) #wcBtn,html.web body.wc-open #wcBtn{display:none}
-html.web #wcPanel.on{display:flex;flex-direction:column;position:fixed;inset:0;z-index:250;background:#fff;color:var(--w-ink)}
-html.web body.wc-open{overflow:hidden}
-html.web .wc-head{display:flex;align-items:center;gap:10px;padding:12px 12px 12px 14px;border-bottom:1px solid var(--w-line);
-  padding-top:calc(12px + env(safe-area-inset-top,0px))}
-html.web .wc-av{flex:0 0 38px;height:38px;border-radius:50%;background:var(--w-soft);display:flex;align-items:center;justify-content:center;font-size:19px}
-html.web .wc-ht{flex:1;min-width:0;line-height:1.25}
-html.web .wc-ht b{display:block;font-size:15px}
-html.web .wc-ht span{display:block;font-size:12px;color:var(--w-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-html.web .wc-ht span.wc-wait{color:#b45309}
-html.web .wc-wa{font-size:12.5px;font-weight:700;color:var(--w-teal-d);text-decoration:none;padding:6px 8px;border-radius:9px;white-space:nowrap}
-html.web .wc-wa:hover{background:var(--w-soft)}
-html.web .wc-x{flex:0 0 36px;height:36px;border:0;border-radius:10px;background:#f3f4f6;color:var(--w-ink);font-size:16px;cursor:pointer}
-html.web .wc-body{flex:1;overflow-y:auto;padding:14px 12px 8px;display:flex;flex-direction:column;gap:8px;background:#f9fafb;overscroll-behavior:contain}
-html.web .wc-m{max-width:84%;padding:9px 12px;border-radius:16px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word;
-  background:#fff;border:1px solid var(--w-line);align-self:flex-start;border-bottom-left-radius:6px}
-html.web .wc-m.me{align-self:flex-end;background:var(--w-teal);color:#fff;border-color:var(--w-teal);border-radius:16px;border-bottom-right-radius:6px}
-html.web .wc-m.admin{background:#fffbeb;border-color:#fde68a}
-html.web .wc-m .wc-who{display:block;font-size:11px;font-weight:700;color:#b45309;margin-bottom:2px}
-html.web .wc-m a{color:inherit;text-decoration:underline}
-html.web .wc-sys{align-self:center;max-width:92%;font-size:12px;line-height:1.45;color:var(--w-muted);text-align:center;padding:2px 6px;white-space:pre-wrap}
-html.web .wc-sys.err{color:#b91c1c}
-html.web .wc-sys button{font:inherit;color:var(--w-teal-d);font-weight:700;background:none;border:0;cursor:pointer;text-decoration:underline}
-html.web .wc-typing{align-self:flex-start;background:#fff;border:1px solid var(--w-line);border-radius:16px;padding:11px 14px;display:flex;gap:4px}
-html.web .wc-typing i{width:7px;height:7px;border-radius:50%;background:#9ca3af;animation:wcDot 1.2s infinite ease-in-out}
-html.web .wc-typing i:nth-child(2){animation-delay:.15s} html.web .wc-typing i:nth-child(3){animation-delay:.3s}
-@keyframes wcDot{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-4px);opacity:1}}
-html.web .wc-foot{border-top:1px solid var(--w-line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));background:#fff}
-html.web .wc-row{display:flex;gap:8px;align-items:flex-end}
-html.web .wc-row textarea{flex:1;resize:none;min-height:42px;max-height:132px;border:1px solid var(--w-line);border-radius:14px;padding:10px 12px;
-  font:inherit;font-size:14.5px;line-height:1.4;color:var(--w-ink);background:#fff;outline:none}
-html.web .wc-row textarea:focus{border-color:var(--w-teal);box-shadow:0 0 0 3px rgba(13,148,136,.15)}
-html.web .wc-send{flex:0 0 auto;height:42px;padding:0 16px;border:0;border-radius:14px;background:var(--w-teal);color:#fff;font:inherit;font-weight:700;cursor:pointer}
-html.web .wc-send:disabled{opacity:.5;cursor:default}
-html.web .wc-meta{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--w-muted);min-height:14px;margin-top:5px}
-html.web .wc-gate{margin:auto 6px;text-align:center;font-size:14px;line-height:1.5;color:var(--w-muted)}
-html.web .wc-gate b{display:block;font-size:16px;color:var(--w-ink);margin-bottom:6px}
-html.web .wc-gate .w-cta{width:100%;margin-top:10px}
-html.web .wc-gate .wc-alt{display:block;margin-top:10px;color:var(--w-teal-d);font-weight:700;background:none;border:0;font:inherit;cursor:pointer;width:100%}
-@media (min-width:900px){
-  html.web #wcBtn{right:24px;bottom:24px}
-  html.web body:has(.floating-checkout.vis) #wcBtn{bottom:96px}
-  html.web body.wc-open #wcBtn{display:flex}
-  html.web body.wc-open{overflow:auto}
-  html.web #wcPanel.on{inset:auto;right:24px;bottom:92px;width:380px;height:560px;max-height:calc(100vh - 120px);border-radius:20px;
-    border:1px solid var(--w-line);box-shadow:0 24px 60px rgba(15,23,42,.25);overflow:hidden}
-  html.web .wc-head{padding-top:12px}
-}
 </style>
 </head>
 <body>
@@ -6296,7 +6236,7 @@ async function webOpenInbox(){
   b.innerHTML='<div class="t-meta">Loading…</div>'; ov.classList.add('on');
   const d=await webApi('GET','inbox');
   if(!d.ok){ b.textContent=d.error||'Could not load your messages.'; return; }
-  if(d.chat_unread!=null&&!wcOpen) webChatSetUnread(d.chat_unread);   // 🌐 web chat badge
+  if(d.chat_unread!=null&&window.webChatSetUnread) webChatSetUnread(d.chat_unread);
   const list=d.messages||[];
   if(!list.length){ b.innerHTML='<div class="empty-sheet"><div class="eico">✉️</div>No messages yet.</div>'; webSetUnread(0); return; }
   b.innerHTML=list.map((m,i)=>'<div class="web-msg" style="border-bottom:1px solid rgba(var(--fg-rgb),.1);padding:10px 2px">'
@@ -6444,159 +6384,10 @@ function webInit(){
       +(t?'<a class="contact-row" href="'+escHtml(t)+'" target="_blank" rel="noopener" style="text-decoration:none;color:inherit"><span class="ci-i">✈️</span><span class="ci-t"><div class="ci-n">Telegram</div><div class="ci-s">Our support chat</div></span><span class="ci-c">›</span></a>':'');
     pc.insertBefore(box,pc.children[1]||null);
   }
-  try{ webChatInit(); }catch(e){ console.error(e); }   // 🌐 web chat (only when WEB.chat)
+  try{ window.webChatInit&&webChatInit(); }catch(e){ console.error(e); }   // web_chat.js
   if(!webRoute()&&WEB_SESSION&&!webVerified()) webOpenAuth('account','Confirm your email address to order: open the link we emailed you.');
   window.addEventListener('hashchange',webRoute);
   webRestoreCart();
-}
-// ══ 🌐 Website chat (owner, 1–2 Dec 2026) ═════════════════════════════════════════════════════════════════════
-// Only on the website and only when WEB.chat (WEB_CHAT_ENABLED on the shop). Logged-in customers with a confirmed
-// email chat with our AI assistant (the support chatbot answers through the shop); a hand-over goes to an admin, whose
-// reply shows up here. Every message is set with textContent; only medicaccounts.app and wa.me links become links.
-// Polling: every 1.5 s while an answer is on the way (90 s at most), every 10 s while the panel is open, never while
-// it is closed (the unread count comes with /me and /inbox).
-const WC_GREETING='Hi! Ask me about our subscriptions, prices, payment or your order.';
-let wcOpen=false, wcMsgs=[], wcLast=0, wcPending=false, wcPendingSince=0, wcState='bot', wcLeft=null, wcTimer=null,
-    wcLoaded=false, wcBusy=false, wcRetry=null, wcLocal=[], wcUnread=0, wcMax=1000;
-function webChatInit(){
-  if(!WEB||!WEB.chat) return;
-  const b=document.createElement('button'); b.id='wcBtn'; b.type='button'; b.setAttribute('aria-label','Chat with us'); b.title='Chat with us';
-  b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="wc-badge" id="wcBadge"></span>';
-  b.onclick=()=>webChatToggle(true); document.body.appendChild(b);
-  const p=document.createElement('div'); p.id='wcPanel'; p.setAttribute('role','dialog'); p.setAttribute('aria-label','Chat with Medic Accounts');
-  const w=(WEB&&WEB.whatsapp)||'';
-  p.innerHTML='<div class="wc-head"><div class="wc-av" aria-hidden="true">🤖</div><div class="wc-ht"><b>Medic Accounts assistant</b><span id="wcSub">AI assistant, supervised by our admins</span></div>'
-    +(w?'<a class="wc-wa" id="wcWa" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener">WhatsApp</a>':'')
-    +'<button class="wc-x" type="button" aria-label="Close the chat" onclick="webChatToggle(false)">✕</button></div>'
-    +'<div class="wc-body" id="wcBody" aria-live="polite"></div>'
-    +'<div class="wc-foot" id="wcFoot"><div class="wc-row"><textarea id="wcIn" rows="1" maxlength="1000" placeholder="Type your message…" aria-label="Your message"></textarea>'
-    +'<button class="wc-send" id="wcSend" type="button">Send</button></div><div class="wc-meta"><span id="wcLeftTx"></span><span id="wcCount"></span></div></div>';
-  document.body.appendChild(p);
-  const ta=document.getElementById('wcIn');
-  ta.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){ e.preventDefault(); webChatSend(); } });
-  ta.addEventListener('input',()=>{ ta.style.height='auto'; ta.style.height=Math.min(132,ta.scrollHeight)+'px'; webChatMeta(); });
-  document.getElementById('wcSend').onclick=()=>webChatSend();
-  document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&wcOpen) webChatToggle(false); });
-  webChatSetUnread(WEB_ME&&WEB_ME.chat_unread);
-  let was=false; try{ was=JSON.parse(localStorage.getItem('medic_web_chat_open')||'false'); }catch(e){}
-  if(was) webChatToggle(true);
-}
-function webChatSetUnread(n){
-  wcUnread=Math.max(0,+n||0);
-  const b=document.getElementById('wcBadge'); if(!b) return;
-  b.textContent=wcUnread>99?'99+':String(wcUnread); b.classList.toggle('vis',wcUnread>0&&!wcOpen);
-  const btn=document.getElementById('wcBtn'); if(btn) btn.setAttribute('aria-label',wcUnread>0?'Chat with us ('+wcUnread+' new)':'Chat with us');
-}
-function webChatToggle(open){
-  const p=document.getElementById('wcPanel'); if(!p) return;
-  wcOpen=!!open; p.classList.toggle('on',wcOpen); document.body.classList.toggle('wc-open',wcOpen);
-  webStore('medic_web_chat_open',wcOpen?true:null);
-  clearTimeout(wcTimer); wcTimer=null;
-  if(!wcOpen){ webChatSetUnread(wcUnread); return; }
-  webChatSetUnread(0);
-  webChatDraw();
-  if(WEB_SESSION&&webVerified()){ webChatPoll(); setTimeout(()=>{ const t=document.getElementById('wcIn'); if(t&&window.innerWidth>=900) t.focus(); },60); }
-}
-function webChatLinkify(el,text){   // text nodes, plus <a> only for our own site and WhatsApp
-  const re=/https:\/\/(?:www\.)?(?:medicaccounts\.app|wa\.me)(?:\/[^\s<>"']*)?/g; let i=0, m;
-  text=String(text||'');
-  while((m=re.exec(text))){
-    if(m.index>i) el.appendChild(document.createTextNode(text.slice(i,m.index)));
-    const url=m[0].replace(/[.,!?)]+$/,''); const a=document.createElement('a'); a.href=url; a.target='_blank'; a.rel='noopener'; a.textContent=url;
-    el.appendChild(a); i=m.index+url.length; re.lastIndex=i;
-  }
-  if(i<text.length) el.appendChild(document.createTextNode(text.slice(i)));
-}
-function webChatGate(body,foot){
-  foot.style.display='none';
-  const g=document.createElement('div'); g.className='wc-gate';
-  if(!WEB_SESSION){
-    g.innerHTML='<b>Log in to chat with our assistant</b>Ask about our subscriptions, prices, payment or your order.'
-      +'<button class="w-cta" type="button" id="wcLogin">Log in</button><button class="wc-alt" type="button" id="wcReg">Create an account</button>';
-    body.appendChild(g);
-    document.getElementById('wcLogin').onclick=()=>{ webChatToggle(false); webOpenAuth('login','Log in to chat with our assistant.'); };
-    document.getElementById('wcReg').onclick=()=>{ webChatToggle(false); webOpenAuth('register'); };
-  } else {
-    g.innerHTML='<b>Confirm your email first</b>Open the link we emailed you, then come back to chat.'
-      +'<button class="w-cta" type="button" id="wcVerify">Resend the link</button>';
-    body.appendChild(g);
-    document.getElementById('wcVerify').onclick=()=>{ webChatToggle(false); webOpenAuth('account','Confirm your email address first: open the link we emailed you.'); };
-  }
-  if(WEB&&WEB.whatsapp){ const a=document.createElement('a'); a.className='wc-alt'; a.href='https://wa.me/'+encodeURIComponent(WEB.whatsapp);
-    a.target='_blank'; a.rel='noopener'; a.textContent='Or message us on WhatsApp'; a.style.textDecoration='none'; g.appendChild(a); }
-}
-function webChatDraw(){
-  const body=document.getElementById('wcBody'), foot=document.getElementById('wcFoot'), sub=document.getElementById('wcSub');
-  if(!body) return;
-  sub.textContent=wcState==='admin'?'An admin is replying':(wcState==='waiting_admin'?'Waiting for an admin':'AI assistant, supervised by our admins');
-  sub.className=wcState==='bot'?'':'wc-wait';
-  body.textContent='';
-  if(!WEB_SESSION||!webVerified()){ webChatGate(body,foot); return; }
-  foot.style.display='';
-  const bubble=(cls,text,who)=>{ const d=document.createElement('div'); d.className=cls;
-    if(who){ const w=document.createElement('span'); w.className='wc-who'; w.textContent=who; d.appendChild(w); }
-    const t=document.createElement('span'); webChatLinkify(t,text); d.appendChild(t); body.appendChild(d); return d; };
-  bubble('wc-m',WC_GREETING);
-  if(!wcLoaded){ const s=document.createElement('div'); s.className='wc-sys'; s.textContent='Loading…'; body.appendChild(s); }
-  wcMsgs.forEach(m=>{
-    if(m.from==='me') bubble('wc-m me',m.text);
-    else if(m.from==='admin') bubble('wc-m admin',m.text,'Admin');
-    else if(m.from==='bot') bubble('wc-m',m.text);
-    else { const s=document.createElement('div'); s.className='wc-sys'; webChatLinkify(s,m.text); body.appendChild(s); }
-  });
-  wcLocal.forEach(l=>{ const s=document.createElement('div'); s.className='wc-sys err'; s.textContent=l.text;
-    if(l.retry){ const r=document.createElement('button'); r.type='button'; r.textContent='Tap to retry'; r.onclick=()=>webChatSend(true); s.appendChild(document.createTextNode(' ')); s.appendChild(r); }
-    body.appendChild(s); });
-  if(wcPending){ const t=document.createElement('div'); t.className='wc-typing'; t.setAttribute('aria-label','The assistant is typing'); t.innerHTML='<i></i><i></i><i></i>'; body.appendChild(t);
-    if(Date.now()-wcPendingSince>45000){ const s=document.createElement('div'); s.className='wc-sys'; s.textContent='Still working on it…'; body.appendChild(s); } }
-  body.scrollTop=body.scrollHeight;
-  webChatMeta();
-}
-function webChatMeta(){
-  const ta=document.getElementById('wcIn'), c=document.getElementById('wcCount'), l=document.getElementById('wcLeftTx'), s=document.getElementById('wcSend');
-  if(!ta) return;
-  const n=ta.value.length; c.textContent=n>=800?n+' / '+wcMax:'';
-  l.textContent=(wcLeft!=null&&wcLeft<=5)?(wcLeft===0?'No messages left today':wcLeft+' message'+(wcLeft===1?'':'s')+' left today'):'';
-  s.disabled=wcBusy||!ta.value.trim()||wcLeft===0;
-}
-async function webChatPoll(){
-  clearTimeout(wcTimer); wcTimer=null;
-  if(!wcOpen||!WEB_SESSION||!webVerified()) return;
-  const d=await webApi('GET','chat?seen=1'+(wcLast?'&after='+wcLast:''));
-  if(d.ok){
-    wcLoaded=true;
-    (d.messages||[]).forEach(m=>{ if(!wcMsgs.some(x=>x.id===m.id)) wcMsgs.push(m); if(m.id>wcLast) wcLast=m.id; });
-    if(d.pending&&!wcPending) wcPendingSince=Date.now();
-    wcPending=!!d.pending; wcState=d.state||'bot'; wcLeft=(d.left_today!=null)?+d.left_today:wcLeft; wcMax=+d.max_chars||1000;
-    webChatSetUnread(0); webChatDraw();
-  } else if(d._status===401){ webChatDraw(); return; }
-  if(!wcOpen) return;
-  const fast=wcPending&&Date.now()-wcPendingSince<90000;
-  wcTimer=setTimeout(webChatPoll,fast?1500:10000);
-}
-async function webChatSend(retry){
-  const ta=document.getElementById('wcIn'); if(!ta||wcBusy) return;
-  let text, cid;
-  if(retry&&wcRetry){ text=wcRetry.text; cid=wcRetry.cid; }
-  else { text=ta.value.trim(); if(!text) return; cid='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,10); }
-  if(text.length>wcMax){ wcLocal=[{text:'Messages can be at most '+wcMax+' characters. Please shorten it.'}]; webChatDraw(); return; }
-  wcBusy=true; wcLocal=[]; webChatMeta();
-  const d=await webApi('POST','chat_send',{text:text,client_id:cid});
-  wcBusy=false;
-  if(d.ok){
-    wcRetry=null; if(ta.value.trim()===text){ ta.value=''; ta.style.height='auto'; }
-    if(!wcMsgs.some(x=>x.id===d.id)) wcMsgs.push({id:d.id,from:'me',text:text});
-    wcPending=true; wcPendingSince=Date.now(); if(d.left_today!=null) wcLeft=+d.left_today;
-    webChatDraw(); clearTimeout(wcTimer); wcTimer=setTimeout(webChatPoll,1500);
-  } else if(!d._status){            // no answer from the server: keep the text, same client_id on retry
-    wcRetry={text:text,cid:cid}; wcLocal=[{text:'Couldn\'t send your message.',retry:true}]; webChatDraw();
-  } else {
-    wcRetry=null;
-    if(d._status===401){ webChatDraw(); return; }
-    wcLocal=[{text:d.error||'Your message could not be sent.'}];
-    if(d._status===429&&/limit/.test(d.error||'')) wcLeft=0;
-    webChatDraw();
-  }
 }
 // Links from our emails: #verify=…, #reset=…, #login, #forgot, #register (the token leaves the address bar at once).
 function webRoute(){
@@ -6605,7 +6396,7 @@ function webRoute(){
   else if(/^#(login|forgot|register)$/.test(hsh)) webOpenAuth(hsh.slice(1));
   else if(hsh==='#orders') switchTab('pending');           // the link in our order emails
   else if(hsh==='#messages') webOpenInbox();
-  else if(hsh==='#chat'&&WEB&&WEB.chat) webChatToggle(true);   // the link in "You have a reply" emails
+  else if(hsh==='#chat'&&window.webChatToggle&&WEB.chat) webChatToggle(true);
   else return false;
   try{ history.replaceState(null,'',location.pathname); }catch(e){}
   return true;

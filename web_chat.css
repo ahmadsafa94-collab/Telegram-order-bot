@@ -1,0 +1,62 @@
+/* 🌐 Website chat widget (owner, 1–2 Dec 2026). Served only by the website (_web_page_html puts it in <head>);
+   the Telegram Mini App never loads it. */
+/* ══ 🌐 Website chat (owner, 1–2 Dec 2026): a floating button and a chat panel, website only (html.web) and only
+   when the shop says WEB.chat (WEB_CHAT_ENABLED). Phones: a full-screen sheet; computers: a card above the button. ══ */
+#wcBtn,#wcPanel{display:none}
+html.web #wcBtn{display:flex;position:fixed;right:16px;bottom:calc(var(--tabh) + 16px);z-index:170;width:56px;height:56px;border-radius:50%;
+  border:0;cursor:pointer;background:var(--w-teal);color:#fff;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(15,118,110,.35)}
+html.web #wcBtn:hover{background:var(--w-teal-d)}
+html.web #wcBtn:focus-visible{outline:3px solid #99f6e4;outline-offset:2px}
+html.web #wcBtn svg{width:26px;height:26px}
+html.web #wcBtn .wc-badge{position:absolute;top:-2px;right:-2px;min-width:20px;height:20px;border-radius:99px;background:var(--red);color:#fff;
+  font-size:11px;font-weight:700;display:none;align-items:center;justify-content:center;padding:0 5px;border:2px solid #fff}
+html.web #wcBtn .wc-badge.vis{display:flex}
+html.web body:has(.floating-checkout.vis) #wcBtn{bottom:calc(var(--tabh) + 86px)}
+html.web body:has(.overlay.on) #wcBtn,html.web body.wc-open #wcBtn{display:none}
+html.web #wcPanel.on{display:flex;flex-direction:column;position:fixed;inset:0;z-index:250;background:#fff;color:var(--w-ink)}
+html.web body.wc-open{overflow:hidden}
+html.web .wc-head{display:flex;align-items:center;gap:10px;padding:12px 12px 12px 14px;border-bottom:1px solid var(--w-line);
+  padding-top:calc(12px + env(safe-area-inset-top,0px))}
+html.web .wc-av{flex:0 0 38px;height:38px;border-radius:50%;background:var(--w-soft);display:flex;align-items:center;justify-content:center;font-size:19px}
+html.web .wc-ht{flex:1;min-width:0;line-height:1.25}
+html.web .wc-ht b{display:block;font-size:15px}
+html.web .wc-ht span{display:block;font-size:12px;color:var(--w-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html.web .wc-ht span.wc-wait{color:#b45309}
+html.web .wc-wa{font-size:12.5px;font-weight:700;color:var(--w-teal-d);text-decoration:none;padding:6px 8px;border-radius:9px;white-space:nowrap}
+html.web .wc-wa:hover{background:var(--w-soft)}
+html.web .wc-x{flex:0 0 36px;height:36px;border:0;border-radius:10px;background:#f3f4f6;color:var(--w-ink);font-size:16px;cursor:pointer}
+html.web .wc-body{flex:1;overflow-y:auto;padding:14px 12px 8px;display:flex;flex-direction:column;gap:8px;background:#f9fafb;overscroll-behavior:contain}
+html.web .wc-m{max-width:84%;padding:9px 12px;border-radius:16px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-break:break-word;
+  background:#fff;border:1px solid var(--w-line);align-self:flex-start;border-bottom-left-radius:6px}
+html.web .wc-m.me{align-self:flex-end;background:var(--w-teal);color:#fff;border-color:var(--w-teal);border-radius:16px;border-bottom-right-radius:6px}
+html.web .wc-m.admin{background:#fffbeb;border-color:#fde68a}
+html.web .wc-m .wc-who{display:block;font-size:11px;font-weight:700;color:#b45309;margin-bottom:2px}
+html.web .wc-m a{color:inherit;text-decoration:underline}
+html.web .wc-sys{align-self:center;max-width:92%;font-size:12px;line-height:1.45;color:var(--w-muted);text-align:center;padding:2px 6px;white-space:pre-wrap}
+html.web .wc-sys.err{color:#b91c1c}
+html.web .wc-sys button{font:inherit;color:var(--w-teal-d);font-weight:700;background:none;border:0;cursor:pointer;text-decoration:underline}
+html.web .wc-typing{align-self:flex-start;background:#fff;border:1px solid var(--w-line);border-radius:16px;padding:11px 14px;display:flex;gap:4px}
+html.web .wc-typing i{width:7px;height:7px;border-radius:50%;background:#9ca3af;animation:wcDot 1.2s infinite ease-in-out}
+html.web .wc-typing i:nth-child(2){animation-delay:.15s} html.web .wc-typing i:nth-child(3){animation-delay:.3s}
+@keyframes wcDot{0%,60%,100%{transform:translateY(0);opacity:.5}30%{transform:translateY(-4px);opacity:1}}
+html.web .wc-foot{border-top:1px solid var(--w-line);padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));background:#fff}
+html.web .wc-row{display:flex;gap:8px;align-items:flex-end}
+html.web .wc-row textarea{flex:1;resize:none;min-height:42px;max-height:132px;border:1px solid var(--w-line);border-radius:14px;padding:10px 12px;
+  font:inherit;font-size:14.5px;line-height:1.4;color:var(--w-ink);background:#fff;outline:none}
+html.web .wc-row textarea:focus{border-color:var(--w-teal);box-shadow:0 0 0 3px rgba(13,148,136,.15)}
+html.web .wc-send{flex:0 0 auto;height:42px;padding:0 16px;border:0;border-radius:14px;background:var(--w-teal);color:#fff;font:inherit;font-weight:700;cursor:pointer}
+html.web .wc-send:disabled{opacity:.5;cursor:default}
+html.web .wc-meta{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--w-muted);min-height:14px;margin-top:5px}
+html.web .wc-gate{margin:auto 6px;text-align:center;font-size:14px;line-height:1.5;color:var(--w-muted)}
+html.web .wc-gate b{display:block;font-size:16px;color:var(--w-ink);margin-bottom:6px}
+html.web .wc-gate .w-cta{width:100%;margin-top:10px}
+html.web .wc-gate .wc-alt{display:block;margin-top:10px;color:var(--w-teal-d);font-weight:700;background:none;border:0;font:inherit;cursor:pointer;width:100%}
+@media (min-width:900px){
+  html.web #wcBtn{right:24px;bottom:24px}
+  html.web body:has(.floating-checkout.vis) #wcBtn{bottom:96px}
+  html.web body.wc-open #wcBtn{display:flex}
+  html.web body.wc-open{overflow:auto}
+  html.web #wcPanel.on{inset:auto;right:24px;bottom:92px;width:380px;height:560px;max-height:calc(100vh - 120px);border-radius:20px;
+    border:1px solid var(--w-line);box-shadow:0 24px 60px rgba(15,23,42,.25);overflow:hidden}
+  html.web .wc-head{padding-top:12px}
+}
