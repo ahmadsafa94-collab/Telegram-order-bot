@@ -14057,6 +14057,7 @@ WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Pay
 WEB_MAX_UNPAID_ORDERS = 3          # open web orders not paid yet (awaiting payment / receipt) per account
 WEB_ORDERS_PER_DAY = 10
 WEB_RECEIPTS_PER_HOUR = 10
+WEB_RECEIPT_ATTEMPTS_PER_HOUR = 30              # upload requests an hour per account, refused ones included
 WEB_RECEIPT_MAX_TOTAL = 20 * 1024 * 1024        # all files of one upload together (each at most RECEIPT_MAX_BYTES)
 WEB_RECEIPT_MAX_BODY = WEB_RECEIPT_MAX_TOTAL * 4 // 3 + 64 * 1024   # as base64 JSON
 _WEB_SITE_ONLY_KINDS = {"order_placed"}         # captured for the record, never emailed
@@ -14355,9 +14356,13 @@ async def web_receipt(request):
     import io
     from telegram import InputFile
     from telegram.ext import CallbackContext
-    data = await _web_body(request, limit=WEB_RECEIPT_MAX_BODY)
+    # Who is asking first (review, 2 Dec 2026): the large body (up to ~27 MB of JSON) is only read for a logged-in,
+    # verified customer, and at most WEB_RECEIPT_ATTEMPTS_PER_HOUR times an hour each, whatever is in it.
     account = _web_verified_account(request)
     user_id = account["user_id"]
+    if not _web_rate(f"webreceipt:try:{user_id}", WEB_RECEIPT_ATTEMPTS_PER_HOUR, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    data = await _web_body(request, limit=WEB_RECEIPT_MAX_BODY)
     try:
         order_id = int(data.get("order_id"))
     except (TypeError, ValueError):
@@ -14394,6 +14399,24 @@ async def web_receipt(request):
         raise _WebError(429, _WEB_TOO_MANY)
     if not ADMIN_CHAT_ID:
         raise _WebError(503, "Receipts can't be received right now. Please contact us.")
+    if order_id in _WEB_RECEIPT_BUSY:   # a second upload for the same order while the first is still being posted
+        raise _WebError(409, f"The receipt of order #{order_id} is being uploaded already. Please wait a moment.")
+    _WEB_RECEIPT_BUSY.add(order_id)
+    try:
+        return await _web_receipt_post(request, account, order, order_id, files, payer_name)
+    finally:
+        _WEB_RECEIPT_BUSY.discard(order_id)
+
+
+_WEB_RECEIPT_BUSY: set = set()
+
+
+async def _web_receipt_post(request, account: dict, order, order_id: int, files: list, payer_name: str):
+    """web_receipt's second half: the checked files go to the admin's chat and into the approval flow."""
+    import io
+    from telegram import InputFile
+    from telegram.ext import CallbackContext
+    user_id = account["user_id"]
     application = request.app["application"]
     bot = application.bot
     label = f"🌐 {account['email']}"
