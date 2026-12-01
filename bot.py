@@ -14609,8 +14609,8 @@ async def _oidc_key(jwks_url: str, kid: str):
 async def _oidc_verify(id_token, *, jwks_url: str, issuers, client_id: str, nonce: str,
                        nonce_required: bool = True) -> dict:
     """The claims of a provider's ID token after every check, else _OidcError('invalid', why). Only RS256 (never the
-    token's own choice of algorithm: no 'none', no HS256 with the public key). nonce_required=False (Telegram, slice
-    T: its documented /auth parameters don't list nonce): a token without a nonce passes, one with a different nonce
+    token's own choice of algorithm: no 'none', no HS256 with the public key). nonce_required=False (Telegram with
+    TELEGRAM_LOGIN_REQUIRE_NONCE=0): a token without a nonce passes, one with a different nonce
     never does. A numeric aud (Telegram's bot id) is compared as text."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
@@ -15034,11 +15034,16 @@ async def web_oauth_finish(request):
     kind = "oauth_done"
     taken = db_web_token_take(code, kind, use=False)
     cookie = request.cookies.get(_OAUTH_COOKIE, "")
+    confirm_via = ""
     if taken is None and _web_login_telegram_on():
         # slice T: the Mini App's "Open the website" link (made for a Telegram id proven by the Mini App's own token;
         # opened in whatever browser Telegram picks, so no cookie: the 60-second single-use code alone)
         kind = "tg_handoff"
         taken = db_web_token_take(code, kind, use=False)
+        confirm_via = "handoff"
+    elif taken and taken["payload"].get("c") and taken["payload"].get("p") == "telegram" and \
+            taken["payload"].get("a") == "login":
+        confirm_via = "login"   # Telegram's login came back in another browser (no state cookie): confirm first
     elif not taken or not isinstance(cookie, str) or not cookie or \
             not hmac.compare_digest(_web_hash_token(cookie).encode(), str(taken["payload"].get("s", "")).encode()):
         raise _WebError(400, expired)
@@ -15059,14 +15064,14 @@ async def web_oauth_finish(request):
             raise _WebError(403, {"tg_admin": "The admin account can't be used on the website.",
                                   "tg_coworker": "Coworker accounts order in the Telegram bot."}.get(
                                       refusal, "This sign-in can't be used. Please try again."))
-    if kind == "tg_handoff" and data.get("confirm") is not True:
+    if confirm_via and data.get("confirm") is not True:
         # Final review (login CSRF): this link carries no cookie, so anyone could send their OWN link to someone else,
         # who would then order inside the sender's account. The page first asks, naming the Telegram account; the code
         # is spent only by the confirmed request. Looking at it gives the reader up to _TG_HANDOFF_CONFIRM_TTL.
         db_web_token_extend(code, kind, _TG_HANDOFF_CONFIRM_TTL)
         who = ("@" + account["tg_username"]) if account.get("tg_username") else \
             (account.get("tg_name") or f"ID {account['user_id']}")
-        return _web_reply(request, {"ok": False, "confirm_telegram": True, "telegram": who,
+        return _web_reply(request, {"ok": False, "confirm_telegram": True, "telegram": who, "via": confirm_via,
                                     "error": "Confirm to open the website with this Telegram account."}, 409)
     action = st.get("a")
     if action == "password":
@@ -15105,6 +15110,8 @@ async def web_oauth_finish(request):
                                   via="telegram" if provider == "telegram" else "google")
     if kind == "tg_handoff":
         logger.info("web: account #%s logged in from the Mini App's link", account["id"])
+    elif confirm_via:
+        logger.info("web: account #%s logged in with Telegram after confirming (other browser)", account["id"])
     return _web_oauth_cookie(_web_reply(request, _web_logged_in(request, account, token)))
 
 
@@ -15137,7 +15144,10 @@ async def web_unlink(request):
 # Telegram's OpenID Connect login (BotFather → the bot → Login Widget): the same redirect flow as Google (oauth_start,
 # state cookie, PKCE S256, tg_callback, the 60 s #oauth= hand-off, oauth_finish). The ID token is RS256 against
 # Telegram's JWKS, iss https://oauth.telegram.org, aud = the client id (bot id); the customer is the `id` claim
-# (profile scope), which must be an integer Telegram user id.
+# (profile scope): a Telegram user id, sent by Telegram as a string of digits (live, 1 Dec 2026; `sub` is a different
+# value), accepted as digits only. The nonce is required (Telegram echoes it; TELEGRAM_LOGIN_REQUIRE_NONCE=0 turns that
+# off). A callback that comes back in another browser (no state cookie) is not refused: the page asks "Log in as @name?"
+# before the code is spent. The admin / coworkers may do the one-time id check below, then are refused as always.
 # The id check (blocking in the plan: Telegram's page doesn't say in words that `id` is the Bot API user id): until it
 # has been confirmed once, every Telegram login is checked against the bot's own view of that id (getChat: a private
 # chat whose @username equals the token's; an account without a @username can't be the first); the first match is stored in app_meta
@@ -15223,6 +15233,15 @@ def _web_tg_invited(tg_id: int) -> bool:
     if not ids and not os.environ.get("WEB_INVITE_ONLY", "").strip():
         return True
     return str(tg_id) in ids
+
+
+def _web_tg_claim_id(raw):
+    """The ID token's `id` claim as an int. Telegram sends it as a string of digits (live, 1 Dec 2026: "id:str"; it
+    differs from `sub`); a whole number is accepted too. Anything else (float, bool, sign, spaces, other text, missing)
+    is returned unchanged, so _web_tg_refusal answers tg_invalid."""
+    if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,20}", raw):
+        return int(raw)
+    return raw
 
 
 def _web_tg_refusal(tg_id) -> str:
@@ -15355,7 +15374,9 @@ async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
     if chat is None or getattr(chat, "type", "") != "private":
         _web_tg_alert("⚠️ Website: a Telegram login was refused because the id in Telegram's token could not be "
                       "checked yet (the bot can't see that account: they never pressed Start). The first login must "
-                      "be by someone who has used @MedicAccounts_bot. Nothing else is needed.", "tg_id_unchecked")
+                      "be by someone who has used @MedicAccounts_bot. You can do this check yourself: log in on the website with your own "
+                      "Telegram account, if it has a @username (it is still refused afterwards; the check is stored).",
+                      "tg_id_unchecked")
         raise _OidcError("tg_start", "id not checkable yet")
     want_user = str(claims.get("preferred_username") or "").lstrip("@").lower()
     have_user = str(getattr(chat, "username", "") or "").lower()
@@ -15364,7 +15385,9 @@ async def _web_tg_confirm_id(bot, tg_id: int, claims: dict) -> None:
         # which is unique on Telegram, can confirm the id. Refused, nothing stored; the next login is checked again.
         _web_tg_alert("⚠️ Website: a Telegram login was refused because the id in Telegram's token could not be "
                       "checked yet: that account has no @username. The first login must be by a Telegram account "
-                      "that has a @username and has used @MedicAccounts_bot. Nothing else is needed.", "tg_id_noname")
+                      "that has a @username and has used @MedicAccounts_bot. You can do this check yourself: log in on the website with "
+                      "your own Telegram account, if it has a @username (it is still refused afterwards; the check is "
+                      "stored). After that, accounts without a @username log in normally.", "tg_id_noname")
         raise _OidcError("tg_username", "id not checkable without a username")
     match = bool(want_user) and want_user == have_user
     if not match:
@@ -15398,7 +15421,7 @@ async def _telegram_identity(code: str, verifier: str, nonce: str) -> dict:
     try:
         claims = await _oidc_verify(body["id_token"], jwks_url=cfg["jwks"], issuers=_TG_ISSUERS,
                                     client_id=cfg["client_id"], nonce=nonce,
-                                    nonce_required=_web_env_on("TELEGRAM_LOGIN_REQUIRE_NONCE"))
+                                    nonce_required=_web_env_on("TELEGRAM_LOGIN_REQUIRE_NONCE", "1"))
     except _OidcError as e:
         raise _OidcError("tg_" + e.code, e.why)
     return claims
@@ -15413,14 +15436,20 @@ async def web_tg_callback(request):
             return _web_oauth_redirect("login_error=tg_busy")
         state = request.query.get("state", "")
         cookie = request.cookies.get(_OAUTH_COOKIE, "")
-        if not _WEB_TOKEN_RE.fullmatch(state) or not isinstance(cookie, str) or \
-                not hmac.compare_digest(cookie.encode(), state.encode()):
-            logger.info("web: telegram callback refused (state missing or not this browser's)")
+        if not _WEB_TOKEN_RE.fullmatch(state):
+            logger.info("web: telegram callback refused (state missing)")
             return _web_oauth_redirect("login_error=tg_expired")
+        # 1 Dec 2026: on phones Telegram's confirmation often comes back in another browser than the one the login
+        # started in (Telegram's in-app browser ↔ the system browser), so the state cookie is missing. A valid, unused
+        # state is still accepted, but the login is never finished silently (login CSRF: the link could be someone
+        # else's): the hand-off code is marked, and the page asks "Log in as @name?" before oauth_finish spends it.
+        same_browser = isinstance(cookie, str) and bool(cookie) and hmac.compare_digest(cookie.encode(), state.encode())
         taken = db_web_token_take(state, "oauth_state", use=True)
         if not taken or taken["payload"].get("p") != "telegram":
             logger.info("web: telegram callback refused (state expired or used)")
             return _web_oauth_redirect("login_error=tg_expired")
+        if not same_browser:
+            logger.info("web: telegram callback without this browser's state cookie: the page will ask to confirm")
         if request.query.get("error"):
             return _web_oauth_redirect("login_error=tg_cancelled")
         code = request.query.get("code", "")
@@ -15429,16 +15458,19 @@ async def web_tg_callback(request):
         st = taken["payload"]
         claims = await _telegram_identity(code, st.get("v", ""), st.get("n", ""))
         _web_tg_log_claims_once(claims)
-        tg_id = claims.get("id")
+        tg_id = _web_tg_claim_id(claims.get("id"))
         refusal = _web_tg_refusal(tg_id)
         if refusal == "tg_invalid":
             _web_tg_alert("⚠️ Website: a Telegram login was refused: Telegram's token has no usable Telegram id "
                           f"(the 'id' claim is {type(tg_id).__name__}, not a whole number). Telegram login can't work "
                           "until this is looked at.", "tg_id_type")
             raise _OidcError("tg_invalid", f"id claim is {type(tg_id).__name__}")
-        if refusal:
-            raise _OidcError(refusal)
         bot = _web_tg_bot(request)
+        if refusal:
+            # 1 Dec 2026: the admin (or a coworker) may do the one-time id check (it only compares the token's id with
+            # the bot's own view of it and stores the result); then refused as always: no session for them, ever.
+            await _web_tg_confirm_id(bot, tg_id, claims)
+            raise _OidcError(refusal)
         await _web_tg_confirm_id(bot, tg_id, claims)
         account = db_web_tg_account(tg_id, claims.get("preferred_username"), claims.get("name"), ip)
         reachable = await _web_tg_notice(bot, account, "Log in with Telegram")
@@ -15451,8 +15483,10 @@ async def web_tg_callback(request):
     logger.info("web: telegram login account #%s (tg …%s) %s", account["id"], str(tg_id)[-4:],
                 "reachable" if reachable else "NOT reachable by the bot")
     code_out = secrets.token_urlsafe(32)
-    db_web_put_token(code_out, "oauth_done", _OAUTH_DONE_TTL, {"a": "login", "p": "telegram",
-                                                               "s": _web_hash_token(state)}, account["id"])
+    payload = {"a": "login", "p": "telegram", "s": _web_hash_token(state)}
+    if not same_browser:
+        payload["c"] = 1   # finished in another browser: oauth_finish asks to confirm (no cookie check)
+    db_web_put_token(code_out, "oauth_done", _OAUTH_DONE_TTL, payload, account["id"])
     return _web_oauth_redirect("oauth=" + code_out)
 
 

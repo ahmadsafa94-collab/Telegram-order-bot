@@ -32,8 +32,8 @@ const WL_ERRORS={
   tg_invite:'The website is by invitation only for now.',
   tg_closed:'New accounts can\'t be created right now. Please try again later.',
   tg_blocked:'This account is blocked. Please contact us on WhatsApp.',
-  tg_start:'Open @MedicAccounts_bot on Telegram and press Start, then log in again.',
-  tg_username:'Telegram login isn\'t ready for accounts without a @username yet. Please try again later, use your email, or order in @MedicAccounts_bot.',
+  tg_start:'Telegram login isn\'t ready yet. Please use email or Google for now, or try again later.',
+  tg_username:'Telegram login isn\'t ready yet. Please use email or Google for now, or try again later.',
   tg_unconfirmed:'Telegram login isn\'t available right now. Please use your email, or order in @MedicAccounts_bot.'
 };
 const WL_TG='<svg class="wl-tgi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#fff"/><path fill="#2AABEE" d="M5.4 11.8l11.6-4.5c.54-.2 1 .13.83.94l-1.98 9.3c-.15.66-.54.82-1.1.51l-3-2.22-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.56-5.02c.24-.21-.05-.33-.38-.12l-6.87 4.33-2.96-.92c-.64-.2-.66-.64.14-.95z"/></svg>';
@@ -63,9 +63,11 @@ function wlAuthHtml(view,h){
       +webField('wlPw','Password','password','current-password')
       +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="wlPwGo">Connect Google and log in</button>'
       +'<div style="font-size:13px;margin-top:12px">'+webLink('forgot','Forgot your password?')+'</div>';
-  }else if(view==='tgopen'){   // the Mini App's "Open the website" link: never logged in silently (it may have been sent by someone else)
-    h='<div class="wl-p">Open the website as the Telegram account <strong id="wlTgWho"></strong>?</div>'
-      +'<div class="wl-card">Continue only if <b>you</b> just pressed "Open the website" in our Telegram shop. If someone sent you this link, press Cancel: you would be ordering inside <b>their</b> account.</div>'
+  }else if(view==='tgopen'){   // the Mini App's "Open the website" link, or a Telegram login that came back in another browser: never logged in silently (it may have been sent by someone else)
+    const lg=!!(wlPending&&wlPending.via==='login');
+    h='<div class="wl-p">'+(lg?'Log in as the Telegram account':'Open the website as the Telegram account')+' <strong id="wlTgWho"></strong>?</div>'
+      +(lg?'<div class="wl-card">Telegram brought you back in a different browser from the one you started in. Continue only if <b>you</b> just pressed "Log in with Telegram" on this site. If someone sent you this link, press Cancel: you would be ordering inside <b>their</b> account.</div>'
+          :'<div class="wl-card">Continue only if <b>you</b> just pressed "Open the website" in our Telegram shop. If someone sent you this link, press Cancel: you would be ordering inside <b>their</b> account.</div>')
       +(WEB_SESSION?'<div class="wl-fine" style="margin:0 2px 10px">You are logged in here already; continuing switches this browser to the Telegram account.</div>':'')
       +'<div id="webAuthMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="wlTgGo" style="margin-bottom:8px">Continue</button><button class="btn sec" id="wlTgNo">Cancel</button>';
   }else if(view==='privacy'){
@@ -133,7 +135,7 @@ function wlAuthWire(view,b){
     if(go) go.onclick=async()=>{ if(!wlPending){ webOpenAuth('login',WL_ERRORS.expired); return; } go.disabled=true; await wlFinish(wlPending.code,webVal('wlPw')); go.disabled=false; };
     if(pw) pw.addEventListener('keydown',ev=>{ if(ev.key==='Enter'){ ev.preventDefault(); go.click(); } });
   }else if(view==='tgopen'){
-    document.getElementById('webAuthTitle').textContent='Open the website';
+    document.getElementById('webAuthTitle').textContent=(wlPending&&wlPending.via==='login')?'Log in with Telegram':'Open the website';
     const w=document.getElementById('wlTgWho'); if(w) w.textContent=(wlPending&&wlPending.tg)||'from our Telegram shop';
     const go=document.getElementById('wlTgGo'), no=document.getElementById('wlTgNo');
     if(go) go.onclick=async()=>{ if(!wlPending){ webOpenAuth('login',WL_ERRORS.expired); return; } go.disabled=true; await wlFinish(wlPending.code,null,true); go.disabled=false; };
@@ -156,7 +158,7 @@ async function wlFinish(code,password,confirm){
   const d=await webApi('POST','oauth_finish',body);
   if(d.ok&&d.tok){ wlPending=null; return webLoggedIn(d); }
   if(d.ok&&d.linked){ wlPending=null; await wlRefreshMe(); return webOpenAuth('account',d.message||''); }
-  if(d.confirm_telegram&&!confirm){ wlPending={code,tg:d.telegram||''}; return webOpenAuth('tgopen'); }
+  if(d.confirm_telegram&&!confirm){ wlPending={code,tg:d.telegram||'',via:d.via||''}; return webOpenAuth('tgopen'); }
   if(d.need_password){ wlPending={code,email:d.email||''}; if(webAuthView==='oauthpw'&&password) return webMsg(d.error); return webOpenAuth('oauthpw'); }
   if(webAuthView==='oauthpw'&&wlPending&&(d._status===403||d._status===429)) return webMsg(d.error||'Please try again.');
   wlPending=null; webOpenAuth('login',d.error||WL_ERRORS.failed);
