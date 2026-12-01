@@ -13015,6 +13015,9 @@ _WEB_ACCOUNTS_NEW = (("tg_id", "INTEGER"), ("tg_username", "TEXT"), ("tg_name", 
                      ("google_linked_at", "TEXT"))
 
 
+_WEB_ACCOUNTS_REBUILD_FAILED: dict = {}   # {"failed": True} when this start could not rebuild web_accounts
+
+
 def _web_accounts_migrate(conn) -> bool:
     """Once: rebuilds web_accounts so email and pw_hash may be NULL (SQLite can't drop NOT NULL in place). One
     BEGIN IMMEDIATE transaction: a copy of the old rows is kept as web_accounts_pre_login_backup, the rows are copied
@@ -13042,7 +13045,10 @@ def _web_accounts_migrate(conn) -> bool:
         conn.execute("DROP TABLE IF EXISTS web_accounts_new")
         conn.execute(f"CREATE TABLE web_accounts_new ({_WEB_ACCOUNTS_COLS})")
         new_cols = [r[1] for r in conn.execute("PRAGMA table_info(web_accounts_new)").fetchall()]
-        common = ", ".join(c for c in old_cols if c in new_cols)
+        lost = [c for c in old_cols if c not in new_cols]
+        if lost:                                       # a column this code doesn't know: never dropped silently
+            raise RuntimeError(f"the old table has columns the new one lacks ({', '.join(lost)[:120]})")
+        common = ", ".join(old_cols)
         conn.execute(f"INSERT INTO web_accounts_new ({common}) SELECT {common} FROM web_accounts")
         after = conn.execute("SELECT COUNT(*) FROM web_accounts_new").fetchone()[0]
         ids_after = [r[0] for r in conn.execute("SELECT id FROM web_accounts_new ORDER BY id")]
@@ -13067,7 +13073,15 @@ def _web_accounts_migrate(conn) -> bool:
 
 def _web_db_init(conn) -> None:
     conn.execute(f"CREATE TABLE IF NOT EXISTS web_accounts ({_WEB_ACCOUNTS_COLS})")
-    _web_accounts_migrate(conn)
+    try:
+        _web_accounts_migrate(conn)
+    except Exception:
+        # Final review (2 Dec 2026): a failed rebuild (a locked database, anything unexpected) must never stop the
+        # bot from starting: the Telegram shop doesn't need it. The table is as it was (rolled back), email + password
+        # accounts work as before, the next start tries again, and Google sign-in stays off until it has worked.
+        _WEB_ACCOUNTS_REBUILD_FAILED["failed"] = True
+        logger.error("web: web_accounts was NOT rebuilt; the bot starts with the old table and Google sign-in stays "
+                     "off. The next start tries again.")
     have = {r[1] for r in conn.execute("PRAGMA table_info(web_accounts)").fetchall()}
     for col, kind in _WEB_ACCOUNTS_NEW:
         if col not in have:
@@ -13305,7 +13319,14 @@ def customer_label(user_id, username=None) -> str:
 # --- the choke point: what the bot "sends" to a web id -------------------------------------------------------
 
 # True inside a request made with a web session (ws_…): the order it places is tagged source='web' (slice P).
-_WEB_PLACED_ON_SITE = contextvars.ContextVar("web_placed_on_site", default=False)
+# The value is a one-request marker {"on": True}, switched off when the request ends: a task or timer started during
+# the request copies the context, and must not go on tagging other customers' orders (final review, 2 Dec 2026).
+_WEB_PLACED_ON_SITE = contextvars.ContextVar("web_placed_on_site", default=None)
+
+
+def _web_placed_on_site() -> bool:
+    marker = _WEB_PLACED_ON_SITE.get()
+    return bool(marker and marker.get("on"))
 
 # (kind, order_id) of the message being sent; slice 3 sets it around the delivery / payment / ticket sends.
 _WEB_EVENT = contextvars.ContextVar("web_event", default=("message", None))
@@ -14295,8 +14316,15 @@ async def web_login(request):
             logger.info("web: account #%s password hash upgraded to the current scrypt parameters", account["id"])
         except Exception:
             logger.exception("web: could not upgrade the password hash of account #%s", account["id"])
+    # Final review (2 Dec 2026): the password was checked off the event loop; if it was reset or removed meanwhile (a
+    # reset link, or a Google sign-in taking over a never-confirmed account), this login must not outlive that. No
+    # await between this check and the session, so nothing can come in between.
+    fresh = db_web_account(account_id=account["id"])
+    if not fresh or not fresh["pw_hash"] or fresh["pw_changed_at"] != account["pw_changed_at"] or \
+            (fresh["status"] or "active") != "active":
+        raise _WebError(401, _WEB_BAD_LOGIN)
     token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""))
-    return _web_reply(request, _web_logged_in(request, account, token))
+    return _web_reply(request, _web_logged_in(request, fresh, token))
 
 
 async def web_logout(request):
@@ -14448,6 +14476,12 @@ def _google_cfg() -> dict:
 def _web_login_google_on() -> bool:
     """WEB_LOGIN_GOOGLE on and the client configured (the switch alone, without both values, says so once a day)."""
     if not _web_env_on("WEB_LOGIN_GOOGLE"):
+        return False
+    if _WEB_ACCOUNTS_REBUILD_FAILED:     # web_accounts still has NOT NULL email / password: no Google-only accounts
+        if time.monotonic() - _WEB_LOGIN_WARNED.get("rebuild", -1e9) > 86400:
+            _WEB_LOGIN_WARNED["rebuild"] = time.monotonic()
+            logger.warning("web: WEB_LOGIN_GOOGLE is on but web_accounts could not be rebuilt at the start: Google "
+                           "sign-in stays off")
         return False
     cfg = _google_cfg()
     if cfg["client_id"] and cfg["secret"]:
@@ -14866,6 +14900,9 @@ async def web_google_callback(request):
     except _OidcError as e:
         logger.info("web: google sign-in refused (%s: %s)", e.code, e.why)
         return _web_oauth_redirect("login_error=" + e.code)
+    except Exception as e:   # a top-level navigation: never a JSON error page (and never the exception's text)
+        logger.error("web: google callback failed (%s)", type(e).__name__)
+        return _web_oauth_redirect("login_error=failed")
     logger.info("web: google sign-in account #%s (%s) %s", account_id, _web_mask_email(email), how)
     code_out = secrets.token_urlsafe(32)
     db_web_put_token(code_out, "oauth_done", _OAUTH_PASSWORD_TTL if action == "password" else _OAUTH_DONE_TTL,
@@ -28861,7 +28898,7 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     if created is not None:
         created.append(order_id)
     web_order = is_web_user(user_id)
-    if web_order or _WEB_PLACED_ON_SITE.get():   # the session type decides where it was placed (slice P)
+    if web_order or _web_placed_on_site():   # the session type decides where it was placed (slice P)
         conn = sqlite3.connect(DB_PATH)
         conn.execute("UPDATE orders SET source = 'web' WHERE id = ?", (order_id,))   # 🌐 placed on the website
         conn.commit()
@@ -29214,6 +29251,7 @@ async def http_submit_order(request):
     if not isinstance(data, dict) or not data.get("items"):
         return web.json_response({"ok": False, "error": "Your cart was empty."}, status=400, headers=_post_cors_headers())
     web_customer = is_web_user(user_id)
+    placed_marker = None
     if web_customer:
         # 🌐 a website order (slice 2, 2 Dec 2026; only a verified web session gets here): the website's payment
         # methods, no items sold only in Telegram, no credits, caps on open unpaid orders and orders a day
@@ -29224,7 +29262,8 @@ async def http_submit_order(request):
     if _is_web_session_request(request):
         # Slice P (1–2 Dec 2026): what follows "placed on the website" keys on the session type, not on the id (a
         # Telegram-id session, slice T, is a Telegram customer everywhere else): source='web', no credits.
-        _WEB_PLACED_ON_SITE.set(True)    # this request's task only
+        placed_marker = {"on": True}
+        _WEB_PLACED_ON_SITE.set(placed_marker)    # this request only: switched off below when it ends
         data = {**data, "use_credits": False}
 
     # Everything below must always resolve to a JSON response — an
@@ -29262,6 +29301,9 @@ async def http_submit_order(request):
             {"ok": False, "error": "Something went wrong placing your order — please try again or contact support."},
             status=500, headers=_post_cors_headers(),
         )
+    finally:
+        if placed_marker is not None:
+            placed_marker["on"] = False
     status = 200 if result.get("ok") else 400
     return web.json_response(result, status=status, headers=_post_cors_headers())
 
