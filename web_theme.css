@@ -504,6 +504,7 @@ html.web .wc-row textarea{border-color:var(--d-line2)}
   html.web #pendingContent .web-order{padding:20px 22px!important}
   html.web #wcBtn{right:24px;bottom:24px;width:auto;height:52px;padding:0 20px 0 16px;border-radius:999px;gap:8px;font:inherit;font-weight:700;font-size:15px}
   html.web #wcBtn .wt-ask{display:inline}
+  html.web .wc-wa .wc-lb{display:none}html.web .wc-wa .wc-ic{display:inline;font-size:18px}html.web .wc-wa{padding:6px 8px}   /* icons only in the 380 px card */
   html.web #wcBtn svg{width:24px;height:24px}
   html.web body:has(.floating-checkout.vis) #wcBtn{bottom:96px}
   /* sheets in the middle */
