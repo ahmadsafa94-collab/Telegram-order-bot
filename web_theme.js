@@ -383,6 +383,12 @@ function webThemeInit(){
     const y=sec.getBoundingClientRect().top+window.scrollY-(hdr?hdr.offsetHeight:0)-12;
     window.scrollTo(0,Math.max(0,y));
   };
+  // AI through the Telegram bot and "Both of them" need Telegram: not sold on the website (WEB.hidden), so their
+  // chips are left out instead of shown greyed (owner, 2 Dec 2026).
+  try{ const hid=new Set((WEB&&WEB.hidden)||[]);
+    for(let i=UP_AI.length-1;i>=0;i--) if(hid.has(UP_AI[i].id)) UP_AI.splice(i,1);
+    if(upCfg.ai&&hid.has(upCfg.ai)) upCfg.ai='';
+    drawUpConfigurator(); }catch(e){ console.error(e); }
   wrap('showPage',wtSyncNav);
   wrap('syncBasket',wtSyncCount);
   wrap('webSetUnread',wtSyncUnread);
