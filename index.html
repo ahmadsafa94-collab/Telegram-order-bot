@@ -1373,6 +1373,7 @@ let appliedDiscountItems = null;   // a code limited to some subscriptions: thei
 
 // ── Catalog data ──────────────────────────────────────────────────────
 const IMD = new Set(['imd_6m','imd_1y','imd_2y']);
+const TOOLKIT = new Set(['mtk_3m','mtk_6m','mtk_1y']);
 
 // Uptodate AI is a code-redemption product — no account/credentials are
 // needed at all, it's delivered automatically right after payment. Skip
@@ -1435,6 +1436,16 @@ const CATALOG = [
   {id:'ai_bots',name:'Telegram AI Bots',emoji:'🤖',row2:true,groups:[
     {label:'Bot Subscriptions',items:[
       {id:'medical_toolkit',name:'Medical Toolkit Bot',sub:'Full Access · 1 Month',price:5},
+    ]},
+  ]},
+  // Medical Toolkit (owner, 2 Dec 2026): username, email and password, registered on @Medicaltoolkit_bot and
+  // medicaltoolkit.app once the payment is approved. Price not set yet (0 = "Price not yet set", can't be added; the
+  // admin sets it in Manage Stock) and the tab is hidden for customers until the bot's link says `tk` (HIDDEN_TABS).
+  {id:'toolkit',name:'Medical Toolkit',emoji:'🩺',row2:true,groups:[
+    {label:'Subscription',items:[
+      {id:'mtk_3m',name:'Medical Toolkit',sub:'3 Months · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
+      {id:'mtk_6m',name:'Medical Toolkit',sub:'6 Months · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
+      {id:'mtk_1y',name:'Medical Toolkit',sub:'1 Year · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
     ]},
   ]},
   // Catch-all — rendered on its own row of tabs below iMD/Uptodate/Amboss
@@ -1541,6 +1552,8 @@ CATALOG.forEach(c=>{
 
 // Tabs switched off in the Mini App Editor: still defined above, just not shown.
 const HIDDEN_TABS = new Set(['ai_bots']);
+// Medical Toolkit: only the admin and links the bot marked `tk` (sales switched on) see it.
+if (!(ADMIN_EDIT || (SUBS_DATA && SUBS_DATA.tk))) HIDDEN_TABS.add('toolkit');
 for (let c = CATALOG.length - 1; c >= 0; c--) if (HIDDEN_TABS.has(CATALOG[c].id)) CATALOG.splice(c, 1);
 
 const IMAP = {};
@@ -4028,12 +4041,15 @@ function makeRow(itm,solo){
   if(itm.configurator) return makeUpConfigurator(itm);
   const d=document.createElement('div'); d.className=solo?'solo':'row';
   d.dataset.itemId=itm.id; d.dataset.base=itm.price; d.dataset.name=itm.name;
-  const oos=OOS_IDS.has(itm.id);
-  const priceHtml = rowPriceHtml(itm.id, itm.price);
+  const unpriced=TOOLKIT.has(itm.id)&&!(Number(itm.price)>0);   // "Price not yet set": can't be added
+  const oos=OOS_IDS.has(itm.id)||unpriced;
+  const priceHtml = unpriced ? '<span style="font-size:11px;color:var(--hint);font-weight:600">Price not yet set</span>'
+    + ((PREVIEW_CW||ADMIN_EDIT) ? `<button class="cw-edit" title="Edit this price" onclick="event.stopPropagation();openCwPriceEdit('${itm.id}')">✏️</button>` : '')
+    : rowPriceHtml(itm.id, itm.price);
   d.innerHTML=`${solo?`<div style="font-size:21px">${escHtml(String(itm.e||'📦'))}</div>`:''}
     <div class="ri"><div class="rn">${escHtml(String(itm.name))}</div><div class="rs">${escHtml(String(itm.sub||''))}</div>${promoWas(itm.id)!=null&&PROMO_DATA&&PROMO_DATA.l?`<div class="promo-note">${escHtml(PROMO_DATA.l)}</div>`:''}</div>
     <div class="rp">${priceHtml}</div>
-    <button class="add-btn${oos?' oos':(cart[itm.id]?' in':'')}" id="ab-${itm.id}" ${oos?'disabled':''} onclick="${oos?"event.stopPropagation();showToast('Out of stock')":`addItem('${itm.id}')`}">${oos?'✕':(cart[itm.id]?'✓':'+')}</button>${oos?'':`<span class="qty-step"><button class="qs-btn minus" type="button" aria-label="One less" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),-1)">−</button><span class="qs-n">${cart[itm.id]?cart[itm.id].qty:1}</span><button class="qs-btn" type="button" aria-label="One more" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),1)">+</button></span>`}`;
+    <button class="add-btn${oos?' oos':(cart[itm.id]?' in':'')}" id="ab-${itm.id}" ${oos?'disabled':''} onclick="${oos?`event.stopPropagation();showToast('${unpriced?'Price not yet set':'Out of stock'}')`:`addItem('${itm.id}')`}">${oos?'✕':(cart[itm.id]?'✓':'+')}</button>${oos?'':`<span class="qty-step"><button class="qs-btn minus" type="button" aria-label="One less" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),-1)">−</button><span class="qs-n">${cart[itm.id]?cart[itm.id].qty:1}</span><button class="qs-btn" type="button" aria-label="One more" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),1)">+</button></span>`}`;
   return d;
 }
 
@@ -4579,6 +4595,9 @@ function buildDetailForms(){
         // entirely (empty cart submitted). It just has no input fields,
         // so there's nothing to fill in or validate.
         el.appendChild(makeNoDetailsBlock(id,name,price,q));
+      } else if(TOOLKIT.has(id)){
+        anyDetailsNeeded=true;
+        el.appendChild(makeToolkitBlock(id,name,price,q));
       } else {
         anyDetailsNeeded=true;
         el.appendChild(makeDetailBlock(id,name,price,q));
@@ -4601,6 +4620,16 @@ function makeNoDetailsBlock(id,name,price,idx){
     `<div class="ptag">$${price}</div>`+
     `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>`+
     `<div style="font-size:12px;color:var(--hint);padding:4px 2px 8px">${note}</div>`;
+  return w;
+}
+// Medical Toolkit: no New/Renewal, three fields; the account is made after the payment is approved.
+function makeToolkitBlock(id,name,price,idx){
+  const w=document.createElement('div'); w.className='dblock'; w.dataset.id=id; w.dataset.idx=idx; w.dataset.type='new';
+  const lbl=idx>0?` #${idx+1}`:'';
+  w.innerHTML=`<div class="dheader"><div class="ri"><div class="rn">${escHtml(String(name))}${lbl}</div></div><div class="ptag">$${price}</div>`+
+    `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>`+
+    `<div id="ff-${id}-${idx}">${flds(id,idx,[['username','Username','text','3-32 characters: letters, digits, . - _ (no spaces)'],['email','Email','email',''],['password','Password','password','8+ characters']])}</div>`+
+    `<div style="font-size:12px;color:var(--hint);padding:4px 2px 8px">✅ Your account is created on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved, and the login is sent here.</div>`;
   return w;
 }
 function makeDetailBlock(id,name,price,idx){
@@ -4634,7 +4663,7 @@ function validateDetails(root){
   let ok=true;
   (root||document).querySelectorAll('.dblock').forEach(block=>{
     const id=block.dataset.id, idx=parseInt(block.dataset.idx||0);
-    const isImd=IMD.has(id);
+    const isImd=IMD.has(id), isTk=TOOLKIT.has(id);
     const type=block.dataset.type||'new';
     block.querySelectorAll('input').forEach(inp=>{
       const n=inp.name,v=inp.value.trim();
@@ -4642,6 +4671,11 @@ function validateDetails(root){
       inp.classList.remove('err'); if(fe) fe.textContent='';
       if(!v){setErr(inp,'Required');ok=false;return;}
       if(n==='email'&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)){setErr(inp,'Enter a valid email');ok=false;return;}
+      if(isTk){
+        if(n==='username'&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]{2,31}$/.test(v)){setErr(inp,'3-32 characters: letters, digits, . - _');ok=false;return;}
+        if(n==='password'&&v.length<8){setErr(inp,'At least 8 characters');ok=false;return;}
+        return;
+      }
       if(n==='username'&&v.length<6){setErr(inp,'At least 6 characters');ok=false;return;}
       if(n==='username'&&isImd&&type==='new'&&/\s/.test(v)){setErr(inp,'One word only — no spaces');ok=false;return;}
       if(n==='password'&&type==='new'&&isImd){
