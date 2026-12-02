@@ -19376,7 +19376,7 @@ def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_
     usernames (lower case) that may be used again (🔁 Register again: the old account's). (info, None) or (None,
     what to tell the admin)."""
     kind = _register_kind(item_id)
-    if kind not in ("imd", "generic"):
+    if kind not in ("imd", "generic", "toolkit"):
         return {"account_type": "new"}, None        # a code, a book, manual access: nothing to fill in
     if not isinstance(details, dict):
         return None, "Fill in the account details."
@@ -19387,6 +19387,8 @@ def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_
         if msg.startswith("missing account details: "):
             msg = "Fill in the account details: " + msg.split(": ", 1)[1].replace("_", " ")
         return None, msg[0].upper() + msg[1:] + ("" if msg.endswith(".") else ".")
+    if kind == "toolkit":
+        return info, None   # _clean_register_info checked it; the Toolkit itself refuses a taken username or email
     if info["account_type"] == "new":
         if not _EMAIL_RE.match(info["email"]):
             return None, "Enter a valid email."
@@ -19411,7 +19413,7 @@ def _admin_order_products(coworker_id=None, extra: bool = False) -> list:
             continue
         price = _coworker_unit_price_by_id(iid, coworker_id) if coworker_id else customer_price(iid)
         p = {"id": iid, "name": v[0], "price": round(float(price), 2),
-             "details": _register_kind(iid) in ("imd", "generic") and not (extra and iid in UPTODATE_AI_ON_ACCOUNT),
+             "details": _register_kind(iid) in ("imd", "generic", "toolkit") and not (extra and iid in UPTODATE_AI_ON_ACCOUNT),
              "addon": iid in UPTODATE_AI_ADDONS}
         if extra:
             p.update(oos=iid in out_of_stock, instant=(iid in UPTODATE_AI_TRIGGER_ITEMS or iid in UPTODATE_AI_BUNDLE_ITEMS
@@ -19915,7 +19917,7 @@ async def http_admin_create_order(request):
         waiting = conn.execute("SELECT item_id FROM fulfilment WHERE order_id = ? AND COALESCE(info_json, '') IN ('', '{}')",
                                (order_id,)).fetchall()
         conn.close()
-        asks = [i for (i,) in waiting if _register_kind(i) in ("imd", "generic") and i not in UPTODATE_AI_ON_ACCOUNT]
+        asks = [i for (i,) in waiting if _register_kind(i) in ("imd", "generic", "toolkit") and i not in UPTODATE_AI_ON_ACCOUNT]
         nxt = ("please send your account details for it when asked below." if asks else
                "we'll deliver it here soon.")
         try:
@@ -25049,7 +25051,7 @@ async def change_unit_item(application, fulfilment_id: int, new_item: str, mode:
     if mode not in ("details", "ask"):
         return {"ok": False, "status": 400, "error": "Invalid request"}
     kind = _register_kind(new_item)
-    takes_details = kind in ("imd", "generic") and new_item not in UPTODATE_AI_ON_ACCOUNT
+    takes_details = kind in ("imd", "generic", "toolkit") and new_item not in UPTODATE_AI_ON_ACCOUNT
     ask_type = ask_type if ask_type in ("new", "renew") and kind == "generic" else None
     note = (note or "").strip() if isinstance(note, str) else ""
     if len(note) > REASK_NOTE_MAX:
@@ -26433,14 +26435,32 @@ async def toolkit_register_and_deliver(context, fulfilment_id: int, by_admin: bo
             await context.bot.send_message(
                 chat_id=ADMIN_CHAT_ID,
                 text=(f"⚠️ {name} — Order #{order_id}: the Medical Toolkit account was not delivered: {error}.\n\n"
-                      "Fix it (✏️ Edit details, a different username, the Toolkit settings) and tap 🔁 Register again, "
-                      "or send the customer a text with 📤 Send Credentials."),
+                      "Fix it (ask the customer for another username with 🔁 Ask for details again, or the Toolkit settings) "
+                      "and tap 🔁 Register again, or send the customer a text with 📤 Send Credentials."),
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("🔁 Register again", callback_data=f"tkreg:{fulfilment_id}")],
                     [InlineKeyboardButton("📤 Send Credentials", callback_data=f"deliver:{fulfilment_id}")]]))
         except Exception:
             logger.exception("toolkit: couldn't tell the admin about order #%s", order_id)
     return False
+
+
+async def _toolkit_run_ready(context, order_id: int, user_id: int) -> bool:
+    """Registers and sends every Medical Toolkit unit of this order that holds its details and waits for delivery
+    (paid orders only; each is tried once by itself). True when one was delivered (that delivery already moved the
+    queue on)."""
+    if not order_id or user_id == ADMIN_ORDER_USER_ID:   # an order by the admin is delivered by hand
+        return False
+    conn = sqlite3.connect(DB_PATH)
+    units = conn.execute(
+        "SELECT id FROM fulfilment WHERE order_id = ? AND state = 'awaiting_delivery' AND item_id IN (%s) ORDER BY id"
+        % ",".join("?" * len(TOOLKIT_ITEMS)), (order_id, *sorted(TOOLKIT_ITEMS))).fetchall()
+    conn.close()
+    delivered = False
+    for (fid,) in units:
+        if await toolkit_register_and_deliver(context, fid):
+            delivered = True
+    return delivered
 
 
 async def toolkit_register_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -26457,6 +26477,10 @@ async def toolkit_register_tap(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     if row[5] == "delivered":
         await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text="That one was already delivered; nothing was sent again.")
+        return
+    paid = db_get_order(row[1])
+    if not paid or paid[5] not in ("paid", "delivered"):
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=f"Order #{row[1]} isn't paid yet, so nothing was registered.")
         return
     if await toolkit_register_and_deliver(context, fulfilment_id, by_admin=True):
         await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=f"✅ Order #{row[1]}: registered and sent to the customer.")
@@ -26478,6 +26502,9 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
             return
         order_id = needs[0][1]
 
+    if only_fid is None and await _toolkit_run_ready(context, order_id, user_id):
+        return   # a Toolkit delivery went through _deliver_credentials, which moved the queue on
+
     if only_fid is not None:
         one = db_get_fulfilment(only_fid)
         if not one or one[1] != order_id or one[5] != "needs_info":
@@ -26496,18 +26523,13 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
             "SELECT item_id FROM fulfilment WHERE order_id = ? AND state = 'awaiting_delivery'",
             (order_id,),
         ).fetchall() if order_id else []
-        tk_units = conn.execute(
-            "SELECT id FROM fulfilment WHERE order_id = ? AND state = 'awaiting_delivery' AND item_id IN (%s)"
-            % ",".join("?" * len(TOOLKIT_ITEMS)), (order_id, *sorted(TOOLKIT_ITEMS))).fetchall() if order_id else []
         conn.close()
         manual_items = [
             iid for (iid,) in waiting
             if iid not in IMD_TRIGGER_ITEMS and iid not in UPTODATE_AI_TRIGGER_ITEMS and not iid.startswith("book_")
             and iid not in TOOLKIT_ITEMS   # the Medical Toolkit account is registered right away, no 48 hours
         ]
-        if user_id != ADMIN_ORDER_USER_ID:   # an order by the admin is delivered by hand
-            for (tk_fid,) in tk_units:
-                await toolkit_register_and_deliver(context, tk_fid)
+
         if manual_items and user_id:
             try:
                 with web_event("payment_ok", order_id):   # 🌐 in the same email as "Payment confirmed"
@@ -26670,6 +26692,10 @@ async def process_next_in_queue(context: ContextTypes.DEFAULT_TYPE, user_id: int
                         [[InlineKeyboardButton("📤 Send Credentials", callback_data=f"deliver:{fulfilment_id}")]]
                     ),
                 )
+        elif item_id in TOOLKIT_ITEMS and not existing_info.get("username") and user_id != ADMIN_ORDER_USER_ID:
+            # no usable details on file (an order made without them): ask the customer, like any unit without details
+            await start_generic_collection(context, order_id, user_id, item_id, fulfilment_id)
+            return
         elif item_id in TOOLKIT_ITEMS:
             # details already stored (Mini App / support chat): the account is registered and sent now that it's paid
             db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
@@ -26915,6 +26941,9 @@ async def generic_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
         data["account_type"] = "new"
         db_set_fulfilment_info(fulfilment_id, data)
         db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
+        db_set_meta(f"toolkit_tried:{fulfilment_id}", "")   # new details: the automatic try is open again
+        if db_get_reask(fulfilment_id).get("at") and not db_get_reask(fulfilment_id).get("done_at"):
+            db_reask_answered(fulfilment_id)
         if not await toolkit_register_and_deliver(context, fulfilment_id):
             await process_next_in_queue(context, update.effective_user.id, order_id)
         return
