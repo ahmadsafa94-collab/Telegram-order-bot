@@ -1417,6 +1417,8 @@ const CATALOG = [
       {id:'up_offline_web',name:'Uptodate Online + Offline',sub:'Official App + Browser Access · 1 Year',price:42},
       {id:'up_pathways_web',name:'Uptodate Online + Pathways',sub:'Official App + Browser Access · 1 Year',price:47},
       {id:'up_vip_web',name:'Uptodate Online + Pathways + Offline',sub:'Official App + Browser Access · 1 Year',price:57},
+      {id:'up_pathways_plain_web',name:'Uptodate Online + Pathways',sub:'Official App + Browser Access (without Pathways) · 1 Year',price:42},
+      {id:'up_vip_plain_web',name:'Uptodate Online + Pathways + Offline',sub:'Official App + Browser Access (without Pathways) · 1 Year',price:52},
       {id:'uptodate_ai_expert_1y',name:'Uptodate AI add-on: Uptodate Expert (official app)',sub:'1 Year',price:15},
       {id:'uptodate_ai_tg_1y',name:'Uptodate AI add-on: Uptodate AI (Telegram bot)',sub:'1 Year',price:10},
       {id:'uptodate_ai_both_1y',name:'Uptodate AI add-on: Expert (official app) + Telegram bot',sub:'1 Year',price:20},
@@ -5226,7 +5228,7 @@ const UP_AI = [
   {id:'uptodate_ai_tg_1y',chip:'AI through Telegram bot'},
   {id:'uptodate_ai_both_1y',chip:'Both of them'},
 ];
-const UP_PLAN_IDS = new Set(['up_online_app','up_online_web','up_offline_app','up_offline_web','up_pathways_app','up_pathways_web','up_vip_app','up_vip_web']);
+const UP_PLAN_IDS = new Set(['up_online_app','up_online_web','up_offline_app','up_offline_web','up_pathways_app','up_pathways_web','up_vip_app','up_vip_web','up_pathways_plain_web','up_vip_plain_web']);
 const UP_AI_IDS = new Set(UP_AI.map(a=>a.id));
 const upPrice = id => { const i=IMAP[id]; if(!i) return null; return hasCoworkerDiscount(id)?coworkerPrice(i.price,id):i.price; };
 const upMoney = n => '$'+(Math.round(n*100)/100).toFixed(2).replace(/\.00$/,'');
@@ -5234,15 +5236,18 @@ const upMoney = n => '$'+(Math.round(n*100)/100).toFixed(2).replace(/\.00$/,'');
 // total, and "+" which saves it as one account and lists it under the card.
 const UP_FEATURES = [   // feature → plan item (the _app item; its _web twin has Browser Access)
   {k:'',label:'Online only',app:'up_online_app',web:'up_online_web'},
-  {k:'pathways',label:'Pathways',app:'up_pathways_app',web:'up_pathways_web'},
+  {k:'pathways',label:'Pathways',app:'up_pathways_app',web:'up_pathways_web',plain:'up_pathways_plain_web'},
   {k:'offline',label:'Offline',app:'up_offline_app',web:'up_offline_web'},
-  {k:'both',label:'Pathways + Offline',app:'up_vip_app',web:'up_vip_web'},
+  {k:'both',label:'Pathways + Offline',app:'up_vip_app',web:'up_vip_web',plain:'up_vip_plain_web'},
 ];
-const upCfg = {feature:'', browser:false, ai:''};
+// browser: '' none · 'plain' Browser Access (Online only on the website) · 'pathways' Pathways Browser Access.
+// With Pathways on the app, plain Browser Access is its own plan (f.plain, owner 2 Dec 2026).
+const upCfg = {feature:'', browser:'', ai:''};
 let upSaved = [];   // [{plan, ai}] — each saved set-up = one Uptodate account in the basket
 const upFeat = k => UP_FEATURES.find(f=>f.k===k)||UP_FEATURES[0];
 const upChip = (on,label,price,click,dis) => `<button type="button" class="up-chip${on?' on':''}"${dis?' disabled':''} onclick="event.stopPropagation();${click}">${label}${price?`<span>${price}</span>`:''}</button>`;
-function upCfgPlan(){ const f=upFeat(upCfg.feature); return upCfg.browser?f.web:f.app; }
+function upCfgPlan(){ const f=upFeat(upCfg.feature); if(!upCfg.browser) return f.app;
+  return upCfg.browser==='plain'&&f.plain?f.plain:f.web; }
 function upCfgTotal(){ return (upPrice(upCfgPlan())||0)+(upCfg.ai?(upPrice(upCfg.ai)||0):0); }
 function upAvail(id){ return IMAP[id]&&!OOS_IDS.has(id)&&!REMOVED_IDS.has(id); }
 function makeUpConfigurator(itm){
@@ -5262,11 +5267,11 @@ function drawUpConfigurator(){
   let html=`<div class="row up-head"><div class="ri"><div class="rn">Uptodate Online - 1 Year (Official App)</div><div class="rs">Choose what you need below, then tap +</div></div><div class="rp">${rowPriceHtml('up_online_app', IMAP.up_online_app.price)}</div></div>`;
   html+='<div class="up-sec"><div class="up-lbl">Features</div><div class="up-chips">'+
     UP_FEATURES.filter(x=>x.k).map(x=>upChip(upCfg.feature===x.k, escHtml(x.label), plus(x.app,'up_online_app'), `upSetFeature('${x.k}')`, !upAvail(x.app))).join('')+'</div></div>';
-  // Both browser options always show: Browser Access (+12) for plans without Pathways, Pathways Browser Access (+17)
-  // for plans with it (choosing it on a plan without Pathways adds Pathways).
+  // Both browser options always show: Browser Access (+12, Online only on the website, also with Pathways on the
+  // app: owner 2 Dec 2026) and Pathways Browser Access (+17; choosing it on a plan without Pathways adds Pathways).
   html+='<div class="up-sec"><div class="up-lbl">Browser</div><div class="up-chips">'+
-    upChip(upCfg.browser&&!hasP, 'Browser Access', plus('up_online_web','up_online_app'), "upPickBrowser('plain')", !upAvail(hasP?'up_online_web':f.web))+
-    upChip(upCfg.browser&&hasP, 'Pathways Browser Access', plus('up_pathways_web','up_pathways_app'), "upPickBrowser('pathways')", !upAvail(hasP?f.web:'up_pathways_web'))+'</div></div>';
+    upChip(upCfg.browser==='plain', 'Browser Access', plus(hasP?f.plain:f.web, f.app), "upPickBrowser('plain')", !upAvail(hasP?f.plain:f.web))+
+    upChip(upCfg.browser==='pathways', 'Pathways Browser Access', plus('up_pathways_web','up_pathways_app'), "upPickBrowser('pathways')", !upAvail(hasP?f.web:'up_pathways_web'))+'</div></div>';
   html+='<div class="up-sec"><div class="up-lbl">AI</div><div class="up-chips">'+
     UP_AI.map(a=>upChip(upCfg.ai===a.id, escHtml(a.chip), upAvail(a.id)?'+'+upMoney(upPrice(a.id)):'', `upSetAi('${a.id}')`, !upAvail(a.id))).join('')+'</div></div>';
   const ok=upAvail(upCfgPlan());
@@ -5279,17 +5284,22 @@ function drawUpConfigurator(){
   el.innerHTML=html;
 }
 function upCfgSummary(c){
-  const plan=c.plan||upCfgPlan(), f=UP_FEATURES.find(x=>x.app===plan||x.web===plan)||UP_FEATURES[0];
-  const browser=c.plan?plan===f.web:c.browser, ai=UP_AI.find(a=>a.id===c.ai);
-  return ['Online'+(f.k?' + '+f.label:''), browser?'Browser':'', ai?'AI: '+ai.chip:''].filter(Boolean).join(' · ');
+  const plan=c.plan||upCfgPlan(), f=UP_FEATURES.find(x=>x.app===plan||x.web===plan||x.plain===plan)||UP_FEATURES[0];
+  const browser=c.plan?(plan===f.plain?'plain':plan===f.web?'web':''):c.browser, ai=UP_AI.find(a=>a.id===c.ai);
+  const plainP=browser==='plain'&&(f.k==='pathways'||f.k==='both');
+  return ['Online'+(f.k?' + '+f.label:''), browser?(plainP?'Browser (without Pathways)':'Browser'):'', ai?'AI: '+ai.chip:''].filter(Boolean).join(' · ');
 }
-function upSetFeature(k){ upCfg.feature=upCfg.feature===k?'':k; drawUpConfigurator(); }
+function upSetFeature(k){
+  upCfg.feature=upCfg.feature===k?'':k;
+  // Pathways Browser Access needs Pathways on the app: dropping Pathways keeps plain Browser Access instead
+  if(upCfg.browser==='pathways'&&upCfg.feature!=='pathways'&&upCfg.feature!=='both') upCfg.browser='plain';
+  drawUpConfigurator();
+}
 function upPickBrowser(kind){
   const hasP=upCfg.feature==='pathways'||upCfg.feature==='both';
-  if(kind==='plain'&&hasP){ showToast('With Pathways, choose Pathways Browser Access'); return; }
-  if(kind==='pathways'&&!hasP){ upCfg.feature=upCfg.feature==='offline'?'both':'pathways'; upCfg.browser=true;
+  if(kind==='pathways'&&!hasP){ upCfg.feature=upCfg.feature==='offline'?'both':'pathways'; upCfg.browser='pathways';
     showToast('Pathways added: Pathways Browser Access needs it'); drawUpConfigurator(); return; }
-  upCfg.browser=!upCfg.browser; drawUpConfigurator();
+  upCfg.browser=upCfg.browser===kind?'':kind; drawUpConfigurator();
 }
 function upSetAi(id){ upCfg.ai=upCfg.ai===id?'':id; drawUpConfigurator(); }
 function upSaveCfg(){
@@ -5297,7 +5307,7 @@ function upSaveCfg(){
   addItem(plan); if(upCfg.ai) addItem(upCfg.ai);   // into the basket first: the list is checked against it
   upSaved.push({plan, ai:upCfg.ai});
   showToast('Uptodate account '+upSaved.length+' added · '+upMoney(upCfgTotal())+'. Set up another or check out.');
-  upCfg.feature=''; upCfg.browser=false; upCfg.ai='';
+  upCfg.feature=''; upCfg.browser=''; upCfg.ai='';
   drawUpConfigurator();
 }
 function upRemoveSaved(i){

@@ -232,6 +232,9 @@ MENU = {
     "up_pathways_web": ("Uptodate Online + Pathways 1 Year - Official App + Browser Access", 47.00),
     "up_vip_app": ("Uptodate Online + Pathways + Offline 1 Year - Official App", 40.00),
     "up_vip_web": ("Uptodate Online + Pathways + Offline 1 Year - Official App + Browser Access", 57.00),
+    # Pathways on the app, plain Browser Access (Online only, no Pathways) on the website: +12 (owner, 2 Dec 2026)
+    "up_pathways_plain_web": ("Uptodate Online + Pathways 1 Year - Official App + Browser Access (without Pathways)", 42.00),
+    "up_vip_plain_web": ("Uptodate Online + Pathways + Offline 1 Year - Official App + Browser Access (without Pathways)", 52.00),
     # AI add-ons, 1 year, sold only together with an Uptodate plan (UPTODATE_AI_ADDONS / addon_problem).
     "uptodate_ai_expert_1y": ("Uptodate Expert AI (Official App) - 1 Year add-on", 15.00),
     "uptodate_ai_tg_1y": ("Uptodate AI (Telegram Bot) - 1 Year add-on", 10.00),
@@ -282,7 +285,7 @@ MENU = {
 DEFAULT_ITEM_COSTS = {
     "imd_6m": 33.5, "imd_1y": 47.5, "imd_2y": 95.0,  # 2 Years = two 1-year serials
     "imd_new_6m": 33.5, "imd_renew_6m": 33.5, "imd_new_1y": 47.5, "imd_renew_1y": 47.5,
-    "up_online_web": 5.0, "up_offline_web": 5.0, "up_pathways_web": 5.0,
+    "up_online_web": 5.0, "up_offline_web": 5.0, "up_pathways_web": 5.0, "up_pathways_plain_web": 5.0,
     "up_pathways_app": 10.0,
     "amboss_library": 30.0, "amboss_premium_1y": 35.0, "item4": 35.0,
     "boardvitals": 35.0,
@@ -434,6 +437,8 @@ CATALOG = {
                 "children": {
                     "up_pathways_app": {"label": "Official App", "item": "up_pathways_app"},
                     "up_pathways_web": {"label": "Official App + Browser Access", "item": "up_pathways_web"},
+                    "up_pathways_plain_web": {"label": "Official App + Browser Access (without Pathways)",
+                                              "item": "up_pathways_plain_web"},
                 },
             },
             "up_vip": {
@@ -441,6 +446,8 @@ CATALOG = {
                 "children": {
                     "up_vip_app": {"label": "Official App", "item": "up_vip_app"},
                     "up_vip_web": {"label": "Official App + Browser Access", "item": "up_vip_web"},
+                    "up_vip_plain_web": {"label": "Official App + Browser Access (without Pathways)",
+                                         "item": "up_vip_plain_web"},
                 },
             },
             "up_ai_addons": {
@@ -494,7 +501,8 @@ UPTODATE_AI_CODE_POOL = {"uptodate_ai_2m": UPTODATE_AI_CODES_DURATION, "uptodate
                          "uptodate_ai_tg_1y": UPTODATE_AI_CODES_1Y, "uptodate_ai_both_1y": UPTODATE_AI_CODES_1Y}
 # Uptodate plans and the AI add-ons that can only be bought with one (16 Nov 2026).
 UPTODATE_PLAN_ITEMS = {"up_online_app", "up_online_web", "up_offline_app", "up_offline_web",
-                       "up_pathways_app", "up_pathways_web", "up_vip_app", "up_vip_web"}
+                       "up_pathways_app", "up_pathways_web", "up_vip_app", "up_vip_web",
+                       "up_pathways_plain_web", "up_vip_plain_web"}
 # Every UpToDate account product @Utdreg_bot registers or renews: today's plans, plus the old "Uptodate Online" /
 # "Uptodate Online + Offline" (item1, item3), still sold through 🧾 New order (by admin) (owner, 23 Nov 2026).
 UTD_AUTOMATION_ITEMS = UPTODATE_PLAN_ITEMS | {"item1", "item3"}
@@ -690,7 +698,7 @@ UPTODATE_TICKET_ITEMS = {
     "item1", "item3",  # legacy
     "up_online_app", "up_online_web", "up_offline_app", "up_offline_web",
     "up_pathways_app", "up_pathways_web", "uptodate_ai_official_3m", "uptodate_ai_bundle_3m",
-    "up_vip_app", "up_vip_web", "uptodate_ai_expert_1y", "uptodate_ai_tg_1y", "uptodate_ai_both_1y",
+    "up_vip_app", "up_vip_web", "up_pathways_plain_web", "up_vip_plain_web", "uptodate_ai_expert_1y", "uptodate_ai_tg_1y", "uptodate_ai_both_1y",
 }
 
 IMD_FORGOT_PASSWORD_URL = "https://en.imedicaldoctor.net/forgot.php"
