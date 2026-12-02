@@ -373,6 +373,16 @@ function webThemeInit(){
   const wc=document.getElementById('wcBtn'); if(wc&&!wc.querySelector('.wt-ask')) wc.insertAdjacentHTML('beforeend','<span class="wt-ask">Ask us</span>');
   // follow the shop's own functions (they keep doing the work)
   const wrap=(name,after)=>{ const f=window[name]; if(typeof f!=='function') return; window[name]=function(){ const r=f.apply(this,arguments); try{ after.apply(this,arguments); }catch(e){ console.error(e); } return r; }; };
+  // "See plans" (owner, 2 Dec 2026): the website's category cards are tall, so the Mini App's scrollToCategories
+  // (cards under the header) left the plans below all the cards. On the website a picked category scrolls to its plans.
+  window.scrollToCategories=function(){
+    document.body.classList.add('cat-picked');
+    const sec=[...document.querySelectorAll('#p1 [id^="cat-"]')].find(el=>el.style.display==='block');
+    const hdr=document.querySelector('.hdr');
+    if(!sec){ window.scrollTo(0,0); return; }
+    const y=sec.getBoundingClientRect().top+window.scrollY-(hdr?hdr.offsetHeight:0)-12;
+    window.scrollTo(0,Math.max(0,y));
+  };
   wrap('showPage',wtSyncNav);
   wrap('syncBasket',wtSyncCount);
   wrap('webSetUnread',wtSyncUnread);
@@ -382,3 +392,4 @@ function webThemeInit(){
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
   document.addEventListener('click',e=>{ const m=document.querySelector('.wt-mnav[open]'); if(m&&!m.contains(e.target)) m.open=false; });
 }
+
