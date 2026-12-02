@@ -10,10 +10,12 @@ const WC_GREETING='Hi! Ask me about our subscriptions, prices, payment or your o
 let wcOpen=false, wcMsgs=[], wcLast=0, wcPending=false, wcPendingSince=0, wcState='bot', wcLeft=null, wcTimer=null,
     wcLoaded=false, wcBusy=false, wcRetry=null, wcLocal=[], wcUnread=0, wcMax=1000;
 function webChatInit(){
-  if(!WEB||!WEB.chat||(WEB_ME&&WEB_ME.chat===false)) return;   // a Telegram login chats in Telegram (slice T)
+  if(!WEB||!WEB.chat) return;
+  // A Telegram login chats in Telegram (slice T): the same button opens our chatbot there (owner, 2 Dec 2026).
   const b=document.createElement('button'); b.id='wcBtn'; b.type='button'; b.setAttribute('aria-label','Chat with us'); b.title='Chat with us';
   b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="wc-badge" id="wcBadge"></span>';
-  b.onclick=()=>webChatToggle(true); document.body.appendChild(b);
+  b.onclick=()=>{ if(webChatInTelegram()){ window.open(webChatBotUrl(),'_blank','noopener'); return; } webChatToggle(true); };
+  document.body.appendChild(b);
   const p=document.createElement('div'); p.id='wcPanel'; p.setAttribute('role','dialog'); p.setAttribute('aria-label','Chat with Medic Accounts');
   const w=(WEB&&WEB.whatsapp)||'', tg=webChatTgUrl();
   p.innerHTML='<div class="wc-head"><div class="wc-av" aria-hidden="true">🤖</div><div class="wc-ht"><b>Medic Accounts assistant</b><span id="wcSub">AI assistant, supervised by our admins</span></div>'
@@ -32,8 +34,10 @@ function webChatInit(){
   document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&wcOpen) webChatToggle(false); });
   webChatSetUnread(WEB_ME&&WEB_ME.chat_unread);
   let was=false; try{ was=JSON.parse(localStorage.getItem('medic_web_chat_open')||'false'); }catch(e){}
-  if(was) webChatToggle(true);
+  if(was&&!webChatInTelegram()) webChatToggle(true);
 }
+function webChatInTelegram(){ return !!(WEB_ME&&WEB_ME.chat===false); }
+function webChatBotUrl(){ const u=String((WEB&&WEB.chatbot)||''); return /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(u)?u:'https://t.me/MedicAccounts_chatbot'; }
 function webChatSetUnread(n){
   wcUnread=Math.max(0,+n||0);
   const b=document.getElementById('wcBadge'); if(!b) return;

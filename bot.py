@@ -15734,7 +15734,8 @@ def _web_config() -> dict:
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
             "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
             "chat": _web_chat_enabled(), "login_google": _web_login_google_on(),
-            "login_telegram": _web_login_telegram_on()}
+            "login_telegram": _web_login_telegram_on(),
+            "chatbot": f"https://t.me/{SUPPORT_CHATBOT_USERNAME}"}   # a Telegram login's chat button (2 Dec 2026)
 
 
 def _web_public_shop_data() -> dict:
