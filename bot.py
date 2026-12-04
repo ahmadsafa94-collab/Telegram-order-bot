@@ -22002,6 +22002,7 @@ def build_api_app(application):
     api_app.router.add_post("/api/delivered_sheet_renewal", http_delivered_sheet_renewal)
     api_app.router.add_post("/api/deliver_unit", http_deliver_unit)
     api_app.router.add_post("/api/delivered_sheet_registration", http_delivered_sheet_registration)
+    api_app.router.add_get("/api/coworker_names", http_coworker_names)
     api_app.router.add_post("/api/delivered_sheet_lookup", http_delivered_sheet_lookup)
     api_app.router.add_options("/api/admin_deliver", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_chat_action", http_admin_chat_action)
@@ -30861,6 +30862,14 @@ async def http_deliver_unit(request):
     return web.json_response({"ok": True, "status": "delivered", "delivery_id": result[2]})
 
 
+async def http_coworker_names(request):
+    """GET (X-Api-Key): the coworkers' names, for @Utdreg_bot to ask whose a new registration is."""
+    from aiohttp import web
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    return web.json_response({"ok": True, "names": sorted({row[1] for row in db_list_coworkers() if row[1]}, key=str.lower)})
+
+
 async def http_delivered_sheet_registration(request):
     """POST {username, password, access, number, item_id?} from @Utdreg_bot (X-Api-Key): a new UpToDate account it
     registered with no shop order behind it goes in the delivered sheet as a new row (J = the N number). Sent once
@@ -30874,6 +30883,7 @@ async def http_delivered_sheet_registration(request):
         number = str(body["number"]).strip()[:20]
         access = str(body.get("access") or "").strip()[:100]
         item_id = str(body.get("item_id") or "up_online_app")
+        coworker = str(body.get("coworker") or "").strip()[:60] or "Me"   # whose it is (asked after registering, 4 Dec 2026)
     except (KeyError, TypeError, ValueError):
         return web.json_response({"error": "invalid request body"}, status=400)
     if not username or not number:
@@ -30884,7 +30894,7 @@ async def http_delivered_sheet_registration(request):
         return web.json_response({"ok": True, "status": "already_added"})
     name = MENU.get(item_id, (item_id,))[0]
     row = dsheet.build_row(name, item_id, datetime.utcnow() + timedelta(hours=REPORT_UTC_OFFSET),
-                           f"Username: {username}\nPassword: {password}", access, "Me", number, "", "")
+                           f"Username: {username}\nPassword: {password}", access, coworker, number, "", "")
     dsheet.enqueue_row(DB_PATH, dsheet.MAIN_TAB, row)
     status = "queued"
     if dsheet.configured():
