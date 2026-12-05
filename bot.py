@@ -20727,20 +20727,22 @@ def db_deleted_subs(username: str = "", fulfilment_id=None, order_id=None) -> di
     rows = conn.execute("SELECT id, order_id, item_id, message, deleted_at, delete_reason, addons FROM deliveries "
                         "WHERE deleted_at IS NOT NULL ORDER BY id").fetchall()
     active = 0
-    if want:
-        for (msg,) in conn.execute("SELECT message FROM deliveries WHERE deleted_at IS NULL AND message LIKE ?",
-                                   (f"%{want}%",)):
-            active += _utd_login_key(dsheet.credentials(msg or "")[0]) == want
+    if want:   # UpToDate only: an Amboss / iMD login with the same email isn't this subscription (review, 5 Dec 2026)
+        for item_id, msg in conn.execute("SELECT item_id, message FROM deliveries WHERE deleted_at IS NULL AND message LIKE ?",
+                                         (f"%{want}%",)):
+            active += item_id in UTD_PUSH_ITEMS and _utd_login_key(dsheet.credentials(msg or "")[0]) == want
     conn.close()
     out = []
     for did, oid, iid, msg, at, why, adds in rows:
         user = dsheet.credentials(msg or "")[0] or ""
-        hit = ((want and _utd_login_key(user) == want)
-               or (fulfilment_id and _fulfilment_for_delivery(did) == fulfilment_id)
-               or (order_id and oid == order_id and (not want or not user)))
-        if hit:
+        # how it matched: its own unit / order, or only the username (then @Utdreg_bot doesn't ask "Run anyway?" when
+        # a newer, active one exists: a re-purchase, review 5 Dec 2026)
+        match = ("unit" if fulfilment_id and _fulfilment_for_delivery(did) == fulfilment_id
+                 else "order" if order_id and oid == order_id and (not want or not user)
+                 else "username" if want and iid in UTD_PUSH_ITEMS and _utd_login_key(user) == want else "")
+        if match:
             out.append({"delivery_id": did, "order_id": oid, "item": unit_title(iid, adds), "username": user,
-                        "at": (at or "")[:10], "reason": why or ""})
+                        "at": (at or "")[:10], "reason": why or "", "match": match})
     return {"deleted": out, "active": active}
 
 
@@ -29067,6 +29069,9 @@ async def edit_delivery_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not row:
         await update.message.reply_text("That delivery no longer exists.")
         return
+    if db_delivery_deleted(delivery_id):   # 🗑 deleted meanwhile (5 Dec 2026)
+        await update.message.reply_text(DELETED_REFUSAL)
+        return
 
     _, order_id, user_id, item_id, _old_message, message_id, delivered_at = row
     new_text = update.message.text
@@ -29110,6 +29115,9 @@ async def edit_delivery_notify_choice(update: Update, context: ContextTypes.DEFA
         await query.edit_message_text("That delivery no longer exists.")
         return
 
+    if db_delivery_deleted(delivery_id):   # 🗑 deleted meanwhile: nothing saved, the customer isn't told (5 Dec 2026)
+        await query.edit_message_text(DELETED_REFUSAL)
+        return
     name, order_id, status_note = await _apply_delivery_edit(context, row, new_text, choice == "yes")
     await query.edit_message_text(f"✅ Updated {name} credentials (Order #{order_id}) {status_note}.")
 
@@ -29688,7 +29696,9 @@ async def handle_mini_app_action(update, context, data: dict):
     action = data.get("action")
     user_id = update.effective_user.id
     if action == "view_subscriptions":
-        delivered = db_user_delivered_units(user_id)
+        # the customer's own deliveries (id, order, item, text, start); 🗑 deleted ones aren't in it. It used to unpack
+        # db_user_delivered_units' 5 columns into 3 names and failed for anyone with a delivery (fixed 5 Dec 2026).
+        delivered = db_user_deliveries(user_id)
         if not delivered:
             await update.message.reply_text(
                 "You don't have any delivered subscriptions yet.\n\n"
@@ -29697,7 +29707,7 @@ async def handle_mini_app_action(update, context, data: dict):
             )
             return
         lines = []
-        for delivery_id, item_id, delivered_at in delivered:
+        for delivery_id, _order_id, item_id, _text, delivered_at in delivered:
             name = delivery_title(delivery_id, item_id)
             date = delivered_at[:10] if delivered_at else ""
             lines.append(f"✅ {name}" + (f" — {date}" if date else ""))
@@ -30679,11 +30689,11 @@ def _utd_unique_alias(alias: str, fulfilment_id: int, order_id: int) -> str:
 def _deleted_field(username: str = "", fid=None, order_id=None) -> dict:
     """{"deleted": [...]} for a payload to @Utdreg_bot when that subscription is 🗑 deleted (5 Dec 2026), else {}."""
     try:
-        found = db_deleted_subs(username, fid, order_id)["deleted"]
+        got = db_deleted_subs(username, fid, order_id)
     except Exception:
         logger.exception("Couldn't check deleted subscriptions for %s / %s", username, fid)
-        found = []
-    return {"deleted": found} if found else {}
+        got = {"deleted": []}
+    return {"deleted": got["deleted"], "deleted_active": got.get("active", 0)} if got["deleted"] else {}
 
 
 def _utd_order_payload(row, info: dict) -> dict:

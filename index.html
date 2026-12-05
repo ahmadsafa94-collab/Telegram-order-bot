@@ -2461,7 +2461,7 @@ function drawAdminPending(){
 // 📝 Admin note on an order (owner, 24 Nov 2026): one per order, the admin only
 let noteOrder=null;
 function openNote(orderId){
-  const i=adminPending.find(x=>x.order_id===orderId);
+  noteMode(null); const i=adminPending.find(x=>x.order_id===orderId);
   noteOrder=orderId;
   document.getElementById('noteTitle').textContent='📝 Note · Order #'+orderId;
   document.getElementById('noteText').value=i&&i.admin_note?i.admin_note:''; document.getElementById('noteText').placeholder='e.g. Paid the rest on WhatsApp';
