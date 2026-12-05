@@ -1013,11 +1013,14 @@ body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on sh
     <div class="sheet-handle"></div>
     <div class="sheet-title" id="noteTitle">📝 Note</div>
     <div style="padding:0 15px 15px">
-      <div class="t-meta" style="margin:6px 0 10px">Only you see it, under the order's details (never the customer or a coworker).</div>
+      <div class="t-meta nd-h" style="margin:6px 0 10px">Only you see it, under the order's details (never the customer or a coworker).</div>
+      <div class="t-meta nd-s" style="margin:6px 0 10px;display:none">It stays here marked DELETED, turns red in the Excel sheet, and @Utdreg_bot warns on it. Hidden from the customer. Not a refund: sales don't change.</div>
       <textarea id="noteText" class="cw-input" rows="4" maxlength="1000" placeholder="e.g. Paid the rest on WhatsApp" aria-label="Note"></textarea>
+      <label class="nd-s" style="display:none;font-size:13px;margin-top:8px"><input type="checkbox" id="noteTell"> Tell the customer</label>
       <div id="noteMsg" style="font-size:12px;margin-top:8px;min-height:16px"></div>
-      <button class="btn" id="noteSave" onclick="saveNote(false)">💾 Save note</button>
-      <button class="btn sec" style="margin-top:8px" onclick="saveNote(true)">🧹 Clear note</button>
+      <button class="btn nd-h" id="noteSave" onclick="saveNote(false)">💾 Save note</button>
+      <button class="btn nd-s" style="display:none;background:#dc2626" onclick="saveDel()">🗑 Delete</button>
+      <button class="btn sec nd-h" style="margin-top:8px" onclick="saveNote(true)">🧹 Clear note</button>
       <button class="btn sec" style="margin-top:8px" onclick="closeNote()">Cancel</button>
     </div>
   </div>
@@ -2311,17 +2314,19 @@ async function loadAdminDelivered(reset){
     adminDel.items=adminDel.items.concat(data.items||[]); adminDel.total=data.total||0; adminDel.offset=adminDel.items.length;
     const newBtn='<button class="tk-btn" style="margin:0 0 10px" onclick="openAdminOrder()">🧾 New order (by admin)</button>';
     if(!adminDel.items.length){ el.innerHTML=newBtn+'<div class="search-empty">'+(q?'No delivered subscription matches your search.':'Nothing has been delivered yet.')+'</div>'; return; }
-    el.innerHTML=newBtn+'<div class="t-meta" style="margin:0 0 8px">'+adminDel.total+' delivered'+(q?' match your search':'')+'</div>'+
+    el.innerHTML=newBtn+'<div class="t-meta" style="margin:0 0 8px">'+adminDel.total+' delivered'+(q?' match your search':'')+(data.deleted_total?' · '+data.deleted_total+' deleted':'')+'</div>'+
       adminDel.items.map((i,n)=>
-        '<div class="t-card" id="ad-'+n+'"><div class="t-top" style="cursor:pointer" onclick="toggleAdminCard('+n+')">'+
-        '<div class="t-title">'+escHtml(i.name)+' <span style="color:var(--hint);font-weight:400">#'+i.order_id+'</span><div class="t-meta">'+cardMeta(i)+'</div><div style="margin-top:5px">'+(i.admin?adminTag(i.admin):viaTag(i.via))+'</div></div>'+
-        '<span class="t-pill ok">✅</span></div>'+
+        '<div class="t-card" id="ad-'+n+'"'+(i.deleted?' style="border-left:4px solid #dc2626"':'')+'><div class="t-top" style="cursor:pointer" onclick="toggleAdminCard('+n+')">'+
+        '<div class="t-title">'+escHtml(i.name)+' <span style="color:var(--hint);font-weight:400">#'+i.order_id+'</span><div class="t-meta">'+cardMeta(i)+'</div><div style="margin-top:5px">'+(i.admin?adminTag(i.admin):viaTag(i.via))+'</div>'+
+        (i.deleted?'<div class="adm-del" data-n="'+n+'" style="color:#dc2626;font-size:12px;margin-top:5px;white-space:pre-wrap;word-break:break-word"></div>':'')+'</div>'+
+        (i.deleted?'<span class="t-pill" style="background:#dc2626;color:#fff">🗑 DELETED</span>':'<span class="t-pill ok">✅</span>')+'</div>'+
         '<div class="ad-body" style="display:none"><div class="t-body">'+(i.text?escHtml(i.text):'<span style="color:var(--hint)">No text on file for this delivery.</span>')+'</div>'+
         (i.admin_note?'<div class="adm-note" data-n="'+n+'" style="font-size:12px;margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(234,179,8,.12);white-space:pre-wrap;word-break:break-word"></div>':'')+
         '<div style="display:flex;gap:8px;margin-top:10px">'+
           (i.text?'<button class="tk-btn" onclick="copyAdminText('+n+')">📋 Copy</button>':'')+
-          (i.delivery_id?'<button class="tk-btn" onclick="openEditDelivery('+n+')">✏️ Edit</button>':'')+
-          (i.delivery_id?'<button class="tk-btn" onclick="adminChat(\'editdeliv\','+i.delivery_id+')">💬 In chat</button>':'')+
+          (i.delivery_id&&!i.deleted?'<button class="tk-btn" onclick="openEditDelivery('+n+')">✏️ Edit</button>':'')+
+          (i.delivery_id&&!i.deleted?'<button class="tk-btn" onclick="adminChat(\'editdeliv\','+i.delivery_id+')">💬 In chat</button>':'')+
+          (i.can_delete?'<button class="tk-btn" onclick="delDelivered('+n+')">'+(i.deleted?'♻️ Restore':'🗑 Delete')+'</button>':'')+
           (i.can_transfer?'<button class="tk-btn" onclick="openTransferDelivered('+n+')">🔁 Transfer</button>':'')+
         '</div>'+
         (i.can_reregister?'<button class="tk-btn" style="margin-top:8px" onclick="openReregDelivered('+n+')">🔁 Register again</button>':'')+
@@ -2330,6 +2335,7 @@ async function loadAdminDelivered(reset){
       (adminDel.items.length<adminDel.total?'<button class="btn sec" style="margin:4px 0 8px" onclick="loadAdminDelivered(false)">Show more</button>':'');
     // 📝 the admin's note, read-only here, only through textContent
     el.querySelectorAll('.adm-note[data-n]').forEach(d=>{ const i=adminDel.items[+d.dataset.n]; d.textContent='📝 '+(i?i.admin_note:''); });
+    el.querySelectorAll('.adm-del[data-n]').forEach(d=>{ const x=adminDel.items[+d.dataset.n].deleted; d.textContent='🗑 Deleted '+x.date+' — '+x.reason; });
     // 🔁 being registered again / registered again before (old logins kept in the bot only), through textContent
     el.querySelectorAll('.adm-rereg[data-n]').forEach(d=>{ const i=adminDel.items[+d.dataset.n]; if(!i) return;
       d.textContent=[i.rereg_open?'🔁 Being registered again (order #'+i.rereg_open+' in Pending)':'']
@@ -2458,11 +2464,28 @@ function openNote(orderId){
   const i=adminPending.find(x=>x.order_id===orderId);
   noteOrder=orderId;
   document.getElementById('noteTitle').textContent='📝 Note · Order #'+orderId;
-  document.getElementById('noteText').value=i&&i.admin_note?i.admin_note:'';
+  document.getElementById('noteText').value=i&&i.admin_note?i.admin_note:''; document.getElementById('noteText').placeholder='e.g. Paid the rest on WhatsApp';
   document.getElementById('noteMsg').textContent='';
   document.getElementById('noteOverlay').classList.add('on');
 }
-function closeNote(){ document.getElementById('noteOverlay').classList.remove('on'); noteOrder=null; }
+function closeNote(){ document.getElementById('noteOverlay').classList.remove('on'); noteOrder=null; noteMode(null); }
+// 🗑 Delete / ♻️ Restore a delivered subscription (owner, 5 Dec 2026): the note sheet in delete mode, reason required
+let delI=null;
+function noteMode(i){ delI=i; document.querySelectorAll('#noteOverlay .nd-h,#noteOverlay .nd-s').forEach(e=>e.style.display=e.classList.contains('nd-s')===!!i?'':'none'); }
+function delDelivered(n){
+  const i=adminDel.items[n], go=b=>adminPost('/api/admin_delete_delivery',Object.assign({delivery_id:i.delivery_id},b)).then(d=>{ closeNote(); showToast(d.note); loadAdminDelivered(true); });
+  if(i.deleted) return askConfirm('Restore '+i.name+' #'+i.order_id+'? The customer sees it again and its Excel row turns pink.',()=>go({restore:true}).catch(e=>showToast(e.message)));
+  const t=document.getElementById('noteText'); noteMode(Object.assign({go:go},i));
+  document.getElementById('noteTitle').textContent='🗑 Delete · '+i.name+' · #'+i.order_id;
+  t.value=''; t.placeholder='Why? (required)'; document.getElementById('noteTell').checked=false; document.getElementById('noteMsg').textContent='';
+  document.getElementById('noteOverlay').classList.add('on');
+}
+function saveDel(){
+  const i=delI, r=document.getElementById('noteText').value.trim(), msg=document.getElementById('noteMsg'); if(!i) return;
+  msg.style.color='#dc2626';
+  if(r.length<3||r.length>500){ msg.textContent='Write the reason (3–500 characters).'; return; }
+  askConfirm('Delete '+i.name+' #'+i.order_id+'?',()=>i.go({reason:r,notify:document.getElementById('noteTell').checked}).catch(e=>{ msg.textContent=e.message; }));
+}
 async function saveNote(clear){
   const oid=noteOrder; if(!oid) return;
   const msg=document.getElementById('noteMsg'), btn=document.getElementById('noteSave');
@@ -5684,7 +5707,8 @@ async function loadSheetRows(){
   rowsEl.innerHTML=rt+orph+d.rows.map(r=>{
     const extra=[[2,'Renewal'],[3,'Created'],[4,'Ends'],[7,'Access'],[8,'Coworker'],[9,'Order'],[10,'Telegram'],[11,'@'],[12,'Renewals']]
       .filter(([i])=>(r.cells[i]||'').trim()).map(([i,l])=>'<span><b>'+escHtml(H[i]||l)+':</b> '+cell(r,i)+'</span>').join(' · ');
-    return '<div class="t-card"><div class="t-top"><div class="t-title">'+cell(r,0)+(cell(r,1)?' · '+cell(r,1):'')+'</div><span class="t-meta">row '+r.n+'</span></div>'
+    return '<div class="t-card"'+(r.deleted?' style="border-left:4px solid #dc2626"':'')+'><div class="t-top"><div class="t-title">'+cell(r,0)+(cell(r,1)?' · '+cell(r,1):'')+'</div><span class="t-meta">row '+r.n+'</span></div>'
+      +(r.deleted?'<div style="color:#dc2626;font-size:12px;margin-top:4px">🗑 '+escHtml(r.deleted)+'</div>':'')
       +'<div class="fld-list"><div class="fld"><span class="fld-l">'+escHtml(H[5]||'Username')+'</span><span class="fld-v">'+cell(r,5)+'</span></div>'
       +'<div class="fld"><span class="fld-l">'+escHtml(H[6]||'Pass')+'</span><span class="fld-v">'+cell(r,6)+'</span></div></div>'
       +'<div class="t-meta" style="margin-top:6px;line-height:1.6">'+extra+'</div>'

@@ -36,6 +36,11 @@ IMD_TAB = os.environ.get("DELIVERED_SHEET_IMD_TAB", "iMD")
 HEADER = ["Account", "Duration", "Renewal Date", "Date created", "Date end", "Username", "Pass", "Uni",
           "Coworker", "Order", "Telegram ID", "Telegram username", "Renewals"]
 PINK = {"red": 1.0, "green": 0.87, "blue": 0.92}          # light pink: rows the bot added
+# 🗑 a deleted subscription (owner, 5 Dec 2026): its row turns red and column N says "DELETED dd/mm/yy · reason". N is
+# kept out of HEADER (the Mini App's forms and clean_cells work on A–M); only read_tab(wide=True) reads it.
+RED = {"red": 1.0, "green": 0.6, "blue": 0.6}
+DELETED_COL = 13
+DELETED_TITLE = "Deleted"
 UPTODATE_RENEW_DAYS = 90
 END_WINDOW_DAYS = 10                                       # a next renewal this close to (or after) expiry: "End"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -192,12 +197,20 @@ async def _append_pink_rows(tab: str, rows: list) -> int:
     return n
 
 
-async def read_tab(tab: str) -> list:
-    """All rows of a tab as text, as the sheet shows them (the owner's edits included)."""
+async def read_tab(tab: str, wide: bool = False) -> list:
+    """All rows of a tab as text, as the sheet shows them (the owner's edits included). wide: A–N (N = 🗑 Deleted),
+    once the tab has a column N (it gets one with the first delete)."""
     await _ensure_tab(tab)
-    resp = await _call("GET", f"{SHEETS_API}/{sheet_id()}/values/{_a1(tab, 'A1:M')}",
+    last = "N" if wide and _cols.get(tab, 26) > DELETED_COL else "M"
+    resp = await _call("GET", f"{SHEETS_API}/{sheet_id()}/values/{_a1(tab, f'A1:{last}')}",
                        params={"valueRenderOption": "FORMATTED_VALUE"})
     return [[str(v) for v in r] for r in resp.json().get("values", [])]
+
+
+def deleted_text(row) -> str:
+    """Column N of a row read wide when it marks the row DELETED, else ''."""
+    v = (row[DELETED_COL] if len(row) > DELETED_COL else "").strip()
+    return v if v.upper().startswith("DELETED") else ""
 
 
 async def export_xlsx() -> bytes:
@@ -400,6 +413,44 @@ async def _apply_transfer(tab: str, payload: dict) -> str:
         data.append({"range": f"'{tab}'!L{n}", "values": [[payload["new_username"].lstrip("@")]]})
     await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
     return f"row {n}: moved to {payload.get('new_id')}"
+
+
+# ── 🗑 Delete a delivered subscription (owner, 5 Dec 2026) ─────────────
+# The order's row (found like 🔁 Register again finds it: never a guess) turns red with "DELETED dd/mm/yy · reason"
+# in N; ♻️ Restore makes it pink again and empties N.
+
+def enqueue_delete(db_path: str, tab: str, payload: dict) -> int:
+    """payload: {order_id, old_user, single, on: True (delete) / False (restore), text}. Returns the outbox id."""
+    conn = sqlite3.connect(db_path)
+    cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('delete', ?, ?, ?)",
+                       (tab, json.dumps(payload), datetime.utcnow().isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+    return cur.lastrowid
+
+
+async def _apply_delete(tab: str, payload: dict) -> str:
+    gid = await _ensure_tab(tab)
+    if _cols.get(tab, 26) <= DELETED_COL:   # the owner's tab may stop at M: it gets column N first
+        await _call("POST", f"{SHEETS_API}/{sheet_id()}:batchUpdate", json={"requests": [{"appendDimension": {
+            "sheetId": gid, "dimension": "COLUMNS", "length": DELETED_COL + 1 - _cols.get(tab, 26)}}]})
+        _cols[tab] = DELETED_COL + 1
+    rows = await read_tab(tab, wide=True)
+    hit, why = _find_order_row(rows, payload.get("order_id"), payload.get("old_user"), payload.get("old_user") or "",
+                               strict=True, single=bool(payload.get("single")))
+    if hit is None:
+        return why
+    n, on = hit + 1, bool(payload.get("on"))
+    data = [{"range": f"'{tab}'!N{n}", "values": [[str(payload.get("text") or "")[:600] if on else ""]]}]
+    if not (rows[0][DELETED_COL] if rows and len(rows[0]) > DELETED_COL else "").strip():
+        data.append({"range": f"'{tab}'!N1", "values": [[DELETED_TITLE]]})
+    await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
+    await _call("POST", f"{SHEETS_API}/{sheet_id()}:batchUpdate", json={"requests": [{"repeatCell": {
+        "range": {"sheetId": gid, "startRowIndex": n - 1, "endRowIndex": n, "startColumnIndex": 0,
+                  "endColumnIndex": DELETED_COL + 1},
+        "cell": {"userEnteredFormat": {"backgroundColor": RED if on else PINK}},
+        "fields": "userEnteredFormat.backgroundColor"}}]})
+    return f"row {n}: marked DELETED" if on else f"row {n}: restored"
 
 
 def _find_order_row(rows: list, order: str, old_user: str, shown_user: str = "", strict: bool = False,
@@ -721,11 +772,11 @@ def _renewal_order(account: str, renewal: str, row_no: int) -> tuple:
 async def find_username(username: str) -> list:
     """Rows of the main tab whose username (F) is this one, ignoring case and spaces: [{row, account, uni, ...}],
     UpToDate rows first, each group newest (lowest in the sheet) first. For @Utdreg_bot's ➕ New renewal (16 Nov 2026)."""
-    rows = await read_tab(MAIN_TAB)
+    rows = await read_tab(MAIN_TAB, wide=True)
     want = (username or "").strip().lower()
     cell = lambda r, i: (r[i] if len(r) > i else "").strip()
     hits = [{"row": i + 1, "account": cell(r, 0), "duration": cell(r, 1), "renewal": cell(r, 2), "created": cell(r, 3),
-             "ends": cell(r, 4), "uni": cell(r, 7)}
+             "ends": cell(r, 4), "uni": cell(r, 7), **({"deleted": deleted_text(r)} if deleted_text(r) else {})}
             for i, r in enumerate(rows) if i > 0 and want and cell(r, 5).lower() == want]
     # the same order as a renewal picks its row: the first one is the row an approved renewal changes; other
     # products' rows come last
@@ -759,6 +810,11 @@ def _utd_row(rows: list, username: str) -> tuple:
     cell = lambda r, i: (r[i] if len(r) > i else "").strip()
     mine = [i for i, r in enumerate(rows) if i > 0 and want and cell(r, 5).lower() == want]
     utd = [i for i in mine if row_kind(cell(rows[i], 0)) != "other"]
+    gone = [i for i in utd if deleted_text(rows[i])]   # 🗑 a deleted row is frozen: never renewed (5 Dec 2026)
+    if gone and len(gone) == len(utd):
+        i = max(gone)
+        return None, f"{username}'s row {i + 1} is DELETED ({deleted_text(rows[i])})"
+    utd = [i for i in utd if i not in gone]
     if not utd:
         if mine:
             others = ", ".join(f"row {i + 1}: {cell(rows[i], 0) or '(no name)'}" for i in mine[::-1][:3])
@@ -774,7 +830,7 @@ async def _insert_below(db_path: str, oid: int, tab: str, payload: dict, retry: 
     row = payload["row"]
     if retry and not await _rows_not_in_sheet(db_path, tab, oid, [row]):
         return "already in the sheet, not added again"
-    rows = await read_tab(tab)
+    rows = await read_tab(tab, wide=True)
     want, number = (payload.get("username") or "").strip().lower(), (payload.get("number") or "").strip()
     cell = lambda r, i: (r[i] if len(r) > i else "").strip()
     marked = [i for i, r in enumerate(rows) if i > 0 and number and cell(r, 5).lower() == want
@@ -801,7 +857,7 @@ async def _apply_renewal(tab: str, payload: dict) -> str:
     on another product's row (Amboss, iMD, UpToDate AI codes …), which is never changed. A row named UTD / UpToDate
     comes first, then a row with any other name (e.g. only the university); among them the newest one we renew
     (C a date or empty), else the newest (`_renewal_order`)."""
-    rows = await read_tab(tab)
+    rows = await read_tab(tab, wide=True)
     hit, why = _utd_row(rows, payload.get("username"))
     if hit is None:
         return why
@@ -876,7 +932,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
         header_ok = False
         held_back = False
         for oid, kind, tab, payload, tries in pending:
-            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace"):
+            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace", "delete"):
                 break   # it may change a row that is still waiting: keep the order, try again later
             try:
                 if not header_ok:
@@ -886,6 +942,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                 note = (await _apply_renewal(tab, data) if kind == "renewal" else await _apply_edit(tab, data) if kind == "edit"
                         else await _apply_transfer(tab, data) if kind == "transfer"
                         else await _apply_replace(db_path, tab, data) if kind == "replace"
+                        else await _apply_delete(tab, data) if kind == "delete"
                         else await _insert_below(db_path, oid, tab, data, retry=tries > 0) if kind == "row_below"
                         else await _send_rows(db_path, oid, tab, data, retry=tries > 0) if kind == "rows"
                         else await _send_rows(db_path, oid, tab, [data], retry=tries > 0))
@@ -898,6 +955,9 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                 if kind == "renewal" and notify and "isn't in column F" in note and oid not in quiet:
                     await notify(f"⚠️ 📑 Delivered sheet: renewal {data.get('number')}: {note}, so nothing was changed "
                                  "there. Enter its renewal date in the sheet yourself.")
+                if kind == "renewal" and notify and " is DELETED (" in note and oid not in quiet:
+                    await notify(f"🗑 📑 Delivered sheet: renewal {data.get('number')}: {note}, so nothing was changed "
+                                 "there. Restore it in the Delivered tab first if this renewal is meant.")
                 if kind == "edit" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the edited details of {note}, so they weren't changed there.")
                 if kind == "replace":
@@ -914,6 +974,11 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                         await notify(f"⚠️ 📑 Delivered sheet: 🔁 the registration again (order #{data.get('carrier')}): "
                                      f"{note}. In 📑 Excel, tap 📌 Write it here on the right row (or ✏️ Edit it "
                                      f"yourself):\n\n{creds}")
+                if kind == "delete" and notify and "row " not in note[:4]:
+                    await notify(f"⚠️ 📑 Delivered sheet: 🗑 {'the delete' if data.get('on') else 'the restore'} of "
+                                 f"{note}, so the row wasn't changed there. "
+                                 + ("Mark it red with DELETED in column N yourself." if data.get("on") else
+                                    "Make it pink and empty column N yourself."))
                 if kind == "transfer" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the transfer of {note}, so its Telegram ID and username (K, L) "
                                  "weren't changed there.")

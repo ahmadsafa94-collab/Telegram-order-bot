@@ -1696,6 +1696,25 @@ def db_init():
         conn.execute("ALTER TABLE fulfilment ADD COLUMN addons_json TEXT")
     if "addons" not in [r[1] for r in conn.execute("PRAGMA table_info(deliveries)").fetchall()]:
         conn.execute("ALTER TABLE deliveries ADD COLUMN addons TEXT")
+    # 🗑 Delete a delivered subscription (owner, 5 Dec 2026): a marker, not a refund. The row stays in the Delivered
+    # tab marked DELETED, hidden from the customer; ♻️ Restore clears it. delivery_deletions keeps the history.
+    dcols = [r[1] for r in conn.execute("PRAGMA table_info(deliveries)").fetchall()]
+    for col, typ in (("deleted_at", "TEXT"), ("deleted_by", "INTEGER"), ("delete_reason", "TEXT")):
+        if col not in dcols:
+            conn.execute(f"ALTER TABLE deliveries ADD COLUMN {col} {typ}")
+    conn.execute("CREATE INDEX IF NOT EXISTS deliveries_deleted ON deliveries (deleted_at) WHERE deleted_at IS NOT NULL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS delivery_deletions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            delivery_id INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            reason TEXT,
+            by_user INTEGER,
+            at TEXT NOT NULL
+        )
+        """
+    )
 
     conn.execute(
         """
@@ -2272,7 +2291,8 @@ def db_user_deliveries(user_id: int):
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         "SELECT d.id, d.order_id, d.item_id, d.message, " + _DELIVERY_START_SQL.format(d="d") + " FROM deliveries d "
-        "WHERE d.user_id = ? ORDER BY d.delivered_at DESC, d.id DESC",   # by date: one added from the sheet goes by its start
+        "WHERE d.user_id = ? AND d.deleted_at IS NULL "   # 🗑 a deleted one isn't the customer's to see (5 Dec 2026)
+        "ORDER BY d.delivered_at DESC, d.id DESC",   # by date: one added from the sheet goes by its start
         (user_id,),
     ).fetchall()
     conn.close()
@@ -2282,11 +2302,39 @@ def db_user_deliveries(user_id: int):
 def db_get_delivery(delivery_id: int, user_id: int):
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute(
-        "SELECT message FROM deliveries WHERE id = ? AND user_id = ?",
+        "SELECT message FROM deliveries WHERE id = ? AND user_id = ? AND deleted_at IS NULL",   # 🗑 (5 Dec 2026)
         (delivery_id, user_id),
     ).fetchone()
     conn.close()
     return row[0] if row else None
+
+
+# ── 🗑 Deleted delivered subscriptions (owner, 5 Dec 2026) ──────────────
+# deliveries.deleted_at marks one; it stays in the admin's Delivered tab and is hidden from the customer. Queries that
+# pair deliveries with delivered units by position must filter AFTER pairing (never in SQL), so these give the ids.
+
+DELETED_REFUSAL = "It's deleted: restore it first (♻️ Restore in the Delivered tab)."
+
+
+def db_deleted_delivery_ids() -> set:
+    conn = sqlite3.connect(DB_PATH)
+    ids = {r[0] for r in conn.execute("SELECT id FROM deliveries WHERE deleted_at IS NOT NULL")}
+    conn.close()
+    return ids
+
+
+def deleted_fulfilment_ids() -> set:
+    """The delivered units whose delivery is deleted (paired like _fulfilment_for_delivery)."""
+    return {f for f in (_fulfilment_for_delivery(d) for d in db_deleted_delivery_ids()) if f}
+
+
+def db_delivery_deleted(delivery_id) -> dict:
+    """{at, reason} of a deleted delivery, else None."""
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT deleted_at, delete_reason FROM deliveries WHERE id = ? AND deleted_at IS NOT NULL",
+                       (delivery_id,)).fetchone()
+    conn.close()
+    return {"at": row[0], "reason": row[1] or ""} if row else None
 
 
 def db_get_delivery_admin(delivery_id: int):
@@ -3049,8 +3097,9 @@ def db_all_pending_items():
     return rows
 
 
-def db_user_delivered_units(user_id: int):
-    """Delivered units with their collected info, for the customer lookup."""
+def db_user_delivered_units(user_id: int, include_deleted: bool = False):
+    """Delivered units with their collected info, for the customer lookup. 🗑 Deleted ones only with include_deleted
+    (the admin's customer lookup tags them; 5 Dec 2026)."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         "SELECT f.id, f.order_id, f.item_id, f.unit_no, f.info_json FROM fulfilment f "
@@ -3058,7 +3107,10 @@ def db_user_delivered_units(user_id: int):
         (user_id,),
     ).fetchall()
     conn.close()
-    return rows
+    if include_deleted:
+        return rows
+    gone = deleted_fulfilment_ids()
+    return [r for r in rows if r[0] not in gone]
 
 
 # An order a postpaid coworker placed on credit is not income until the owner marks it paid.
@@ -5835,10 +5887,11 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
             units = fids_by_key.get((oid, iid), [])
             if n < len(units):
                 fid_by_delivery[did] = units[n]
+        gone = db_deleted_delivery_ids()   # 🗑 hidden from the customer, after the pairing above (5 Dec 2026)
         delivered = [
             [MENU.get(iid, (iid,))[0], dat[:10] if dat else "", 1 if (msg or "").strip() else 0, oid, did,
              fid_by_delivery.get(did, 0)]
-            for did, iid, dat, msg, oid in del_rows
+            for did, iid, dat, msg, oid in del_rows if did not in gone
         ]
         # A busy coworker account can have hundreds; the link has to stay short.
         # 📦 My Orders lists them all.
@@ -6865,7 +6918,7 @@ async def show_ticket_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         "SELECT d.id, d.item_id, " + _DELIVERY_START_SQL.format(d="d") + " FROM deliveries d WHERE d.user_id = ? "
-        "ORDER BY d.delivered_at DESC, d.id DESC",
+        "AND d.deleted_at IS NULL ORDER BY d.delivered_at DESC, d.id DESC",   # 🗑 not a deleted one (5 Dec 2026)
         (update.effective_user.id,),
     ).fetchall()
     conn.close()
@@ -6899,7 +6952,8 @@ async def uptodate_renewal_menu(update: Update, context: ContextTypes.DEFAULT_TY
     placeholders = ",".join("?" for _ in UPTODATE_TICKET_ITEMS)
     rows = conn.execute(
         f"SELECT d.id, d.item_id, {_DELIVERY_START_SQL.format(d='d')} FROM deliveries d "
-        f"WHERE d.user_id = ? AND d.item_id IN ({placeholders}) ORDER BY d.delivered_at DESC, d.id DESC",
+        f"WHERE d.user_id = ? AND d.item_id IN ({placeholders}) AND d.deleted_at IS NULL "
+        "ORDER BY d.delivered_at DESC, d.id DESC",
         (query.from_user.id, *UPTODATE_TICKET_ITEMS),
     ).fetchall()
     conn.close()
@@ -6935,10 +6989,13 @@ async def uptodate_renewal_pick(update: Update, context: ContextTypes.DEFAULT_TY
     delivery_id = int(query.data.split(":", 1)[1])
 
     conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT item_id, user_id FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
+    row = conn.execute("SELECT item_id, user_id, deleted_at FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
     conn.close()
     if not row or row[1] != query.from_user.id:   # only the customer's own subscription (audit, 26 Nov 2026)
         await query.edit_message_text("That subscription belongs to another account.")
+        return
+    if row[2]:   # 🗑 a stale button (5 Dec 2026)
+        await query.edit_message_text("That subscription is no longer active.")
         return
     item_id = row[0]
 
@@ -6984,8 +7041,11 @@ async def ticket_subscription_selected(update: Update, context: ContextTypes.DEF
     delivery_id = int(query.data.split(":", 1)[1])
 
     conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT item_id FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
+    row = conn.execute("SELECT item_id, deleted_at FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
     conn.close()
+    if row and row[1]:   # 🗑 a stale button (5 Dec 2026)
+        await query.edit_message_text("That subscription is no longer active.")
+        return
     item_id = row[0] if row else None
     name = delivery_title(delivery_id, item_id) if item_id else "this subscription"
 
@@ -16212,6 +16272,7 @@ def _web_order_deliveries(user_id: int, order_ids) -> dict:
         return {}
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(f"SELECT id, order_id, item_id, message, delivered_at FROM deliveries WHERE user_id = ? AND "
+                        f"deleted_at IS NULL AND "   # 🗑 (5 Dec 2026); not paired by position here
                         f"order_id IN ({','.join('?' * len(order_ids))}) ORDER BY id",
                         (int(user_id), *order_ids)).fetchall()
     conn.close()
@@ -18970,17 +19031,18 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         "o.admin_coworker, o.start_date FROM fulfilment f JOIN orders o ON o.id = f.order_id WHERE f.state = 'delivered' "
         "AND o.replaces_id IS NULL "   # 🔁 a carrier's delivery overwrote its target: it has no deliveries row (29 Nov 2026)
         "ORDER BY f.id").fetchall()   # a unit transferred without its order (🔁, 23 Nov 2026) shows its own customer
-    dels = conn.execute("SELECT id, order_id, item_id, message, delivered_at, addons FROM deliveries ORDER BY id").fetchall()
+    dels = conn.execute("SELECT id, order_id, item_id, message, delivered_at, addons, deleted_at, delete_reason "
+                        "FROM deliveries ORDER BY id").fetchall()
     conn.close()
     by_key = {}
-    for did, oid, iid, msg, dat, adds in dels:
-        by_key.setdefault((oid, iid), []).append((did, msg, dat, adds))
+    for did, oid, iid, msg, dat, adds, dla, dlr in dels:
+        by_key.setdefault((oid, iid), []).append((did, msg, dat, adds, dla, dlr))
     seen, items = {}, []
     for fid, oid, iid, uid, uname, created, source, alabel, acw, start in ful:   # oldest first: the nth unit gets the nth delivery
         n = seen.get((oid, iid), 0)
         seen[(oid, iid)] = n + 1
         lst = by_key.get((oid, iid), [])
-        did, msg, dat, adds = lst[n] if n < len(lst) else (None, "", created, None)
+        did, msg, dat, adds, dla, dlr = lst[n] if n < len(lst) else (None, "", created, None, None, None)
         by_admin = source == ADMIN_ORDER_SOURCE
         start = (start or "")[:10] if by_admin else ""   # 🧾 the admin's starting date dates it (29 Nov 2026)
         items.append({
@@ -18991,6 +19053,8 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
             # 🧾 an order the admin entered for a sale made outside the bot (23 Nov 2026)
             "admin": {"label": alabel or "", "coworker": acw or "Me", **({"start": start} if start else {})}
             if by_admin else None,
+            # 🗑 deleted (owner, 5 Dec 2026): stays listed, marked
+            "deleted": {"date": dla[:10], "reason": dlr or ""} if dla else None,
         })
     items.reverse()
     q = (query or "").strip().lower()
@@ -19002,7 +19066,7 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         i["admin_note"] = notes.get(i["order_id"], "")   # 📝 read-only here (24 Nov 2026)
         i["via"] = via.get(i["order_id"])
         i["transfer"] = transfers.get(i["delivery_id"])   # 🔁 from @old (date)
-        i["can_transfer"] = bool(i["delivery_id"]) and not i["via"]   # not a coworker's order
+        i["can_transfer"] = bool(i["delivery_id"]) and not i["via"] and not i["deleted"]   # not a coworker's order
     # 🔁 Register again (29 Nov 2026): the button, the open one ("being registered again"), the history (old logins)
     history = db_replacements_history(i["delivery_id"] for i in items)
     conn = sqlite3.connect(DB_PATH)
@@ -19012,12 +19076,17 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
     for i in items:
         i["rereg_open"] = open_by.get(i["delivery_id"])
         i["rereg"] = history.get(i["delivery_id"], [])
-        i["can_reregister"] = bool(i["delivery_id"]) and not i["rereg_open"] and _can_register_again(i["item_id"])
-    if q.startswith("#") and q[1:].isdigit():          # "#12" is order 12, nothing else
+        i["can_reregister"] = (bool(i["delivery_id"]) and not i["rereg_open"] and not i["deleted"]
+                               and _can_register_again(i["item_id"]))
+        i["can_delete"] = bool(i["delivery_id"]) and not i["rereg_open"]   # 🗑 / ♻️ (5 Dec 2026)
+    if q in ("deleted", "🗑"):                       # only the deleted ones
+        items = [i for i in items if i["deleted"]]
+    elif q.startswith("#") and q[1:].isdigit():          # "#12" is order 12, nothing else
         items = [i for i in items if i["order_id"] == int(q[1:])]
     elif q:
         items = [i for i in items if q in str(i["order_id"]) or q in i["name"].lower() or q in i["customer"].lower()
                  or q == str(i["user_id"]) or q in i["text"].lower()
+                 or (i["deleted"] and q in i["deleted"]["reason"].lower())
                  or (i["via"] and q in i["via"]["name"].lower())
                  or (i["admin"] and (("by admin".startswith(q) and len(q) >= 3) or q in ("admin", "🧾")
                                      or q in i["admin"]["coworker"].lower()))]
@@ -19198,7 +19267,8 @@ async def http_admin_delivered(request):
     except ValueError:
         offset = 0
     items, total = db_admin_delivered(request.query.get("q", ""), offset)
-    return web.json_response({"ok": True, "items": items, "total": total, "offset": offset},
+    return web.json_response({"ok": True, "items": items, "total": total, "offset": offset,
+                              "deleted_total": len(db_deleted_delivery_ids())},   # 🗑 (5 Dec 2026)
                              headers=_imd_search_cors_headers())
 
 
@@ -19517,6 +19587,8 @@ def _replacement_delivery_target(delivery_id) -> dict:
     if d[5] and not d[1]:
         raise ReplacementRefused("This one was added from the Excel: register it again from its row in 📑 Excel "
                                  "(🔁 Register again on the row).")
+    if db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
+        raise ReplacementRefused(DELETED_REFUSAL, 409)
     if not o:
         raise ReplacementRefused(f"Order #{d[1]} no longer exists.", 404)
     products = _replacement_products(d[3]) if _can_register_again(d[3]) else []
@@ -20095,8 +20167,8 @@ async def http_admin_sheet(request):
     try:
         if action == "rows":
             tab = dsheet.IMD_TAB if data.get("tab") == "imd" else dsheet.MAIN_TAB
-            rows = await dsheet.read_tab(tab)
-            header, body = (rows[0], rows[1:]) if rows else (dsheet.HEADER, [])
+            rows = await dsheet.read_tab(tab, wide=True)   # N: 🗑 DELETED (5 Dec 2026), sent apart from the 13 cells
+            header, body = (rows[0][:13], rows[1:]) if rows else (dsheet.HEADER, [])
             numbered = [(i + 2, r) for i, r in enumerate(body)]
             q = str(data.get("q") or "").strip().lower()
             hits = [x for x in numbered if q in " ".join(x[1]).lower()] if q else numbered
@@ -20105,14 +20177,14 @@ async def http_admin_sheet(request):
             imports = db_sheet_imports()
             # added from a row that isn't in the sheet any more as it was (changed or deleted in Google): listed on
             # top so the admin can still undo them
-            current = {sheet_row_ref(key, r) for r in body}
+            current = {sheet_row_ref(key, r[:13]) for r in body}
             orphans = [{k: x[k] for k in ("delivery_id", "customer", "name", "date")}
                        for ref, lst in imports.items() if ref.startswith(key + ":") and ref not in current for x in lst]
             return web.json_response({"ok": True, "tab": tab, "header": header, "total": len(body), "matches": len(hits),
                                       "orphans": orphans, "retarget": db_replacements_to_retarget(),
-                                      "rows": [{"n": n, "cells": r, "imported": [
+                                      "rows": [{"n": n, "cells": r[:13], "deleted": dsheet.deleted_text(r), "imported": [
                                           {"delivery_id": x["delivery_id"], "customer": x["customer"]}
-                                          for x in imports.get(sheet_row_ref(key, r), [])]} for n, r in shown]},
+                                          for x in imports.get(sheet_row_ref(key, r[:13]), [])]} for n, r in shown]},
                                      headers=headers)
         if action in ("import_preview", "import"):   # ➕ Add to delivered subscriptions (owner, 21 Nov 2026)
             return await _sheet_import(request, data, action, headers)
@@ -20299,7 +20371,8 @@ async def http_delivered_sheet_renewal(request):
         task = asyncio.ensure_future(dsheet.flush(DB_PATH, quiet={oid}))
         await asyncio.wait({task}, timeout=25)   # never cancelled halfway: a slow write still finishes and is marked
     done, note = dsheet.outbox_result(DB_PATH, oid)
-    status = ("not_found" if "isn't in column F" in note else "updated") if done else "queued"
+    status = ("not_found" if "isn't in column F" in note else "deleted" if " is DELETED (" in note   # 🗑 frozen row
+              else "updated") if done else "queued"
     return web.json_response({"ok": True, "status": status, "note": note if done else ""})
 
 
@@ -20315,14 +20388,16 @@ async def http_delivered_sheet_lookup(request):
         return web.json_response({"error": "invalid request body"}, status=400)
     if not username:
         return web.json_response({"error": "username is needed"}, status=400)
+    gone = db_deleted_subs(username)   # 🗑 from the DB, also when the sheet can't be read (5 Dec 2026)
+    gone = gone if gone["deleted"] else {}
     if not dsheet.configured():
-        return web.json_response({"ok": False, "error": dsheet.not_configured_reason()})
+        return web.json_response({"ok": False, "error": dsheet.not_configured_reason(), **gone})
     try:
         rows = await dsheet.find_username(username)
     except Exception as exc:
         logger.warning("Delivered sheet lookup for %s failed: %s", username, exc)
-        return web.json_response({"ok": False, "error": f"couldn't read the sheet ({str(exc)[:120]})"})
-    return web.json_response({"ok": True, "found": bool(rows), "rows": rows[:10]})
+        return web.json_response({"ok": False, "error": f"couldn't read the sheet ({str(exc)[:120]})", **gone})
+    return web.json_response({"ok": True, "found": bool(rows), "rows": rows[:10], **gone})
 
 
 # Renewals approved before the new year got its own row (owner, 20 Nov 2026): (order, username, R number), queued once.
@@ -20388,6 +20463,8 @@ async def http_admin_edit_delivery(request):
     row = db_get_delivery_admin(delivery_id)
     if not row:
         return web.json_response({"ok": False, "error": "That delivery no longer exists."}, status=404, headers=headers)
+    if db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
+        return web.json_response({"ok": False, "error": DELETED_REFUSAL}, status=409, headers=headers)
     context = _HttpContext(request.app["application"], ADMIN_CHAT_ID)
     name, order_id, note = await _apply_delivery_edit(context, row, text.strip(), notify)
     return web.json_response({"ok": True, "note": f"Updated {name} (Order #{order_id}) {note}.", "text": text.strip()}, headers=headers)
@@ -20428,6 +20505,8 @@ def transfer_plan(delivery_id: int, customer) -> dict:
     conn.close()
     if not d:
         raise TransferRefused("That delivery no longer exists.", 404)
+    if db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
+        raise TransferRefused(DELETED_REFUSAL, 409)
     _, order_id, from_user, item_id, message, sheet_ref = d
     try:
         to_user, label, warning = resolve_customer_ref(customer)
@@ -20588,6 +20667,169 @@ async def http_admin_transfer_delivery(request):
         except Exception:
             logger.exception("Couldn't queue the delivered-sheet transfer for delivery %s", did)
     return web.json_response({"ok": True, **public, "note": " ".join(notes)}, headers=headers)
+
+
+# ── 🗑 Delete a delivered subscription (owner, 5 Dec 2026) ─────────────────────────────────────────────────────────
+# A marker, not a refund: the row stays in the admin's Delivered tab marked DELETED with the admin's reason, it is hidden
+# from the customer everywhere, its sheet row turns red ("DELETED dd/mm/yy · reason" in N) and @Utdreg_bot warns on any
+# run for it. Sales, statistics and coworker figures don't change. ♻️ Restore undoes it; delivery_deletions keeps both.
+DELETE_REASON_MAX = 500
+
+
+def db_set_delivery_deleted(delivery_id: int, admin_id: int, reason: str) -> bool:
+    """False when it was already deleted (a double tap), nothing done."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("UPDATE deliveries SET deleted_at = ?, deleted_by = ?, delete_reason = ? WHERE id = ? "
+                        "AND deleted_at IS NULL", (now, admin_id, reason, delivery_id)).rowcount != 1:
+            conn.rollback()
+            return False
+        conn.execute("INSERT INTO delivery_deletions (delivery_id, action, reason, by_user, at) VALUES (?, 'delete', ?, ?, ?)",
+                     (delivery_id, reason, admin_id, now))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def db_restore_delivery(delivery_id: int, admin_id: int) -> bool:
+    """False when it wasn't deleted, nothing done."""
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("UPDATE deliveries SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL WHERE id = ? "
+                        "AND deleted_at IS NOT NULL", (delivery_id,)).rowcount != 1:
+            conn.rollback()
+            return False
+        conn.execute("INSERT INTO delivery_deletions (delivery_id, action, reason, by_user, at) VALUES (?, 'restore', NULL, ?, ?)",
+                     (delivery_id, admin_id, now))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def _utd_login_key(name: str) -> str:
+    """An UpToDate username compared without case and without the website's _web suffix."""
+    n = (name or "").strip().lower()
+    return n[:-len(UTD_WEB_SUFFIX)] if n.endswith(UTD_WEB_SUFFIX) and len(n) > len(UTD_WEB_SUFFIX) else n
+
+
+def db_deleted_subs(username: str = "", fulfilment_id=None, order_id=None) -> dict:
+    """For @Utdreg_bot: {"deleted": [{delivery_id, order_id, item, username, at, reason}], "active": n}. A deleted
+    delivery matches by its unit, by its UpToDate username (case and _web ignored), or by its order when no username was
+    given; `active` = deliveries with that username that aren't deleted (e.g. a later year)."""
+    want = _utd_login_key(username)
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, order_id, item_id, message, deleted_at, delete_reason, addons FROM deliveries "
+                        "WHERE deleted_at IS NOT NULL ORDER BY id").fetchall()
+    active = 0
+    if want:
+        for (msg,) in conn.execute("SELECT message FROM deliveries WHERE deleted_at IS NULL AND message LIKE ?",
+                                   (f"%{want}%",)):
+            active += _utd_login_key(dsheet.credentials(msg or "")[0]) == want
+    conn.close()
+    out = []
+    for did, oid, iid, msg, at, why, adds in rows:
+        user = dsheet.credentials(msg or "")[0] or ""
+        hit = ((want and _utd_login_key(user) == want)
+               or (fulfilment_id and _fulfilment_for_delivery(did) == fulfilment_id)
+               or (order_id and oid == order_id and (not want or not user)))
+        if hit:
+            out.append({"delivery_id": did, "order_id": oid, "item": unit_title(iid, adds), "username": user,
+                        "at": (at or "")[:10], "reason": why or ""})
+    return {"deleted": out, "active": active}
+
+
+def _delete_sheet_text(reason: str) -> str:
+    today = (datetime.utcnow() + timedelta(hours=REPORT_UTC_OFFSET)).strftime("%d/%m/%y")
+    return f"DELETED {today} · {reason}"
+
+
+async def http_admin_delete_delivery(request):
+    """POST {delivery_id, reason, restore?, notify?}: 🗑 Delete / ♻️ Restore in the admin Delivered tab."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    admin_id, err = _admin_shop_request(request)
+    if err is not None:
+        return err
+    data = await _admin_json(request)
+    did = data.get("delivery_id") if data else None
+    if isinstance(did, bool) or not isinstance(did, int):
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    restore = data.get("restore") is True
+    reason = data.get("reason")
+    reason = " ".join(reason.split()) if isinstance(reason, str) else ""
+    if not restore and not 3 <= len(reason) <= DELETE_REASON_MAX:
+        return web.json_response({"ok": False, "error": f"Write why it's deleted (3–{DELETE_REASON_MAX} characters)."},
+                                 status=400, headers=headers)
+    conn = sqlite3.connect(DB_PATH)
+    d = conn.execute("SELECT id, order_id, user_id, item_id, message, sheet_ref, addons FROM deliveries WHERE id = ?",
+                     (did,)).fetchone()
+    conn.close()
+    if not d:
+        return web.json_response({"ok": False, "error": "That delivery no longer exists."}, status=404, headers=headers)
+    _, order_id, user_id, item_id, message, sheet_ref, adds = d
+    if sheet_ref and not order_id:
+        return web.json_response({"ok": False, "error": "This one was added from the Excel: use ↩️ Undo on its row."},
+                                 status=409, headers=headers)
+    fid = _fulfilment_for_delivery(did)
+    async with unit_lock(fid or -did):
+        if not restore and db_open_replacement_for_delivery(did):
+            return web.json_response({"ok": False, "error": "It's being registered again: finish or cancel that first."},
+                                     status=409, headers=headers)
+        done = db_restore_delivery(did, admin_id) if restore else db_set_delivery_deleted(did, admin_id, reason)
+    if not done:
+        return web.json_response({"ok": False, "error": "It isn't deleted." if restore else "It's already deleted."},
+                                 status=409, headers=headers)
+    name = unit_title(item_id, adds)
+    logger.info("🗑 Delivery %s (%s, order #%s) %s by %s%s", did, item_id, order_id,
+                "restored" if restore else "deleted", admin_id, "" if restore else f": {reason}")
+    notes = [f"{'♻️' if restore else '🗑'} {name} (Order #{order_id}) {'restored' if restore else 'marked DELETED'}."]
+    try:   # the order's row in the delivered sheet: red with N, or pink again
+        conn = sqlite3.connect(DB_PATH)
+        single = conn.execute("SELECT COUNT(*) FROM deliveries WHERE order_id = ?", (order_id,)).fetchone()[0] <= 1 \
+            and conn.execute("SELECT COUNT(*) FROM fulfilment WHERE order_id = ?", (order_id,)).fetchone()[0] <= 1
+        conn.close()
+        dsheet.enqueue_delete(DB_PATH, dsheet.IMD_TAB if item_id in IMD_TRIGGER_ITEMS else dsheet.MAIN_TAB, {
+            "order_id": str(order_id), "old_user": dsheet.credentials(message or "")[0] or "", "single": single,
+            "on": not restore, "text": "" if restore else _delete_sheet_text(reason)})
+        notes.append("The Excel row follows." if dsheet.configured() else "")
+    except Exception:
+        logger.exception("Couldn't queue the delivered-sheet delete for delivery %s", did)
+    if not restore and data.get("notify") is True and user_id != ADMIN_ORDER_USER_ID:   # unticked by default
+        try:
+            await request.app["application"].bot.send_message(
+                chat_id=user_id, text=f"ℹ️ Your {name} (Order #{order_id}) is no longer active, so it no longer shows "
+                                      "in your subscriptions.")
+            notes.append("The customer was told.")
+        except Exception as exc:
+            logger.warning("🗑 Couldn't tell %s about deleted delivery %s: %s", user_id, did, exc)
+            notes.append("The customer couldn't be told (they may have blocked the bot).")
+    gone = db_delivery_deleted(did)
+    return web.json_response({"ok": True, "note": " ".join(n for n in notes if n),
+                              "deleted": {"at": gone["at"][:10], "reason": gone["reason"]} if gone else None},
+                             headers=headers)
+
+
+async def http_subscription_deleted(request):
+    """POST {username?, fulfilment_id?, order_id?} from @Utdreg_bot (X-Api-Key): the deleted subscriptions that match
+    (🗑, 5 Dec 2026), from the DB only (fast, no Google)."""
+    from aiohttp import web
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+        username = str(body.get("username") or "").strip()[:200]
+        fid, oid = body.get("fulfilment_id"), body.get("order_id")
+        fid = int(fid) if fid not in (None, "") and not isinstance(fid, bool) else None
+        oid = int(str(oid).lstrip("#")) if oid not in (None, "") and not isinstance(oid, bool) else None
+    except (TypeError, ValueError, AttributeError):
+        return web.json_response({"error": "invalid request body"}, status=400)
+    return web.json_response({"ok": True, **db_deleted_subs(username, fid, oid)})
 
 
 class _HttpCbUpdate:
@@ -21300,7 +21542,8 @@ def db_admin_customer_summary(user_id: int) -> dict:
 
 def db_admin_customer(user_id: int):
     """Everything the chat's /customer shows: delivered and pending units with what the customer filled in."""
-    delivered, pending = db_user_delivered_units(user_id), db_user_pending_items(user_id)
+    delivered, pending = db_user_delivered_units(user_id, include_deleted=True), db_user_pending_items(user_id)
+    gone = deleted_fulfilment_ids()   # 🗑 tagged for the admin (5 Dec 2026)
     summary = db_admin_customer_summary(user_id)
     seen = db_get_user_seen(user_id)
     if not delivered and not pending and not summary["credits"] and not seen and not summary["orders"]:
@@ -21308,7 +21551,8 @@ def db_admin_customer(user_id: int):
     out = dict(summary, seen=({"first": seen[0][:10], "last": seen[1][:10]} if seen else None),
                credits_usd=summary["credits"] * CREDIT_VALUE_USD, delivered=[], pending=[])
     for fid, order_id, item_id, unit_no, info_json in delivered:
-        out["delivered"].append({"order_id": order_id, "name": fid_title(fid, item_id), "unit": unit_no,
+        out["delivered"].append({"order_id": order_id, "name": ("🗑 DELETED · " if fid in gone else "")
+                                 + fid_title(fid, item_id), "unit": unit_no,
                                  "info": format_fulfilment_info(item_id, info_json)[:1500]})
     for fid, order_id, item_id, unit_no, state, order_status in pending:
         if order_status in UNPAID_ORDER_STATUSES:
@@ -21656,7 +21900,10 @@ async def http_my_orders(request):
             if n < len(msgs):
                 deliveries_by_unit[fid] = msgs[n]
     orders = []
+    gone = deleted_fulfilment_ids()   # 🗑 hidden, skipped only here: the pairing above needs every unit (5 Dec 2026)
     for fid, order_id, item_id, unit_no, state, created_at in rows:
+        if fid in gone:
+            continue
         name = fid_title(fid, item_id)
         if query:
             haystack = f"{order_id} {name} {deliveries_by_unit.get(fid) or ''}".lower()
@@ -21707,7 +21954,7 @@ def _delivery_only_detail(delivery_id: int, user_id: int, coworker_id):
         (delivery_id,),
     ).fetchone()
     conn.close()
-    if not row:
+    if not row or db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
         return None
     order_id, item_id, message, delivered_at, owner_id, order_coworker, sheet_ref = row
     if order_coworker is None and not sheet_ref and not coworker_id:
@@ -21759,6 +22006,8 @@ async def http_my_order_detail(request):
     # knows each row's delivery id — resolve it to its unit here.
     if delivery_id and not fulfilment_id:
         fulfilment_id = _fulfilment_for_delivery(delivery_id) or 0
+    if fulfilment_id and fulfilment_id in deleted_fulfilment_ids():   # 🗑 hidden from the customer (5 Dec 2026)
+        return web.json_response({"error": "Not found"}, status=404, headers=_imd_search_cors_headers())
     row = (
         db_fulfilment_detail_for_coworker(fulfilment_id, coworker_id) if coworker_id
         else db_fulfilment_detail_for_user(fulfilment_id, user_id)
@@ -21845,7 +22094,8 @@ async def http_delivery(request):
         delivery_id = 0
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute(
-        "SELECT message FROM deliveries WHERE id = ? AND user_id = ?", (delivery_id, user_id)
+        "SELECT message FROM deliveries WHERE id = ? AND user_id = ? AND deleted_at IS NULL",   # 🗑 (5 Dec 2026)
+        (delivery_id, user_id)
     ).fetchone()
     conn.close()
     if not row:
@@ -22004,6 +22254,7 @@ def build_api_app(application):
     api_app.router.add_post("/api/delivered_sheet_registration", http_delivered_sheet_registration)
     api_app.router.add_get("/api/coworker_names", http_coworker_names)
     api_app.router.add_post("/api/delivered_sheet_lookup", http_delivered_sheet_lookup)
+    api_app.router.add_post("/api/subscription_deleted", http_subscription_deleted)
     api_app.router.add_options("/api/admin_deliver", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_chat_action", http_admin_chat_action)
     api_app.router.add_post("/api/admin_edit_delivery", http_admin_edit_delivery)
@@ -22012,6 +22263,8 @@ def build_api_app(application):
     api_app.router.add_options("/api/admin_edit_delivery", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_transfer_delivery", http_admin_transfer_delivery)
     api_app.router.add_options("/api/admin_transfer_delivery", http_set_coworker_price_options)
+    api_app.router.add_post("/api/admin_delete_delivery", http_admin_delete_delivery)   # 🗑 (5 Dec 2026)
+    api_app.router.add_options("/api/admin_delete_delivery", http_set_coworker_price_options)
     api_app.router.add_get("/api/admin_counts", http_admin_counts)
     api_app.router.add_get("/api/admin_tickets", http_admin_tickets)
     api_app.router.add_get("/api/admin_ticket_photo", http_admin_ticket_photo)
@@ -22193,7 +22446,7 @@ async def delivered_subscriptions_menu(update: Update, context: ContextTypes.DEF
 
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT d.item_id, " + _DELIVERY_START_SQL.format(d="d") + ", d.user_id, u.username, d.addons "
+        "SELECT d.item_id, " + _DELIVERY_START_SQL.format(d="d") + ", d.user_id, u.username, d.addons, d.deleted_at "
         "FROM deliveries d "
         "LEFT JOIN users u ON u.user_id = d.user_id "
         "WHERE d.sheet_ref IS NULL "   # not the subscriptions from before the bot, added from the Excel tab
@@ -22207,11 +22460,11 @@ async def delivered_subscriptions_menu(update: Update, context: ContextTypes.DEF
         return
 
     lines = [f"📦 Delivered Subscriptions ({len(rows)} most recent)\n"]
-    for item_id, delivered_at, uid, username, adds in rows:
+    for item_id, delivered_at, uid, username, adds, gone in rows:
         name = unit_title(item_id, adds)
         who  = _who(uid, username)
         date = delivered_at[:10] if delivered_at else "?"
-        lines.append(f"✅ {name}\n   → {who}  ·  {date}")
+        lines.append(f"{'🗑 DELETED ' if gone else '✅ '}{name}\n   → {who}  ·  {date}")   # 🗑 (5 Dec 2026)
 
     text = "\n".join(lines)
     for i in range(0, len(text), 3500):
@@ -28757,6 +29010,9 @@ async def edit_delivery_start(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not row:
         await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text="That delivery no longer exists.")
         return
+    if db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=DELETED_REFUSAL)
+        return
 
     _, order_id, user_id, item_id, message, message_id, delivered_at = row
     clear_admin_flow_state(context.user_data)
@@ -29005,7 +29261,8 @@ async def customer_lookup(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("Provide a numeric Telegram user ID or @username.")
             return
 
-    delivered = db_user_delivered_units(user_id)
+    delivered = db_user_delivered_units(user_id, include_deleted=True)   # the admin's /customer: 🗑 tagged
+    gone = deleted_fulfilment_ids() if delivered else set()
     pending = db_user_pending_items(user_id)
     credits = db_get_credits(user_id)
     seen = db_get_user_seen(user_id)
@@ -29028,7 +29285,7 @@ async def customer_lookup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts.append("\n✅ DELIVERED")
     if delivered:
         for fid, order_id, item_id, unit_no, info_json in delivered:
-            name = fid_title(fid, item_id)
+            name = ("🗑 DELETED · " if fid in gone else "") + fid_title(fid, item_id)
             suffix = f" #{unit_no}" if unit_no > 1 else ""
             parts.append(f"\n• {name}{suffix} — Order #{order_id}")
             parts.append(format_fulfilment_info(item_id, info_json))
@@ -29171,7 +29428,7 @@ def _build_order_lookup_view(order_id: int):
     # products) so the admin can pick exactly which one to edit.
     conn = sqlite3.connect(DB_PATH)
     delivery_rows = conn.execute(
-        "SELECT id, item_id, message FROM deliveries WHERE order_id = ? ORDER BY id",
+        "SELECT id, item_id, message, deleted_at, delete_reason FROM deliveries WHERE order_id = ? ORDER BY id",
         (oid,),
     ).fetchall()
     # Undelivered iMD units — offer a manual username/password delivery for
@@ -29212,8 +29469,11 @@ def _build_order_lookup_view(order_id: int):
         buttons.append(
             [InlineKeyboardButton("✅ Approve Payment & Deliver", callback_data=f"admin_confirm:{oid}")]
         )
-    for delivery_id, item_id, message in delivery_rows:
+    for delivery_id, item_id, message, gone_at, gone_why in delivery_rows:
         name = delivery_title(delivery_id, item_id) if item_id else "item"
+        if gone_at:   # 🗑 (5 Dec 2026): restored from the Mini App's Delivered tab
+            text += f"\n\n🗑 DELETED {name} on {gone_at[:10]} — reason: {gone_why or '-'}"
+            continue
         buttons.append(
             [InlineKeyboardButton(f"✏️ Edit {name}", callback_data=f"editdeliv:{delivery_id}")]
         )
@@ -30416,6 +30676,16 @@ def _utd_unique_alias(alias: str, fulfilment_id: int, order_id: int) -> str:
         conn.close()
 
 
+def _deleted_field(username: str = "", fid=None, order_id=None) -> dict:
+    """{"deleted": [...]} for a payload to @Utdreg_bot when that subscription is 🗑 deleted (5 Dec 2026), else {}."""
+    try:
+        found = db_deleted_subs(username, fid, order_id)["deleted"]
+    except Exception:
+        logger.exception("Couldn't check deleted subscriptions for %s / %s", username, fid)
+        found = []
+    return {"deleted": found} if found else {}
+
+
 def _utd_order_payload(row, info: dict) -> dict:
     """What @Utdreg_bot gets for an UpToDate plan unit: kind new/renew, the order's details, and for a new account the
     email as the owner's plus-address (the customer's own stays in original_email; the order itself isn't changed)."""
@@ -30429,6 +30699,7 @@ def _utd_order_payload(row, info: dict) -> dict:
     return {"fulfilment_id": fid, "order_id": order_id, "user_id": user_id, "item_id": item_id,
             "item_name": fid_title(fid, item_id), "kind": kind, "info": info,
             "username": db_get_username(user_id) or "",
+            **_deleted_field(info.get("login_username") or info.get("username") or "", fid),
             # 🧾 an order by the admin (user 0): @Utdreg_bot shows this instead of a @username (23 Nov 2026)
             **({"customer_label": _admin_order_customer_label(order_id)} if user_id == ADMIN_ORDER_USER_ID else
                {"customer_label": _who(user_id, None)} if is_web_user(user_id) else {})}   # 🌐 a website customer
@@ -30961,6 +31232,7 @@ async def automation_run_callback(update: Update, context: ContextTypes.DEFAULT_
     payload = _utd_order_payload(row, info) if row[3] in UTD_PUSH_ITEMS else {
         "fulfilment_id": fid, "order_id": row[1], "user_id": row[2], "item_id": row[3],
         "item_name": MENU.get(row[3], (row[3],))[0], "info": info,
+        **_deleted_field(info.get("login_username") or info.get("username") or "", fid),
         **({"customer_label": _admin_order_customer_label(row[1])} if row[2] == ADMIN_ORDER_USER_ID else {})}
     status, body = await _automation_post("/api/run_request", payload)
     if status == 200 and body.get("ok"):
@@ -30980,6 +31252,13 @@ async def http_renewal_request(request):
         body = await request.json()
     except ValueError:
         return web.json_response({"error": "invalid request body"}, status=400)
+    if isinstance(body, dict):   # 🗑 a deleted subscription: @Utdreg_bot says so on top (5 Dec 2026)
+        oid = body.get("order_id")
+        try:
+            oid = int(str(oid).lstrip("#")) if oid not in (None, "") else None
+        except ValueError:
+            oid = None
+        body.update(_deleted_field(str(body.get("utd_username") or ""), None, oid))
     status, answer = await _automation_post("/api/renewal_request", body)
     logger.info("Renewal request from user %s passed to the automation bot: %s", body.get("user_id"), status)
     return web.json_response(answer, status=status)
@@ -31014,13 +31293,16 @@ async def http_order_logins(request):
     if not order or (order[1] != user_id and not mine):
         conn.close()
         return web.json_response({"error": f"order #{order_id} isn't this customer's"}, status=404)
-    units = conn.execute("SELECT item_id, info_json, addons_json FROM fulfilment WHERE order_id = ? AND user_id = ? "
+    units = conn.execute("SELECT id, item_id, info_json, addons_json FROM fulfilment WHERE order_id = ? AND user_id = ? "
                          "ORDER BY id", (order_id, user_id)).fetchall()
     deliveries = conn.execute("SELECT item_id, message, addons FROM deliveries WHERE order_id = ? AND user_id = ? "
-                              "ORDER BY id", (order_id, user_id)).fetchall()
+                              "AND deleted_at IS NULL ORDER BY id", (order_id, user_id)).fetchall()   # 🗑 (5 Dec 2026)
     conn.close()
+    gone = deleted_fulfilment_ids()
     items = []
-    for item_id, info_json, adds in units:
+    for fid, item_id, info_json, adds in units:
+        if fid in gone:
+            continue
         try:
             info = json.loads(info_json) if info_json else {}
         except ValueError:
