@@ -32987,6 +32987,41 @@ async def set_avatar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                if kind == "animated" else ""))
 
 
+AVATAR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "img", "avatar")
+
+
+async def send_repo_avatar(application):
+    """At start-up: when the profile pictures kept in img/avatar/ (a still .jpg, a moving .mp4) are new, send them to the
+    admin once, each ready for a /setavatar reply. Which ones were sent is remembered next to the database (a
+    fingerprint of the files), so a restart sends nothing again. Never stops the start-up."""
+    try:
+        if not ADMIN_CHAT_ID or not os.path.isdir(AVATAR_DIR):
+            return
+        files = sorted(f for f in os.listdir(AVATAR_DIR) if f.lower().endswith((".jpg", ".jpeg", ".png", ".mp4")))
+        if not files:
+            return
+        digest = hashlib.sha256()
+        for f in files:
+            digest.update(f.encode() + b"\0" + open(os.path.join(AVATAR_DIR, f), "rb").read())
+        mark, stamp = os.path.join(os.path.dirname(DB_PATH) or ".", "avatar_sent.txt"), digest.hexdigest()
+        if os.path.exists(mark) and open(mark).read().strip() == stamp:
+            return
+        for f in files:
+            moving = f.lower().endswith(".mp4")
+            caption = ("🖼 My new profile picture (" + ("moving" if moving else "still") + "). Reply to this message with "
+                       "/setavatar to use it." + (" Telegram may refuse a moving one for bots; the still one always works." if moving else ""))
+            with open(os.path.join(AVATAR_DIR, f), "rb") as fh:
+                if moving:
+                    await application.bot.send_animation(chat_id=ADMIN_CHAT_ID, animation=fh, filename=f, caption=caption)
+                else:
+                    await application.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=fh, filename=f, caption=caption)
+        with open(mark, "w") as fh:
+            fh.write(stamp)
+        logger.info("Profile pictures from img/avatar sent to the admin (%s)", ", ".join(files))
+    except Exception as exc:
+        logger.warning("Sending the profile pictures to the admin failed: %s", exc.__class__.__name__)
+
+
 async def restore_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Admin-only /restore: begins the restore flow. The actual file is
     handled by restore_file_received once uploaded."""
@@ -33232,6 +33267,7 @@ def main():
         must not touch the menu button here (it used to reset it)."""
         await hold_interrupted_serials(application)
         await start_api_server(application)
+        await send_repo_avatar(application)
 
     async def post_shutdown(application):
         await stop_api_server(application)
