@@ -1,8 +1,9 @@
 // 🌐 Website chat widget (owner, 1–2 Dec 2026). Served only by the website: _web_page_html puts it in <head>, before
 // index.html's own script, whose webInit() calls webChatInit(). The Telegram Mini App never loads it.
 // ══ 🌐 Website chat (owner, 1–2 Dec 2026) ═════════════════════════════════════════════════════════════════════
-// Only on the website and only when WEB.chat (WEB_CHAT_ENABLED on the shop). Logged-in customers with a confirmed
-// email chat with our AI assistant (the support chatbot answers through the shop); a hand-over goes to an admin, whose
+// Only on the website and only when WEB.chat (WEB_CHAT_ENABLED on the shop). Logged-in customers (a confirmed email,
+// Google, or a Telegram login: owner, 6 Dec 2026) chat with our AI assistant (the support chatbot answers through
+// the shop); a hand-over goes to an admin, whose
 // reply shows up here. Every message is set with textContent; only medicaccounts.app and wa.me links become links.
 // Polling: every 1.5 s while an answer is on the way (90 s at most), every 10 s while the panel is open, never while
 // it is closed (the unread count comes with /me and /inbox).
@@ -11,10 +12,9 @@ let wcOpen=false, wcMsgs=[], wcLast=0, wcPending=false, wcPendingSince=0, wcStat
     wcLoaded=false, wcBusy=false, wcRetry=null, wcLocal=[], wcUnread=0, wcMax=1000;
 function webChatInit(){
   if(!WEB||!WEB.chat) return;
-  // A Telegram login chats in Telegram (slice T): the same button opens our chatbot there (owner, 2 Dec 2026).
   const b=document.createElement('button'); b.id='wcBtn'; b.type='button'; b.setAttribute('aria-label','Chat with us'); b.title='Chat with us';
   b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span class="wc-badge" id="wcBadge"></span>';
-  b.onclick=()=>{ if(webChatInTelegram()){ window.open(webChatBotUrl(),'_blank','noopener'); return; } webChatToggle(true); };
+  b.onclick=()=>webChatToggle(true);   // every login, Telegram too, gets this panel (owner, 6 Dec 2026)
   document.body.appendChild(b);
   const p=document.createElement('div'); p.id='wcPanel'; p.setAttribute('role','dialog'); p.setAttribute('aria-label','Chat with Medic Accounts');
   const w=(WEB&&WEB.whatsapp)||'', tg=webChatTgUrl();
@@ -34,10 +34,8 @@ function webChatInit(){
   document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&wcOpen) webChatToggle(false); });
   webChatSetUnread(WEB_ME&&WEB_ME.chat_unread);
   let was=false; try{ was=JSON.parse(localStorage.getItem('medic_web_chat_open')||'false'); }catch(e){}
-  if(was&&!webChatInTelegram()) webChatToggle(true);
+  if(was) webChatToggle(true);
 }
-function webChatInTelegram(){ return !!(WEB_ME&&WEB_ME.chat===false); }
-function webChatBotUrl(){ const u=String((WEB&&WEB.chatbot)||''); return /^https:\/\/t\.me\/[A-Za-z0-9_]{5,32}$/.test(u)?u:'https://t.me/MedicAccounts_chatbot'; }
 function webChatSetUnread(n){
   wcUnread=Math.max(0,+n||0);
   const b=document.getElementById('wcBadge'); if(!b) return;

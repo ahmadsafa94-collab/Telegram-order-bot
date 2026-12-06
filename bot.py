@@ -14794,16 +14794,16 @@ async def web_me(request):
     out["methods"] = _web_login_methods(account)
     out["via"] = account.get("session_via") or "password"
     telegram = _web_tg_account_of(account)
-    if telegram:   # slice T: a Telegram customer on the website (their messages and chat are in Telegram)
+    if telegram:   # slice T: a Telegram customer on the website (their order messages are in Telegram; since 6 Dec
+        # 2026 the chat button opens the website chat for them too, owner)
         out["telegram"] = {"reachable": bool(account.get("tg_reachable_at")), "credits": db_get_credits(user_id),
                            "notify_email": bool(account.get("notify_email")),
                            "email_ok": bool(account["email_verified_at"] and _web_account_email(account))}
-        out["chat"] = False
     if _web_account_trusted(account):
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
         out["unread"] = 0 if telegram else _web_unread(user_id)
-        if _web_chat_enabled() and not telegram:
+        if _web_chat_enabled():
             out["chat_unread"] = _web_chat_unread(user_id)
     return _web_reply(request, out)
 
@@ -16068,8 +16068,7 @@ def _web_config() -> dict:
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
             "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
             "chat": _web_chat_enabled(), "login_google": _web_login_google_on(),
-            "login_telegram": _web_login_telegram_on(),
-            "chatbot": f"https://t.me/{SUPPORT_CHATBOT_USERNAME}"}   # a Telegram login's chat button (2 Dec 2026)
+            "login_telegram": _web_login_telegram_on()}
 
 
 def _web_public_shop_data() -> dict:
@@ -16545,7 +16544,10 @@ async def web_inbox(request):
     """GET: the customer's messages (what the bot "sent" them: web_outbox), newest first, at most 100; plain text."""
     account = _web_verified_account(request)
     if not is_web_user(account["user_id"]):   # slice T: a Telegram customer's messages are in their Telegram chat
-        return _web_reply(request, {"ok": True, "messages": [], "unread": 0, "telegram": True})
+        out = {"ok": True, "messages": [], "unread": 0, "telegram": True}
+        if _web_chat_enabled():   # the website chat is theirs too (owner, 6 Dec 2026)
+            out["chat_unread"] = _web_chat_unread(account["user_id"])
+        return _web_reply(request, out)
     conn = _web_db()
     rows = conn.execute(f"SELECT id, kind, order_id, body, created_at, edited_at, read_at FROM web_outbox "
                         f"WHERE user_id = ? AND deleted_at IS NULL AND kind NOT IN "
@@ -16632,7 +16634,8 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
 # ------------------------------------------------------------------
 # 🌐 WEB CHAT (owner, 1–2 Dec 2026): the AI chat on the website. Behind WEB_CHAT_ENABLED (and WEB_SHOP_ENABLED): off,
 # /api/web/chat, /api/web/chat_send and /api/webchat/* answer an unknown path's 404 and the page draws no button.
-# Browser → this shop (logged-in, email-confirmed web accounts only) → web_chat_messages; the support chatbot
+# Browser → this shop (logged-in web accounts: a confirmed email, Google, or a Telegram login since 6 Dec 2026) →
+# web_chat_messages; the support chatbot
 # (@MedicAccounts_chatbot, no public URL) PULLS the waiting turns with /api/webchat/pending (X-Api-Key, long poll) and
 # posts the answer, or the owner's reply, with /api/webchat/reply. Only text. An owner's reply is emailed (web_outbox
 # kind chat_reply) unless the customer had the chat open in the last minute; the AI's answers never are. After an owner
@@ -16651,6 +16654,8 @@ WEB_CHAT_PAGE = 100
 WEB_CHAT_TURNS_PER_CALL = 10
 _WEB_CHAT_LATE_TEXT = ("Our assistant can't answer right now. We've told our team; you'll get a reply here and by "
                        "email. You can also reach us on WhatsApp.")
+_WEB_CHAT_LATE_TEXT_NO_EMAIL = ("Our assistant can't answer right now. We've told our team; you'll get a reply here. "
+                                "You can also reach us on WhatsApp.")   # an account we can't email (owner, 6 Dec 2026)
 _WEB_CHAT_DAY_LIMIT_TEXT = "You've reached today's limit for the assistant. Contact us on WhatsApp."
 _WEB_CHAT_BUSY_TEXT = "The assistant is busy today. Please contact us on WhatsApp."
 _WEB_CHAT_ROUTES = {"chat", "chat_send"}
@@ -16796,21 +16801,36 @@ def _web_chat_once(key: str) -> bool:
     return True
 
 
+def _web_chat_emailable(account) -> bool:
+    """Would an owner's chat reply be emailed to this account (the same test as the email job): a confirmed address,
+    active, and for a Telegram login "Also email my logins" on. Without it the reply waits in the website chat."""
+    if not account or not account.get("email_verified_at") or not _web_account_email(account):
+        return False
+    if (account.get("status") or "active") != "active":
+        return False
+    return is_web_user(account["user_id"]) or bool(account.get("notify_email"))
+
+
+def _web_chat_customer(user_id: int):
+    """The web account a website chat belongs to, or None. The chat is keyed by the account's user_id: a web id, or
+    (slice T, a Telegram login; owner, 6 Dec 2026) the person's real Telegram id. Only web_chat_messages hold the
+    website conversation; nothing of it is ever sent to Telegram (the chatbot posts answers back here)."""
+    account = db_web_account(user_id=user_id)
+    if account is None:
+        return None
+    return account if is_web_user(user_id) or _web_tg_account_of(account) else None
+
+
 def _web_chat_row(r) -> dict:
     who = {"customer": "me", "bot": "bot", "owner": "admin"}.get(r["role"], "system")
     return {"id": r["id"], "from": who, "text": r["body"] or "", "at": (r["created_at"] or "")[:19]}
-
-
-_WEB_CHAT_TG_TEXT = "You logged in with Telegram: chat with us there, @MedicAccounts_chatbot."
 
 
 async def web_chat_send(request):
     """POST {text, client_id}: one message from the customer to the assistant (1–1,000 characters, text only)."""
     data = await _web_body(request)
     account = _web_verified_account(request)
-    user_id = account["user_id"]
-    if not is_web_user(user_id):   # slice T: a Telegram customer talks to us in Telegram (the chatbot answers web ids)
-        raise _WebError(409, _WEB_CHAT_TG_TEXT)
+    user_id = account["user_id"]   # a Telegram login chats here too, in its own website chat (owner, 6 Dec 2026)
     text = _web_chat_clean(data.get("text"))
     if text is None:
         raise _WebError(400, "Write a message first.")
@@ -16874,8 +16894,6 @@ async def web_chat(request):
     panel is open) marks the answers read."""
     account = _web_verified_account(request)
     user_id = account["user_id"]
-    if not is_web_user(user_id):
-        raise _WebError(409, _WEB_CHAT_TG_TEXT)
     try:
         after = int(request.query.get("after") or 0)
     except ValueError:
@@ -16939,7 +16957,7 @@ def _web_chat_turns(limit: int = WEB_CHAT_TURNS_PER_CALL) -> tuple:
             state = _web_chat_state(conn, user_id)
             if state["blocked"]:
                 continue
-            account = db_web_account(user_id=user_id)
+            account = _web_chat_customer(user_id)
             if not account:
                 continue
             ids = [r["id"] for r in rows]
@@ -16955,7 +16973,15 @@ def _web_chat_turns(limit: int = WEB_CHAT_TURNS_PER_CALL) -> tuple:
                             for h in history],
                 "name": (account.get("name") or "").strip()[:80], "email": _web_account_email(account) or "",
                 "state": _web_chat_state_name(state), "paused": bool(state["owner_since"]),
-                "waiting_admin": bool(state["waiting_since"]), "methods": sorted(WEB_PAYMENT_METHODS)})
+                "waiting_admin": bool(state["waiting_since"]), "methods": sorted(WEB_PAYMENT_METHODS),
+                # owner, 6 Dec 2026: this turn is the WEBSITE chat (answer only with /api/webchat/reply), whatever the
+                # range of user_id; a Telegram login's user_id is its real Telegram id, so the chatbot keeps this
+                # conversation apart from its Telegram one by `channel`/`chat_key`, never by the id's range
+                "channel": "web", "chat_key": f"web:{user_id}",
+                "login": "telegram" if _web_tg_account_of(account) else "email",
+                "telegram": (f"@{account['tg_username']}" if _web_tg_account_of(account) and account.get("tg_username")
+                             else ""),
+                "email_replies": _web_chat_emailable(account)})
         conn.commit()
         return turns, young
     finally:
@@ -17010,7 +17036,7 @@ async def http_webchat_reply(request):
         return web.json_response({"error": "invalid request body"}, status=400)
     if who not in ("bot", "owner", "system"):
         return web.json_response({"error": "from must be bot, owner or system"}, status=400)
-    if not is_web_user(user_id) or db_web_account(user_id=user_id) is None:
+    if _web_chat_customer(user_id) is None:   # a web id or a Telegram login's account (owner, 6 Dec 2026)
         return web.json_response({"error": "not a website customer"}, status=400)
     text = (_web_chat_clean(text) or "")[:4000]
     resume, handoff = body.get("resume") is True, body.get("handoff") is True
@@ -17080,9 +17106,11 @@ async def _web_chat_watchdog(bot) -> int:
             "m.created_at > ? GROUP BY m.user_id HAVING MAX(m.id) > COALESCE(MAX(s.late_turn), 0)",
             (late, oldest)).fetchall()
         told = []
+        emailable = {r["user_id"]: _web_chat_emailable(db_web_account(user_id=r["user_id"])) for r in rows}
         for r in rows:
+            late_text = _WEB_CHAT_LATE_TEXT if emailable[r["user_id"]] else _WEB_CHAT_LATE_TEXT_NO_EMAIL
             conn.execute("INSERT INTO web_chat_messages (user_id, role, body, created_at) VALUES (?, 'system', ?, ?)",
-                         (r["user_id"], _WEB_CHAT_LATE_TEXT, _wc_now()))
+                         (r["user_id"], late_text, _wc_now()))
             _web_chat_set_state(conn, r["user_id"], late_turn=r["last_id"])
             told.append(r["user_id"])
         conn.commit()
@@ -17097,7 +17125,7 @@ async def _web_chat_watchdog(bot) -> int:
         if now - _WEB_CHAT_ALERTED.get(user_id, -1e9) >= 3600:
             _WEB_CHAT_ALERTED[user_id] = now
             account = db_web_account(user_id=user_id)
-            emails.append(_web_account_email(account) or f"web #{user_id - WEB_UID_BASE}")
+            emails.append(_web_account_label(account)[2:])   # the email, or @name (ID: n) for a Telegram login
     if emails and bot and ADMIN_CHAT_ID and now - _WEB_CHAT_ALERTED.get("down", -1e9) >= 1800:
         _WEB_CHAT_ALERTED["down"] = now
         try:
