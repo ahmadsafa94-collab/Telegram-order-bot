@@ -7,7 +7,7 @@
 // server are set with textContent.
 // Slice T (1–2 Dec 2026, behind WEB.login_telegram = WEB_LOGIN_TELEGRAM): "Log in with Telegram" (Telegram's own login
 // page and back, like Google), the Telegram customer's account rows (Telegram connected, "press Start" card with a
-// re-check, credits balance, the "also email my logins" switch), Telegram error texts (#login_error=tg_…).
+// re-check, credits balance, the "also email me when an order is ready" switch: no details in it, owner 6 Dec 2026), Telegram error texts (#login_error=tg_…).
 const WL_G='<svg class="wl-g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
 const WL_ERRORS={
   cancelled:'Google sign-in was cancelled.',
@@ -81,7 +81,7 @@ function wlTgHtml(){
   if(!t.reachable) r+='<div class="wl-card" id="wlStartCard"><b>One step before you order</b><div class="wl-p" style="margin:4px 0 8px">Open <a class="wl-a" href="https://t.me/MedicAccounts_bot" target="_blank" rel="noopener">@MedicAccounts_bot</a> on Telegram and press <b>Start</b>, so we can deliver your orders there.</div>'
     +'<button type="button" class="btn" id="wlRecheck">I\'ve pressed Start</button></div>';
   r+='<div class="wl-p" id="wlCredits" style="margin:0 2px 10px"></div>';
-  if(t.email_ok) r+='<label class="wl-row wl-switch"><input type="checkbox" id="wlNotify"'+(t.notify_email?' checked':'')+'><span class="wl-t"><b>Also email my logins</b><span>Deliveries always come to you on Telegram and under My Orders.</span></span></label>';
+  if(t.email_ok) r+='<label class="wl-row wl-switch"><input type="checkbox" id="wlNotify"'+(t.notify_email?' checked':'')+'><span class="wl-t"><b>Also email me when an order is ready</b><span>Deliveries always come to you on Telegram and under My subscriptions; the email only says it is ready.</span></span></label>';
   return r;
 }
 function wlMethodsHtml(){

@@ -13453,6 +13453,11 @@ def _web_db_init(conn) -> None:
         "kind TEXT, order_id INTEGER, method TEXT, body TEXT, buttons TEXT, created_at TEXT, edited_at TEXT, "
         "deleted_at TEXT, read_at TEXT, email_state TEXT DEFAULT 'none', email_tries INTEGER DEFAULT 0, "
         "email_sent_at TEXT, email_error TEXT)")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(web_outbox)").fetchall()}
+    if "subject" not in cols:   # 📧 a copy of each email we send, shown under Messages (owner, 6 Dec 2026)
+        conn.execute("ALTER TABLE web_outbox ADD COLUMN subject TEXT")
+    if "merged_into" not in cols:   # the rows an email was made of point to its copy (not shown twice)
+        conn.execute("ALTER TABLE web_outbox ADD COLUMN merged_into INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS web_outbox_user ON web_outbox (user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS web_outbox_email ON web_outbox (email_state)")
     conn.execute(
@@ -14123,13 +14128,22 @@ _WEB_ORDER_EMAILS = {
                          "you placed order {o} at medicaccounts.app"),
     "details_needed": ("We need your account details for order {o}", "",
                        "you placed order {o} at medicaccounts.app"),
+    # Delivery emails carry no details (owner, 6 Dec 2026): only that the order is ready, updated or replaced, and the
+    # link to My subscriptions; the login is on the website once they're logged in.
     "delivery": ("Your order {o} is ready",
-                 "Your order {o} is ready. Your login details are below; they are also saved under My Orders on "
-                 "the website.", "you placed order {o} at medicaccounts.app"),
+                 "Your order {o} is ready. You can check it on the website, MedicAccounts.app: log in and open "
+                 "My subscriptions.", "you placed order {o} at medicaccounts.app"),
     "delivery_updated": ("Updated login details for order {o}",
-                         "The login details for order {o} were updated. The current ones are below (also under My "
-                         "Orders on the website).", "you placed order {o} at medicaccounts.app"),
-    "replacement": ("New login details for order {o}", "", "you placed order {o} at medicaccounts.app"),
+                         "The details of your order {o} were updated. You can check them on the website, "
+                         "MedicAccounts.app: log in and open My subscriptions.",
+                         "you placed order {o} at medicaccounts.app"),
+    "replacement": ("New login details for order {o}",
+                    "Your subscription from order {o} was replaced with a new account, and it is ready. You can check "
+                    "it on the website, MedicAccounts.app: log in and open My subscriptions.",
+                    "you placed order {o} at medicaccounts.app"),
+    "transfer": ("A subscription was added to your account",
+                 "A subscription{for_o} was moved to your account, and it is ready. You can check it on the website, "
+                 "MedicAccounts.app: log in and open My subscriptions.", "you have an account at medicaccounts.app"),
     "order_cancelled": ("Order {o} was cancelled", "", "you placed order {o} at medicaccounts.app"),
     "ticket_answer": ("Reply to your support ticket", "", "you sent us a support ticket"),
     "chat_reply": ("You have a reply from Medic Accounts", "Our team replied to you in the chat on our website:",
@@ -14137,7 +14151,10 @@ _WEB_ORDER_EMAILS = {
     "message": ("New message from Medic Accounts", "You have a new message from our team:",
                 "you have an account at medicaccounts.app"),
 }
-_WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement"}   # bodies that carry a login (WEB_EMAIL_LOGINS)
+# bodies that carry a login: never put in the email (owner, 6 Dec 2026; WEB_EMAIL_LOGINS is gone)
+_WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
+# a plain message that looks like a login (a "Password:" line …) isn't put in the email either (owner, 6 Dec 2026)
+_WEB_LOGIN_LIKE_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?(?:password|passcode|serial(?:\s*code)?)\s*[:=]", re.I | re.M)
 
 
 def _web_email_group(row) -> tuple:
@@ -14145,6 +14162,8 @@ def _web_email_group(row) -> tuple:
     kind = row["kind"] if row["kind"] in _WEB_ORDER_EMAILS else "message"
     if kind in ("delivery", "replacement") and row["email_sent_at"]:
         kind = "delivery_updated"            # an edit (✏️ Edit delivery) of a login that was already emailed
+    if kind == "transfer":
+        return kind, (int(row["order_id"]) if row["order_id"] else None)
     if kind in ("message", "ticket_answer", "chat_reply") or not row["order_id"]:
         return (kind if kind in ("ticket_answer", "chat_reply") else "message"), None
     return kind, int(row["order_id"])
@@ -14156,18 +14175,22 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     import html as _html
     subject, intro, reason = _WEB_ORDER_EMAILS[kind]
     o = f"#{order_id}" if order_id else ""
-    subject, intro, reason = (s.format(o=o) for s in (subject, intro, reason))
-    if kind in _WEB_LOGIN_KINDS and os.environ.get("WEB_EMAIL_LOGINS", "1").strip() == "0":
-        bodies = ["For your security, the login details are not included in this email. Log in to the website to "
-                  "see them under My Orders."]
+    subject, intro, reason = (s.format(o=o, for_o=f" (order {o})" if o else "") for s in (subject, intro, reason))
     site = _web_site_url()
-    link = f"{site}/#chat" if kind == "chat_reply" else f"{site}/#orders"   # web chat: back to the chat
+    if kind in _WEB_LOGIN_KINDS:
+        bodies = []                          # the details stay on the website (owner, 6 Dec 2026)
+    elif any(_WEB_LOGIN_LIKE_RE.search(b or "") for b in bodies):
+        bodies = ["You have a new message about your account. For your security it is not included in this email: "
+                  "log in to the website to read it."]
+    link = (f"{site}/#chat" if kind == "chat_reply" else
+            f"{site}/#delivered" if kind in _WEB_LOGIN_KINDS else f"{site}/#orders")   # web chat: back to the chat
     hello = f"Hello {name}," if name else "Hello,"
     reply = " If you have a question, just reply to this email." if _web_email_reply_to() else ""
     footer = f"You're receiving this email because {reason}.{reply}"
     bodies = [b.strip() for b in bodies if b and b.strip()]
-    text = (hello + "\n\n" + (intro + "\n\n" if intro else "") + "\n\n————————\n\n".join(bodies)
-            + ("\n\nOpen the chat to answer: " if kind == "chat_reply" else "\n\nSee your orders and messages any time: ")
+    text = (hello + "\n\n" + "\n\n".join(p for p in (intro, "\n\n————————\n\n".join(bodies)) if p)
+            + ("\n\nOpen the chat to answer: " if kind == "chat_reply" else
+               "\n\nSee your subscriptions: " if kind in _WEB_LOGIN_KINDS else "\n\nSee your orders and messages any time: ")
             + f"{link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
     e = lambda s: _html.escape(s, quote=True)
     font = "font-family:Arial,Helvetica,sans-serif;"
@@ -14182,7 +14205,9 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
                     f'word-break:break-word">{e(b).replace(chr(10), "<br>")}</div></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px"><a href="{e(link)}" style="display:inline-block;'
                 f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
-                'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else "Open My Orders")
+                'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else
+                                                         "Open My subscriptions" if kind in _WEB_LOGIN_KINDS
+                                                         else "Open My Orders")
                 + '</a></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px;border-top:1px solid #e3e8ee;{font}font-size:12px;'
                 f'line-height:1.5;color:#6b7280">{e(footer)}<br>Medic Accounts · {e(site)}</td></tr>')
@@ -14274,8 +14299,8 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
     conn.execute("UPDATE web_outbox SET email_state = 'suppressed' WHERE email_state = 'queued' "
                  "AND deleted_at IS NOT NULL")
     conn.commit()
-    rows = conn.execute("SELECT id, user_id, kind, order_id, body, created_at, edited_at, email_tries, email_sent_at "
-                        "FROM web_outbox WHERE email_state = 'queued' ORDER BY id LIMIT 500").fetchall()
+    rows = conn.execute("SELECT id, user_id, kind, order_id, body, created_at, edited_at, email_tries, email_sent_at, "
+                        "read_at FROM web_outbox WHERE email_state = 'queued' ORDER BY id LIMIT 500").fetchall()
     conn.close()
     groups: dict = {}
     for row in rows:
@@ -14318,6 +14343,14 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
         # new text: only a row whose text is still the one that was sent is marked (final review, 2 Dec 2026).
         if ok:
             now_sent = _web_now()
+            # Messages on the website shows a copy of the email (its subject and text, no login in it), instead of the
+            # rows it was made of (owner, 6 Dec 2026). Security emails (links, codes) never come here.
+            seen = all(_web_row_get(r, "read_at") for r in items)
+            copy_id = conn.execute(
+                "INSERT INTO web_outbox (user_id, kind, order_id, method, body, subject, created_at, read_at, "
+                "email_state) VALUES (?, 'email', ?, 'email', ?, ?, ?, ?, 'none')",
+                (int(user_id), order_id, text, subject, now_sent, now_sent if seen else None)).lastrowid
+            conn.execute(f"UPDATE web_outbox SET merged_into = ? WHERE id IN ({marks})", (copy_id, *ids))
             for r in items:
                 conn.execute("UPDATE web_outbox SET email_state = CASE WHEN body IS ? THEN 'sent' ELSE email_state END, "
                              "email_tries = CASE WHEN body IS ? THEN ? ELSE email_tries END, email_sent_at = ?, "
@@ -14802,7 +14835,7 @@ async def web_me(request):
     if _web_account_trusted(account):
         out["subs"] = _web_shop_data(_shop_data_for(user_id) or _web_public_shop_data())
         out["need_details"] = _web_need_details(user_id)
-        out["unread"] = 0 if telegram else _web_unread(user_id)
+        out["unread"] = _web_unread(user_id)   # a Telegram login: the copies of our emails (owner, 6 Dec 2026)
         if _web_chat_enabled():
             out["chat_unread"] = _web_chat_unread(user_id)
     return _web_reply(request, out)
@@ -15909,8 +15942,9 @@ async def web_notify_email(request):
     conn.close()
     logger.info("web: account #%s delivery emails %s", account["id"], "on" if data["on"] else "off")
     return _web_reply(request, {"ok": True, "notify_email": data["on"], "message": (
-        "Your logins will also be emailed to you." if data["on"] else
-        "Your logins won't be emailed any more; they still come to you on Telegram and under My Orders.")})
+        "We'll also email you when an order is ready (the details stay on Telegram and the website)." if data["on"]
+        else "We won't email you about deliveries any more; they still come to you on Telegram and under My "
+             "subscriptions.")})
 
 
 def _web_tg_delivery_email(endpoint: str, params: dict) -> None:
@@ -15983,6 +16017,9 @@ _WEB_ROUTES = {
     ("POST", "cancel"): lambda request: web_cancel(request),
     ("GET", "inbox"): lambda request: web_inbox(request),
     ("POST", "inbox_read"): lambda request: web_inbox_read(request),
+    # My subscriptions (owner, 6 Dec 2026): the delivered card, and the light check for the red dots
+    ("GET", "delivery"): lambda request: web_delivery(request),
+    ("GET", "pulse"): lambda request: web_pulse(request),
     # web chat (1–2 Dec 2026): only with WEB_CHAT_ENABLED too
     ("GET", "chat"): lambda request: web_chat(request),
     ("POST", "chat_send"): lambda request: web_chat_send(request),
@@ -16194,8 +16231,10 @@ async def web_orders(request):
     conn.close()
     out = [_web_order_view(r) for r in (_web_order_row(i, account["user_id"]) for i in ids) if r]
     delivered = _web_order_deliveries(account["user_id"], [o["order_id"] for o in out])   # slice 3: the logins
+    units = _web_order_units(account["user_id"], [o["order_id"] for o in out])   # My subscriptions (6 Dec 2026)
     for o in out:
         o["deliveries"] = delivered.get(o["order_id"], [])
+        o["units"] = units.get(o["order_id"], [])
     return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"]),
                                 "unread": _web_unread(account["user_id"]) if is_web_user(account["user_id"]) else 0})
 
@@ -16491,8 +16530,156 @@ def _web_order_deliveries(user_id: int, order_ids) -> dict:
     out: dict = {}
     for did, oid, item_id, text, at in rows:
         out.setdefault(oid, []).append({"delivery_id": did, "name": delivery_title(did, item_id or ""),
-                                        "text": text or "", "delivered_at": (at or "")[:19]})
+                                        "item_id": item_id or "", "text": text or "", "delivered_at": (at or "")[:19]})
     return out
+
+
+def _web_order_units(user_id: int, order_ids) -> dict:
+    """{order_id: [{fulfilment_id, item_id, name, state}]}: this customer's units of these orders, for the website's
+    Pending subscriptions (owner, 6 Dec 2026). A unit whose delivery was deleted (🗑) is left out."""
+    order_ids = [int(o) for o in order_ids]
+    if not order_ids:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute(f"SELECT id, order_id, item_id, state FROM fulfilment WHERE user_id = ? AND "
+                        f"order_id IN ({','.join('?' * len(order_ids))}) ORDER BY id",
+                        (int(user_id), *order_ids)).fetchall()
+    conn.close()
+    gone = deleted_fulfilment_ids() if any(r[3] == "delivered" for r in rows) else set()
+    out: dict = {}
+    for fid, oid, item_id, state in rows:
+        if fid in gone:
+            continue
+        out.setdefault(oid, []).append({"fulfilment_id": fid, "item_id": item_id or "",
+                                        "name": fid_title(fid, item_id or ""), "state": state or ""})
+    return out
+
+
+# 🌐 The delivered card on the website (owner, 6 Dec 2026): a delivery as the Mini App's delivery templates lay it out
+# (deliveryTemplate in index.html; uptodate_delivery_form, build_imd_delivery_message here): the subscription and date,
+# the username and password in their own fields, the website login of an app + website UpToDate plan, and the remarks
+# as tidy lines. The raw text always comes too (codes, serials and links that aren't a login show as it).
+AMBOSS_REMARKS = ("♦️Though the account is personal, You cant change the username or password to keep the license active.",
+                  "♦️If you face any problems, kindly contact us to fix it.")
+IMD_REMARKS = ("⭕️ This account is restricted to simultaneous use on a single device. Device changes are permitted; "
+               "however, logging in on a new device will automatically terminate the session on the previous one.",
+               "♦️ This account is designated for exclusive use by one individual. Please ensure your password is not "
+               "shared with others. Unauthorized sharing or misuse may result in account suspension.")
+IMD_LINKS = (("Installation guide", "http://en.imedicaldoctor.net/dl"),
+             ("Web version for all platforms", "https://www.imdweb.org"),
+             ("App for Android", "https://sg.imedicaldoctor.net/imd200.apk"))
+UTD_WEBSITE_HOST = "utd.libook.xyz"
+_WEB_CRED_USER_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?(username|user\s*name|login|e-?mail)\s*:\s*(.*?)\s*$", re.I)
+_WEB_CRED_PASS_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?password\s*:\s*(.*?)\s*$", re.I)
+
+
+def _web_remark(text: str) -> dict:
+    """A remark without its leading emoji (❌🛑, ♦️, ⭕️): {text, warn}."""
+    warn = "🛑" in text[:6] or "❌" in text[:6]
+    clean = re.sub(r"^[^\w(]+", "", text).strip()
+    return {"text": clean, "warn": warn}
+
+
+def web_parse_credentials(text: str) -> dict:
+    """{username, password, web_username, label} read from a delivery's 'Username:' / 'Password:' (or 'Email:') lines;
+    the second username of an app + website message is its website login."""
+    users, pwds, label = [], [], "Username"
+    for line in str(text or "").splitlines():
+        m = _WEB_CRED_USER_RE.match(line)
+        if m and m.group(2):
+            if not users and m.group(1).lower().replace("-", "") == "email":
+                label = "Email"
+            users.append(m.group(2))
+            continue
+        m = _WEB_CRED_PASS_RE.match(line)
+        if m and m.group(1):
+            pwds.append(m.group(1))
+    return {"username": users[0] if users else "", "password": pwds[0] if pwds else "",
+            "web_username": users[1] if len(users) > 1 else "", "label": label}
+
+
+def web_delivery_card(row: tuple, info_json=None) -> dict:
+    """The card of one delivery: (id, order_id, item_id, message, delivered_at) and the unit's stored details."""
+    did, order_id, item_id, message, at = row
+    item_id = item_id or ""
+    kind = delivery_template_kind(item_id) if item_id else "other"
+    title, duration = delivery_title_duration(MENU.get(item_id, (delivery_title(did, item_id),))[0])
+    if kind == "imd" and not duration:
+        duration = "1 Year"
+    duration = duration or ("1 Year" if kind != "other" else "")
+    creds = web_parse_credentials(message)
+    if creds["username"] and not creds["password"] and info_json:
+        try:   # an iMD renewal leaves the password out: their own, as they typed it, when it's the same account
+            info = json.loads(info_json) or {}
+        except (TypeError, ValueError):
+            info = {}
+        if isinstance(info, dict) and str(info.get("username") or "").strip().lower() == creds["username"].lower():
+            creds["password"] = str(info.get("password") or "").strip()
+    web_username = ""
+    if kind == "uptodate_web" and creds["username"]:
+        web_username = creds["web_username"] or creds["username"] + UTD_WEB_SUFFIX
+    guarantee = (f"♦️Your subscription is guaranteed the whole duration of {duration.lower()}." if duration else "")
+    if kind in ("uptodate", "uptodate_app"):
+        remarks = [UTD_WARN_APP, UTD_RENEW_NOTE, guarantee, UTD_LOSE_NOTE]
+    elif kind == "uptodate_web":
+        remarks = [UTD_WARN_WEB, UTD_RENEW_NOTE, guarantee, UTD_LOSE_NOTE]
+    elif kind.startswith("amboss"):
+        remarks = list(AMBOSS_REMARKS)
+    elif kind == "imd":
+        remarks = list(IMD_REMARKS)
+    else:
+        remarks = [guarantee, UTD_LOSE_NOTE]
+    try:
+        day = datetime.strptime((at or "")[:10], "%Y-%m-%d")
+        date = f"{day.day} {day.strftime('%b %Y')}"
+    except ValueError:
+        date = ""
+    return {"delivery_id": did, "order_id": order_id, "item_id": item_id, "kind": kind,
+            "title": title or delivery_title(did, item_id), "date": date, "duration": duration,
+            "username": creds["username"], "username_label": creds["label"], "password": creds["password"],
+            "web_username": web_username, "web_host": UTD_WEBSITE_HOST if kind == "uptodate_web" else "",
+            "structured": bool(creds["username"] or creds["password"]),
+            "remarks": [_web_remark(r) for r in remarks if r],
+            "links": [{"label": a, "url": b} for a, b in IMD_LINKS] if kind == "imd" else [],
+            "raw": message or ""}
+
+
+async def web_delivery(request):
+    """GET ?id=<delivery id>: the delivered card of one of this customer's own deliveries (never another customer's;
+    a deleted delivery 🗑 is not found)."""
+    account = _web_verified_account(request)
+    try:
+        did = int(request.query.get("id", "0"))
+    except ValueError:
+        did = 0
+    if did <= 0:
+        raise _WebError(400, "Invalid request.")
+    user_id = account["user_id"]
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT id, order_id, item_id, message, delivered_at FROM deliveries WHERE id = ? AND user_id = ? "
+                       "AND deleted_at IS NULL", (did, user_id)).fetchone()
+    info = None
+    if row:
+        unit = _fulfilment_for_delivery(did)
+        got = conn.execute("SELECT info_json FROM fulfilment WHERE id = ? AND user_id = ?",
+                           (unit or 0, user_id)).fetchone()
+        info = got[0] if got else None
+    conn.close()
+    if not row:
+        raise _WebError(404, "Not found.")
+    return _web_reply(request, {"ok": True, "card": web_delivery_card(row, info)})
+
+
+async def web_pulse(request):
+    """GET: the light check the website makes every 45 s while it is open and visible (owner, 6 Dec 2026): the chat's
+    unread replies (the red dot on the chat button), the unread messages and announcements. Three counts, no list."""
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    out = {"ok": True, "unread": _web_unread(user_id),
+           "ann_unread": db_unseen_announcement_count(user_id)}
+    if _web_chat_enabled():
+        out["chat_unread"] = _web_chat_unread(user_id)
+    return _web_reply(request, out)
 
 
 async def web_cancel(request):
@@ -16531,11 +16718,38 @@ async def web_cancel(request):
                                 "status_text": _WEB_STATUS_TEXT["cancelled"]})
 
 
+def _web_row_get(row, key):
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def _web_inbox_where(user_id: int) -> tuple:
+    """Which web_outbox rows Messages shows (owner, 6 Dec 2026): a website customer's messages, with each emailed
+    group shown once, as the copy of its email; a Telegram login only the copies of the emails we sent them (their
+    order messages are in Telegram)."""
+    if not is_web_user(user_id):
+        return "user_id = ? AND deleted_at IS NULL AND kind = 'email'", (int(user_id),)
+    return (f"user_id = ? AND deleted_at IS NULL AND merged_into IS NULL AND kind NOT IN "
+            f"({','.join('?' * len(_WEB_INBOX_HIDDEN_KINDS))})", (int(user_id), *_WEB_INBOX_HIDDEN_KINDS))
+
+
+def _web_inbox_text(kind: str, order_id, body: str) -> str:
+    """What Messages shows for a row: never a login (owner, 6 Dec 2026). A delivery not emailed (yet) says what its
+    email says; a message that looks like a login is replaced the same way."""
+    if kind in _WEB_LOGIN_KINDS:
+        o = f"#{order_id}" if order_id else ""
+        return _WEB_ORDER_EMAILS[kind][1].format(o=o, for_o=f" (order {o})" if o else "")
+    if kind != "email" and _WEB_LOGIN_LIKE_RE.search(body or ""):
+        return "You have a new message about your account: see My subscriptions, or contact us."
+    return body or ""
+
+
 def _web_unread(user_id: int) -> int:
+    where, args = _web_inbox_where(user_id)
     conn = _web_db()
-    n = conn.execute(f"SELECT COUNT(*) FROM web_outbox WHERE user_id = ? AND deleted_at IS NULL AND read_at IS NULL "
-                     f"AND kind NOT IN ({','.join('?' * len(_WEB_INBOX_HIDDEN_KINDS))})",
-                     (int(user_id), *_WEB_INBOX_HIDDEN_KINDS)).fetchone()[0]
+    n = conn.execute(f"SELECT COUNT(*) FROM web_outbox WHERE {where} AND read_at IS NULL", args).fetchone()[0]
     conn.close()
     return n
 
@@ -16543,20 +16757,18 @@ def _web_unread(user_id: int) -> int:
 async def web_inbox(request):
     """GET: the customer's messages (what the bot "sent" them: web_outbox), newest first, at most 100; plain text."""
     account = _web_verified_account(request)
-    if not is_web_user(account["user_id"]):   # slice T: a Telegram customer's messages are in their Telegram chat
-        out = {"ok": True, "messages": [], "unread": 0, "telegram": True}
-        if _web_chat_enabled():   # the website chat is theirs too (owner, 6 Dec 2026)
-            out["chat_unread"] = _web_chat_unread(account["user_id"])
-        return _web_reply(request, out)
+    where, args = _web_inbox_where(account["user_id"])
     conn = _web_db()
-    rows = conn.execute(f"SELECT id, kind, order_id, body, created_at, edited_at, read_at FROM web_outbox "
-                        f"WHERE user_id = ? AND deleted_at IS NULL AND kind NOT IN "
-                        f"({','.join('?' * len(_WEB_INBOX_HIDDEN_KINDS))}) ORDER BY id DESC LIMIT ?",
-                        (account["user_id"], *_WEB_INBOX_HIDDEN_KINDS, WEB_INBOX_LIMIT)).fetchall()
+    rows = conn.execute(f"SELECT id, kind, order_id, body, subject, created_at, edited_at, read_at FROM web_outbox "
+                        f"WHERE {where} ORDER BY id DESC LIMIT ?", (*args, WEB_INBOX_LIMIT)).fetchall()
     conn.close()
-    messages = [{"id": r["id"], "kind": r["kind"] or "message", "order_id": r["order_id"], "text": r["body"] or "",
+    messages = [{"id": r["id"], "kind": r["kind"] or "message", "order_id": r["order_id"],
+                 "text": _web_inbox_text(r["kind"] or "message", r["order_id"], r["body"]),
+                 "subject": r["subject"] or "", "email": r["kind"] == "email",
                  "at": r["created_at"] or "", "edited": bool(r["edited_at"]), "read": bool(r["read_at"])} for r in rows]
     out = {"ok": True, "messages": messages, "unread": _web_unread(account["user_id"])}
+    if not is_web_user(account["user_id"]):   # slice T: their order messages arrive in Telegram
+        out["telegram"] = True
     if _web_chat_enabled():
         out["chat_unread"] = _web_chat_unread(account["user_id"])
     return _web_reply(request, out)
@@ -17221,7 +17433,10 @@ def _web_page_html() -> str:
         # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
         # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
         # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
-        block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');</script>\n"
+        # no Mini App flash (owner, 6 Dec 2026): web_theme.css hides the Mini App's header and pages until design D is
+        # built (html.wt); this timer shows the page anyway after 4 s if it ever isn't
+        block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
+                 "setTimeout(function(){document.documentElement.classList.add('wt-show')},4000);</script>\n"
                  f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>\n" + _web_head_tags())
         # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
         # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
@@ -20898,8 +21113,9 @@ async def http_admin_transfer_delivery(request):
                 " with its order" if plan["moves_order"] else "; the order stays with the buyer") + "."]
     if data.get("notify_new", True) is True:   # on unless turned off, like the Mini App's tick
         try:
-            sent = await bot.send_message(chat_id=new, text=f"🔑 Here are your account details for {name}{order_part}:"
-                                                            f"\n\n{plan['message']}")
+            with web_event("transfer", order_id):   # 🌐 emailed without the details (owner, 6 Dec 2026)
+                sent = await bot.send_message(chat_id=new, text=f"🔑 Here are your account details for {name}"
+                                                                f"{order_part}:\n\n{plan['message']}")
             conn = sqlite3.connect(DB_PATH)
             conn.execute("UPDATE deliveries SET message_id = ? WHERE id = ? AND user_id = ?", (sent.message_id, did, new))
             conn.commit()
@@ -29401,10 +29617,11 @@ async def _apply_delivery_edit(context, row, new_text: str, notify: bool):
             if not edited_in_place:
                 # Can't edit in place (message too old, deleted, or its id was
                 # never captured) — send the correction as a new message instead.
-                await context.bot.send_message(
-                    chat_id=user_id,
-                    text=f"✏️ Updated account details for {name} (Order #{order_id}):\n\n{new_text}",
-                )
+                with web_event("delivery_updated", order_id):   # 🌐 emailed without the details (6 Dec 2026)
+                    await context.bot.send_message(
+                        chat_id=user_id,
+                        text=f"✏️ Updated account details for {name} (Order #{order_id}):\n\n{new_text}",
+                    )
             status_note = "and the customer was notified"
         except Exception:
             logger.exception("Couldn't tell user %s about the corrected delivery %s", user_id, delivery_id)

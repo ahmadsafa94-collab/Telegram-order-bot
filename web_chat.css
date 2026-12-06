@@ -60,5 +60,11 @@ html.web .wc-gate .wc-alt{display:block;margin-top:10px;color:var(--w-teal-d);fo
     border:1px solid var(--w-line);box-shadow:0 24px 60px rgba(15,23,42,.25);overflow:hidden}
   html.web .wc-head{padding-top:12px}
 }
-html.web .wc-wa .wc-ic{display:none}
-@media (max-width:440px){html.web .wc-wa .wc-lb{display:none}html.web .wc-wa .wc-ic{display:inline;font-size:18px}html.web .wc-wa{padding:6px}}
+/* the real WhatsApp / Telegram logos next to their names; phones show the logo only (owner, 6 Dec 2026) */
+html.web .wc-wa{display:inline-flex;align-items:center;gap:6px}
+html.web .wc-wa .wc-ic{display:inline-flex}
+html.web .wc-wa .wc-ic svg{width:22px;height:22px;display:block}
+@media (max-width:440px){html.web .wc-wa .wc-lb{display:none}html.web .wc-wa{padding:6px}html.web .wc-wa .wc-ic svg{width:26px;height:26px}}
+/* the shop bot's own picture (the Mini App header's robot) as the chat's avatar (owner, 6 Dec 2026) */
+html.web .wc-av{overflow:hidden;background:#0b3d31}
+html.web .wc-av img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}

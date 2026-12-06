@@ -270,7 +270,7 @@ html.web .wt-foot-bottom{display:flex;justify-content:space-between;flex-wrap:wr
 html.web body.in-checkout .wt-foot{display:none}
 
 /* ── phones: the floating bottom bar ── */
-html.web .wt-bb{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:160;display:grid;grid-template-columns:repeat(5,1fr);align-items:center;
+html.web .wt-bb{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:160;display:grid;grid-template-columns:1fr 1fr 1fr 1.45fr 1fr;align-items:center;
   height:64px;padding:0 6px;border-radius:24px;background:rgba(5,36,29,.96);box-shadow:0 16px 40px -12px rgba(4,36,29,.6);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 html.web body.in-checkout .wt-bb{display:none}
 html.web .wt-bb-i{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:56px;font:inherit;font-size:11px;font-weight:700;color:#b3c8bd;background:none;border:0;cursor:pointer;padding:0}
@@ -562,7 +562,7 @@ html.web .floating-checkout{display:none!important}
 html.web body.wt-home .floating-checkout.vis,html.web body.wt-shop .floating-checkout.vis{display:flex!important}
 html.web #pShop .wt-sec-head{margin-top:4px}
 html.web .wt-shop-search{position:relative;margin:0 0 16px}
-html.web .wt-shop-search .wt-search-ic{position:absolute;left:14px;top:50%;transform:translateY(-50%);width:20px;height:20px;color:var(--d-mid);pointer-events:none}
+html.web .wt-shop-search .wt-search-ic{position:absolute;left:14px;top:50%;margin:0;transform:translateY(-50%);width:20px!important;height:20px!important;color:var(--d-mid);pointer-events:none}   /* centred with the text (owner, 6 Dec 2026): no margin-top from the hero's icon */
 html.web .wt-shop-search input{width:100%;box-sizing:border-box;min-height:50px;padding:0 14px 0 44px;border-radius:16px;border:1.5px solid var(--d-line2);background:var(--d-card);color:var(--d-ink);font:inherit;font-size:16px}
 html.web .wt-shop-search input:focus{border-color:var(--d-em);box-shadow:0 0 0 4px var(--d-ring);outline:0}
 html.web body.wt-searching #wtShopList{display:none}
@@ -584,3 +584,88 @@ html.web .wt-az-bar button.on{background:var(--d-em);border-color:var(--d-em);co
 html.web .wt-az .az-head{font-size:20px;font-weight:800;color:var(--d-em);padding:14px 4px 6px;font-family:var(--d-font-h)}
 @media (min-width:900px){html.web .wt-az-bar{flex-wrap:wrap;overflow:visible}}
 @media (prefers-reduced-motion:reduce){html.web *{transition:none!important}}
+
+/* ══ owner, 6 Dec 2026: My subscriptions, the delivered card, Announcements & messages, Help, the empty cart ══ */
+html.web .wt-bb-i>span:last-child{text-align:center;line-height:1.1}
+html.web .hdr .ico-badge.wt-dotonly{min-width:0;width:12px;height:12px;padding:0;top:9px;right:9px;font-size:0}
+html.web .wt-subtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;overflow:visible}
+html.web .wt-subtabs button{justify-content:center;gap:6px;padding:6px 10px;min-height:48px;border-radius:16px;white-space:normal;text-align:center;line-height:1.2;font-size:14px}
+html.web .wt-subs{display:flex;flex-direction:column;gap:12px}
+html.web .wt-sub{display:flex;flex-direction:column;gap:10px;width:100%;box-sizing:border-box;background:var(--d-card);border:1px solid var(--d-line);border-radius:22px;box-shadow:var(--d-sh);padding:14px 16px;text-align:left;font:inherit;color:var(--d-ink)}
+html.web .wt-sub-row{display:flex;align-items:center;gap:12px;min-width:0}
+html.web .wt-sub-del{flex-direction:row;align-items:center;gap:12px;cursor:pointer;min-height:72px}
+html.web .wt-sub-del:hover{border-color:var(--d-line2)}
+html.web .wt-sub-del .wt-o-main{flex:1}
+html.web .wt-sub-del .wt-chip{flex:none}
+html.web .wt-sub-chev{width:20px;height:20px;flex:none;color:var(--d-mid)}
+html.web .wt-sub .wt-o-logo{flex:none}
+html.web .wt-sub-meta{font-size:13px;color:var(--d-mid)}
+html.web .wt-reason{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:14px;font-size:13.5px;line-height:1.4}
+html.web .wt-reason .wt-chip-dot{flex:none;margin-top:5px}
+html.web .wt-reason b{display:block;font-size:14.5px}
+html.web .wt-reason-pay{background:#fbeed2;color:#6b4500}
+html.web .wt-reason-run{background:#e6eef8;color:#244a7a}
+html.web .wt-reason-need{background:#fae5dc;color:#8a2f0f}
+@media (max-width:440px){html.web .wt-sub-del .wt-chip{display:none}}
+/* the delivered card */
+html.web .wt-del-body,html.web .wt-msg-body{padding:0 20px 22px;max-height:78vh;overflow-y:auto}
+html.web .wt-card-head{display:flex;align-items:center;gap:12px;margin:0 0 12px}
+html.web .wt-card-head .wt-o-main{flex:1}
+html.web .wt-facts{margin:0 0 14px;border:1px solid var(--d-line);border-radius:16px;overflow:hidden}
+html.web .wt-facts div{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;font-size:14px}
+html.web .wt-facts div+div{border-top:1px solid var(--d-line)}
+html.web .wt-facts dt{color:var(--d-mid);flex:none}
+html.web .wt-facts dd{margin:0;font-weight:650;text-align:right;overflow-wrap:anywhere}
+html.web .wt-card-sec{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--d-mid);margin:16px 2px 8px}
+html.web .wt-fields{display:flex;flex-direction:column;gap:10px}
+html.web .wt-field{background:#eef6f0;border:1px solid #cfe4d6;border-radius:16px;padding:10px 12px}
+html.web .wt-field-l{display:block;font-size:12.5px;font-weight:700;color:#17603f;margin-bottom:6px}
+html.web .wt-field-row{display:flex;align-items:center;gap:10px}
+html.web .wt-field-v{flex:1;min-width:0;background:#fff;border:1px solid var(--d-line);border-radius:10px;padding:10px 12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;color:var(--d-ink);overflow-wrap:anywhere;user-select:all}
+html.web .wt-copy{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--d-line2);background:#fff;color:var(--d-ink);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+html.web .wt-copy .wt-ic{width:18px;height:18px}
+html.web .wt-copy.wt-copied{background:#1f8a5b;border-color:#1f8a5b;color:#fff}
+html.web .wt-rawbox,html.web .wt-raw{background:#f6efe1;border:1px solid var(--d-line);border-radius:16px;padding:12px}
+html.web .wt-raw-t{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.55;margin-bottom:10px;user-select:text}
+html.web .wt-raw{margin-top:16px}
+html.web .wt-raw summary{cursor:pointer;font-weight:700;font-size:14px;min-height:28px}
+html.web .wt-raw[open] summary{margin-bottom:8px}
+html.web .wt-remarks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+html.web .wt-remarks li{position:relative;padding:10px 12px 10px 30px;border-radius:14px;background:var(--d-soft);font-size:13.5px;line-height:1.5;color:var(--d-ink2)}
+html.web .wt-remarks li::before{content:"";position:absolute;left:13px;top:17px;width:7px;height:7px;border-radius:50%;background:var(--d-em)}
+html.web .wt-remarks li.wt-warn{background:#fdecea;color:#8a1c1c;font-weight:600}
+html.web .wt-remarks li.wt-warn::before{background:#c0262d;border-radius:2px;transform:rotate(45deg)}
+html.web .wt-links{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+html.web .wt-links a{display:flex;flex-direction:column;padding:9px 12px;border-radius:12px;border:1px solid var(--d-line);text-decoration:none;font-weight:700;font-size:14px}
+html.web .wt-links a span{font-weight:400;font-size:12.5px;color:var(--d-mid);overflow-wrap:anywhere}
+html.web .wt-card-close{margin-top:18px}
+/* Announcements & messages */
+html.web .wt-msgtabs{padding:0 20px 12px}
+html.web .wt-msg{border:1px solid var(--d-line);border-radius:16px;padding:12px 14px;margin-bottom:10px;background:var(--d-card)}
+html.web .wt-msg.wt-unread{border-color:#e7b9a3;box-shadow:inset 3px 0 0 var(--d-badge)}
+html.web .wt-msg-top{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:12px;color:var(--d-mid)}
+html.web .wt-msg-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:var(--d-em-soft);color:#17603f;font-weight:700}
+html.web .wt-msg-tag .wt-ic{width:14px;height:14px}
+html.web .wt-msg-new{padding:2px 8px;border-radius:999px;background:var(--d-badge);color:#fff;font-weight:700}
+html.web .wt-msg-sub{display:block;font-size:15px;margin-bottom:4px;color:var(--d-ink)}
+html.web .wt-msg-tx{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.5;color:var(--d-ink2)}
+html.web .wt-msg-note{font-size:13.5px;color:var(--d-mid);background:var(--d-soft);border-radius:14px;padding:10px 12px;margin:0 0 12px}
+/* Help: the real logos */
+html.web .contact-row .ci-i.wt-brand-ic svg{width:30px;height:30px;display:block}
+/* the empty cart */
+html.web .wt-empty-cart{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+html.web .wt-empty-bag{width:84px;height:84px;margin-bottom:6px}
+html.web .wt-empty-cart b{font-size:17px;color:var(--d-ink)}
+html.web .wt-empty-cart span{font-size:14px;color:var(--d-mid)}
+html.web .wt-empty-cart .wt-empty-go{margin-top:12px;max-width:260px}
+/* no Mini App flash while the page loads (owner, 6 Dec 2026): until webThemeInit has built design D (html.wt), the
+   Mini App's header contents (title, 💳 My credits, 🛒) and pages stay hidden behind a plain design-D header with the
+   brand; _web_page_html's timer adds .wt-show after 4 s, so nothing stays hidden if the theme ever fails. My credits is
+   Telegram-only: never on the website. */
+html.web .credits-btn{display:none!important}
+html.web:not(.wt):not(.wt-show) .hdr-top>*,html.web:not(.wt):not(.wt-show) .page,html.web:not(.wt):not(.wt-show) .tabbar,
+html.web:not(.wt):not(.wt-show) .floating-checkout,html.web:not(.wt):not(.wt-show) #catLanding{visibility:hidden!important}
+html.web:not(.wt):not(.wt-show) .hdr{background:var(--d-dark)}
+html.web:not(.wt):not(.wt-show) .hdr-top::before{content:"";flex:none;width:40px;height:40px;border-radius:12px;background:var(--d-gold)}
+html.web:not(.wt):not(.wt-show) .hdr-top::after{content:"Medic Accounts";position:absolute;left:68px;color:#fbf7ef;font:800 20px/1 var(--d-font);letter-spacing:-.02em}
+html.web:not(.wt):not(.wt-show) .hdr-top{position:relative}

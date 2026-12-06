@@ -5,8 +5,16 @@
 // Google, or a Telegram login: owner, 6 Dec 2026) chat with our AI assistant (the support chatbot answers through
 // the shop); a hand-over goes to an admin, whose
 // reply shows up here. Every message is set with textContent; only medicaccounts.app and wa.me links become links.
-// Polling: every 1.5 s while an answer is on the way (90 s at most), every 10 s while the panel is open, never while
-// it is closed (the unread count comes with /me and /inbox).
+// Polling: every 1.5 s while an answer is on the way (90 s at most), every 10 s while the panel is open; while it is
+// closed, web_theme.js's light check (wtPulse, every 45 s while the page is visible) brings the unread count, so the red
+// dot shows on the chat button when a reply comes (owner, 6 Dec 2026).
+// The real WhatsApp and Telegram logos in their brand colours (owner, 6 Dec 2026), for the chat header and the Help
+// page's contact rows (web_theme.js uses them too).
+const WEB_BRAND_SVG={
+  wa:'<circle cx="12" cy="12" r="12" fill="#25D366"/><path fill="#fff" d="M12.05 4.6a7.36 7.36 0 0 0-6.3 11.17l-.98 3.6 3.69-.97a7.36 7.36 0 1 0 3.6-13.8zm4.32 10.43c-.18.5-1.05.97-1.45 1.02-.37.05-.84.08-1.36-.09a12.4 12.4 0 0 1-1.23-.45 9.6 9.6 0 0 1-3.68-3.25c-.28-.37-1.08-1.43-1.08-2.73 0-1.3.68-1.94.92-2.2a.97.97 0 0 1 .7-.33h.5c.17 0 .38-.06.6.45l.82 2c.07.13.11.3.02.47-.09.18-.13.29-.27.45-.13.15-.28.35-.4.47-.13.13-.27.28-.12.54.16.27.7 1.15 1.5 1.86 1.02.91 1.88 1.2 2.15 1.33.27.13.42.11.58-.07.16-.18.67-.78.85-1.05.18-.27.36-.22.6-.13.25.09 1.57.74 1.84.88.27.13.45.2.51.31.07.11.07.65-.15 1.27z"/>',
+  tg:'<circle cx="12" cy="12" r="12" fill="#229ED9"/><path fill="#fff" d="M5.43 11.87 16.9 7.45c.53-.2 1 .13.83.94l-1.95 9.2c-.15.65-.53.81-1.08.5l-3-2.21-1.44 1.39c-.16.16-.3.3-.6.3l.21-3.05 5.56-5.02c.24-.21-.05-.33-.38-.12l-6.87 4.33-2.96-.92c-.64-.2-.66-.64.14-.95z"/>'
+};
+function webBrandIcon(n,cls){ return '<svg class="web-brand'+(cls?' '+cls:'')+'" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">'+(WEB_BRAND_SVG[n]||'')+'</svg>'; }
 const WC_GREETING='Hi! Ask me about our subscriptions, prices, payment or your order.';
 let wcOpen=false, wcMsgs=[], wcLast=0, wcPending=false, wcPendingSince=0, wcState='bot', wcLeft=null, wcTimer=null,
     wcLoaded=false, wcBusy=false, wcRetry=null, wcLocal=[], wcUnread=0, wcMax=1000;
@@ -18,9 +26,9 @@ function webChatInit(){
   document.body.appendChild(b);
   const p=document.createElement('div'); p.id='wcPanel'; p.setAttribute('role','dialog'); p.setAttribute('aria-label','Chat with Medic Accounts');
   const w=(WEB&&WEB.whatsapp)||'', tg=webChatTgUrl();
-  p.innerHTML='<div class="wc-head"><div class="wc-av" aria-hidden="true">🤖</div><div class="wc-ht"><b>Medic Accounts assistant</b><span id="wcSub">AI assistant, supervised by our admins</span></div>'
-    +(w?'<a class="wc-wa" id="wcWa" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener" aria-label="WhatsApp" title="WhatsApp"><span class="wc-ic" aria-hidden="true">💬</span><span class="wc-lb">WhatsApp</span></a>':'')
-    +(tg?'<a class="wc-wa" id="wcTg" target="_blank" rel="noopener" aria-label="Telegram" title="Telegram"><span class="wc-ic" aria-hidden="true">✈️</span><span class="wc-lb">Telegram</span></a>':'')
+  p.innerHTML='<div class="wc-head"><div class="wc-av" aria-hidden="true"><img src="'+((typeof LOGOS!=='undefined'&&LOGOS.botIcon)||'img/bot-icon.jpg')+'" alt="" width="38" height="38"></div><div class="wc-ht"><b>Medic Accounts assistant</b><span id="wcSub">AI assistant, supervised by our admins</span></div>'
+    +(w?'<a class="wc-wa" id="wcWa" href="https://wa.me/'+encodeURIComponent(w)+'" target="_blank" rel="noopener" aria-label="WhatsApp" title="WhatsApp"><span class="wc-ic" aria-hidden="true">'+webBrandIcon('wa')+'</span><span class="wc-lb">WhatsApp</span></a>':'')
+    +(tg?'<a class="wc-wa" id="wcTg" target="_blank" rel="noopener" aria-label="Telegram" title="Telegram"><span class="wc-ic" aria-hidden="true">'+webBrandIcon('tg')+'</span><span class="wc-lb">Telegram</span></a>':'')
     +'<button class="wc-x" type="button" aria-label="Close the chat" onclick="webChatToggle(false)">✕</button></div>'
     +'<div class="wc-body" id="wcBody" aria-live="polite"></div>'
     +'<div class="wc-foot" id="wcFoot"><div class="wc-row"><textarea id="wcIn" rows="1" maxlength="1000" placeholder="Type your message…" aria-label="Your message"></textarea>'

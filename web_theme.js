@@ -22,7 +22,9 @@ const WT_PATHS={
   books:'<path d="M4 19.5V5a1.5 1.5 0 0 1 1.5-1.5H9v16H5.5A1.5 1.5 0 0 1 4 18zM9 3.5h4v16H9zM13.6 4.6l3.6-1 3.4 14.5-3.6 1z"/>',
   list:'<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
   phone:'<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
-  inbox:'<path d="M4 5h16v11H9l-5 4z"/>'
+  inbox:'<path d="M4 5h16v11H9l-5 4z"/>',
+  megaphone:'<path d="M3.5 10.5v3a1 1 0 0 0 1 1h2.5l6 4.5V5L7 9.5H4.5a1 1 0 0 0-1 1z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>',
+  copy:'<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>'
 };
 const WT_FILLED={
   wa:'<path fill="currentColor" d="M12 2.2A9.8 9.8 0 0 0 3.6 17l-1.4 5 5.1-1.3A9.8 9.8 0 1 0 12 2.2zm0 17.9a8.1 8.1 0 0 1-4.1-1.1l-.3-.2-3 .8.8-3-.2-.3A8.1 8.1 0 1 1 12 20.1zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.8 11.9 11.9 0 0 0 4.6 4c1.7.7 2.4.8 3.2.7.5-.1 1.5-.6 1.8-1.2.2-.6.2-1.1.1-1.2l-.5-.4z"/>',
@@ -140,8 +142,8 @@ function wtCloseMenu(){ const m=document.querySelector('.wt-mnav'); if(m) m.open
 function wtGo(where){
   wtCloseMenu();
   if(where==='shop'){ switchTab('shop'); return; }
-  if(where==='orders'){ switchTab('pending'); return; }
-  if(where==='subs'){ switchTab('subs'); return; }
+  if(where==='orders'){ wtSubsTab='pending'; switchTab('pending'); return; }   // My subscriptions (owner, 6 Dec 2026)
+  if(where==='subs'){ wtSubsTab='delivered'; switchTab('pending'); return; }
   if(where==='help'){ switchTab('contact'); return; }
   if(where==='cart'){ openBasket(); return; }
   if(where==='account'){ webOpenAuth(WEB_SESSION?'account':'login'); return; }
@@ -187,7 +189,7 @@ function wtContactLinks(cls){
     +(t?'<a class="wt-btn wt-btn-tg'+(cls||'')+'" href="'+wtEsc(t)+'" target="_blank" rel="noopener">'+wtIc('tg')+'Telegram</a>':'');
 }
 const WT_FAQ=()=>[
-  ['How fast will I receive my login?','iMD is delivered within minutes of your payment being confirmed. All other subscriptions are delivered within 24–48 hours. We email you, and the login also stays in My Orders.'],
+  ['How fast will I receive my login?','iMD is delivered within minutes of your payment being confirmed. All other subscriptions are delivered within 24–48 hours. We email you, and the login is under My subscriptions on the website.'],
   ['Which payment methods can I use?','You can pay by '+wtPayWords()+'. Need another way to pay? Message us on WhatsApp or Telegram.'],
   ['Is my subscription guaranteed?','Yes. Every subscription is guaranteed for the full duration of your subscription.'],
   ['What if I lose access?','Contact us on WhatsApp or Telegram and we will fix it for you.'],
@@ -200,7 +202,7 @@ function wtFaqHtml(pre){
 // ── the page ──
 function wtBuildHeader(){
   const top=document.querySelector('.hdr-top'); if(!top||top.querySelector('.wt-brand')) return;
-  const nav=[['shop','Shop'],['how','How it works'],['orders','My orders'],['help','Help']]
+  const nav=[['shop','Shop'],['how','How it works'],['orders','My subscriptions'],['help','Help']]   // owner, 6 Dec 2026
     .map(x=>'<button type="button" data-wt="'+x[0]+'" onclick="wtGo(\''+x[0]+'\')">'+x[1]+'</button>').join('');
   top.insertBefore(wtEl('<a class="wt-brand" href="/" aria-label="Medic Accounts, home" onclick="event.preventDefault();wtGo(\'home\')">'+wtMark()
     +'<span class="wt-brand-name">Medic<b>Accounts</b></span></a>'),top.firstChild);
@@ -208,8 +210,11 @@ function wtBuildHeader(){
   const icons=top.querySelector('.hdr-icons');
   const acc=document.getElementById('webAccBtn');
   if(acc){ const lbl=WEB_SESSION?'Account':'Log in'; acc.innerHTML=wtIc('user')+'<span>'+lbl+'</span>'; acc.setAttribute('aria-label',WEB_SESSION?'My account':'Log in'); acc.classList.add('wt-acc'); }
+  // the speech bubble opens Announcements and Messages, two tabs, with one red dot when either has something unread
+  // (owner, 6 Dec 2026)
   const inbox=document.getElementById('webInboxBtn');
-  if(inbox){ const b=inbox.querySelector('.ico-badge'); inbox.innerHTML=wtIc('inbox'); if(b) inbox.appendChild(b); inbox.setAttribute('aria-label','Messages'); }
+  if(inbox){ const b=inbox.querySelector('.ico-badge'); inbox.innerHTML=wtIc('inbox'); if(b){ b.textContent=''; b.classList.add('wt-dotonly'); inbox.appendChild(b); }
+    inbox.setAttribute('aria-label','Announcements and messages'); inbox.title='Announcements and messages'; inbox.onclick=()=>wtOpenMsgs(); }
   const cartBtn=icons&&icons.querySelector('.ico-btn.acc');
   if(cartBtn){ const b=cartBtn.querySelector('.ico-badge'); cartBtn.innerHTML=wtIc('cart'); if(b) cartBtn.appendChild(b); cartBtn.setAttribute('aria-label','Cart'); cartBtn.classList.add('wt-cart'); }
   if(icons) icons.appendChild(wtEl('<details class="wt-mnav"><summary aria-label="Menu">'+wtIc('menu')+'</summary><div class="wt-mnav-panel">'+nav
@@ -270,7 +275,7 @@ function wtBuildHome(){
     +'<li>'+wtIc('chat')+'<span><b>Real people</b>support on WhatsApp &amp; Telegram</span></li></ul></section>'));
   const steps=[['grid','Pick your subscription','Choose the tool and plan that fits you, then add it to your cart.'],
     ['card','Pay your way',(pays.length?wtPayWords().replace(/^./,c=>c.toUpperCase())+'. ':'')+'Upload the receipt in one tap.'],
-    ['mail','Get your login by email','iMD within minutes, other subscriptions within 24–48 hours. It also stays in My Orders.']];
+    ['mail','Get your login by email','iMD within minutes, other subscriptions within 24–48 hours. It is under My subscriptions.']];
   p1.appendChild(wtEl('<section id="webHow" class="wt-sec" aria-labelledby="webHowTitle"><div class="wt-sec-head"><h2 id="webHowTitle">How it works</h2></div><ol class="wt-steps">'
     +steps.map((s,i)=>'<li class="wt-step"><span class="wt-step-n" aria-hidden="true">'+(i+1)+'</span><span class="wt-step-ic">'+wtIc(s[0])+'</span><h3>'+s[1]+'</h3><p>'+wtEsc(s[2])+'</p></li>').join('')
     +'</ol></section>'));
@@ -375,7 +380,7 @@ function wtBuildFooter(){
   const col=(t,links)=>'<nav class="wt-foot-col" aria-label="'+t+'"><b>'+t+'</b>'+links.map(l=>'<button type="button" onclick="'+l[1]+'">'+l[0]+'</button>').join('')+'</nav>';
   const shop=[['UpToDate',"wtPickCat('uptodate')"],['iMD',"wtPickCat('imd')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP',"wtPickCat('mksap')"],['BoardVitals',"wtPickCat('boardvitals')"],['Other subscriptions',"wtGo('shop')"]]
     .filter(l=>!/^wtPickCat/.test(l[1])||document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(l[1])[1]+'"]'));
-  const acct=[['My orders',"wtGo('orders')"],['My subscriptions',"wtGo('subs')"]].concat(WEB_SESSION&&webVerified()?[['Messages',"wtGo('inbox')"]]:[])
+  const acct=[['My subscriptions',"wtGo('orders')"],['Delivered subscriptions',"wtGo('subs')"]].concat(WEB_SESSION&&webVerified()?[['Announcements & messages',"wtGo('inbox')"]]:[])
     .concat([[WEB_SESSION?'My account':'Log in',"wtGo('account')"]]);
   const help=[['How it works',"wtGo('how')"],['Payment methods',"wtGo('pay')"],['FAQ',"wtGo('faq')"],['Contact support',"wtGo('help')"]];
   const f=wtEl('<footer id="webFoot" class="wt-foot"><div class="wt-wrap wt-foot-grid"><div class="wt-foot-brand"><a class="wt-brand" href="/" onclick="event.preventDefault();wtGo(\'home\')">'+wtMark()
@@ -388,27 +393,294 @@ function wtBuildBottomBar(){
   if(document.querySelector('.wt-bb')) return;
   const it=(k,ic,t,extra)=>'<button type="button" class="wt-bb-i'+(k==='cart'?' wt-bb-cart':'')+'" data-wt="'+k+'" onclick="wtGo(\''+k+'\')"><span class="wt-bb-ic">'+wtIc(ic)+(extra||'')+'</span><span>'+t+'</span></button>';
   const bar=wtEl('<nav class="wt-bb" aria-label="Quick navigation">'+it('home','home','Home')+it('shop','grid','Shop')
-    +it('cart','cart','Cart','<span class="wt-badge" id="wtBbCount" hidden>0</span>')+it('orders','box','Orders')+it('help','help','Help')+'</nav>');
+    +it('cart','cart','Cart','<span class="wt-badge" id="wtBbCount" hidden>0</span>')+it('orders','box','My subscriptions')+it('help','help','Help')+'</nav>');
   const tb=document.getElementById('tabbar'); document.body.insertBefore(bar,tb||null);
 }
-// My orders / My subscriptions / Messages / Support, on top of the account pages
+// The account pages (owner, 6 Dec 2026): "My subscriptions" with exactly two tabs, Pending subscriptions and Delivered
+// subscriptions; "Help & support" has no tabs, only its contact rows (WhatsApp, Telegram, My tickets, Announcements) and
+// the FAQ.
+let wtSubsTab='pending';
 function wtBuildAccountTabs(){
-  const mk=cur=>{
-    const tabs=[['pending','My orders',"wtGo('orders')"],['subs','My subscriptions',"wtGo('subs')"]];
-    if(WEB_SESSION&&webVerified()) tabs.push(['inbox','Messages',"wtGo('inbox')"]);
-    tabs.push(['contact','Support',"wtGo('help')"]);
+  const pp=document.getElementById('pPending');
+  if(pp&&!pp.querySelector('.wt-acct')){
     const who=WEB_SESSION&&WEB_SESSION.email?'<span class="wt-hello">Signed in as <b class="wt-me"></b></span>':'';
-    const title=cur==='contact'?'Help & support':'My account';
-    return '<div class="wt-acct"><div class="wt-acct-head"><h2>'+title+'</h2>'+who+'</div><div class="wt-tabs" role="tablist" aria-label="Account">'
-      +tabs.map(t=>'<button type="button" role="tab" aria-selected="'+(t[0]===cur)+'" onclick="'+t[2]+'">'+t[1]+(t[0]==='inbox'?'<span class="wt-tcount" hidden></span>':'')+'</button>').join('')+'</div></div>';
-  };
-  [['pPending','pending'],['pSubs','subs'],['pContact','contact']].forEach(([pid,cur])=>{
-    const p=document.getElementById(pid); if(!p||p.querySelector('.wt-acct')) return;
-    const el=wtEl(mk(cur)); p.insertBefore(el,p.firstChild);
+    const el=wtEl('<div class="wt-acct"><div class="wt-acct-head"><h2>My subscriptions</h2>'+who+'</div>'
+      +'<div class="wt-tabs wt-subtabs" role="tablist" aria-label="My subscriptions">'
+      +[['pending','Pending subscriptions'],['delivered','Delivered subscriptions']].map(t=>'<button type="button" role="tab" data-t="'+t[0]+'" aria-selected="false">'
+        +'<span>'+t[1]+'</span><span class="wt-tcount" hidden></span></button>').join('')+'</div></div>');
+    pp.insertBefore(el,pp.firstChild);
     const me=el.querySelector('.wt-me'); if(me) me.textContent=WEB_SESSION.email;
-  });
+    el.querySelector('.wt-tabs').addEventListener('click',e=>{ const b=e.target.closest('button[data-t]'); if(!b) return; wtSubsTab=b.dataset.t; wtSubsDraw(); });
+  }
   const pc=document.getElementById('pContact');
+  if(pc&&!pc.querySelector('.wt-acct')) pc.insertBefore(wtEl('<div class="wt-acct"><div class="wt-acct-head"><h2>Help &amp; support</h2></div></div>'),pc.firstChild);
+  if(pc){   // the real WhatsApp and Telegram logos on the contact rows (owner, 6 Dec 2026)
+    pc.querySelectorAll('a.contact-row').forEach(a=>{
+      const h=a.getAttribute('href')||'', n=/wa\.me\//.test(h)?'wa':(/t\.me\//.test(h)?'tg':''), i=a.querySelector('.ci-i');
+      if(n&&i&&!i.querySelector('svg')){ i.innerHTML=webBrandIcon(n); i.classList.add('wt-brand-ic'); }
+    });
+  }
   if(pc&&!pc.querySelector('.wt-faq-list')) pc.appendChild(wtEl('<section class="wt-help-faq" aria-labelledby="wthFaq"><h3 id="wthFaq" class="wt-h3">Questions, answered</h3><div class="wt-faq-list">'+wtFaqHtml('wth')+'</div></section>'));
+}
+// a product's logo, as on the old My orders rows: UpToDate, iMD, AMBOSS have theirs, the rest a books icon
+function wtLogoId(itemId,name){
+  const i=String(itemId||''), s=String(name||'');
+  if(/^imd_/.test(i)||/\bimd\b/i.test(s)) return 'imd';
+  if(/^up_/.test(i)||/^item[13]$/.test(i)||/uptodate/i.test(s)) return 'uptodate';
+  if(/amboss/i.test(i)||i==='item4'||/amboss/i.test(s)) return 'amboss';
+  return '';
+}
+function wtLogo(itemId,name,size){
+  const id=wtLogoId(itemId,name), z=size||44;
+  return id&&LOGOS[id]?'<span class="wt-o-logo"><img src="'+wtEsc(LOGOS[id])+'" alt="" width="'+z+'" height="'+z+'"></span>':'<span class="wt-o-logo wt-cat-logo-ic">'+wtIc('books')+'</span>';
+}
+function wtDay(at){ const t=String(at||'').slice(0,10); if(!/^\d{4}-\d\d-\d\d$/.test(t)) return ''; const d=new Date(t+'T12:00:00');
+  return d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}); }
+// why a subscription is still pending, in plain words, from the order's and its units' real state
+function wtPendReason(o,units,need){
+  const st=o.status;
+  if(st==='awaiting_payment'||st==='awaiting_receipt')
+    return ['pay','Waiting for your payment receipt',need.some(n=>!n.imd_retry)?'Pay and upload your receipt; we also need your account details (the button below).':'Pay and upload your receipt below.'];
+  if(st==='awaiting_confirmation')
+    return ['run','Payment being checked',o.payment_method==='Discount Code (Full)'?'Free with your discount code: waiting for our confirmation.':'We received your receipt and are checking it.'];
+  if(st==='rejected') return ['need','Payment not accepted','Please contact us on WhatsApp or Telegram.'];
+  if(need.some(n=>!n.imd_retry)) return ['need','We need your account details','Fill them in below, so we can deliver it.'];
+  const imd=units.length&&units.every(u=>/^imd_/.test(u.item_id));
+  return ['run','Will be delivered once ready',imd?'iMD is delivered within minutes.':'iMD within minutes, other subscriptions within 24–48 hours.'];
+}
+let wtSubs={pend:[],dels:[]};
+async function wtRenderSubs(){
+  const el=document.getElementById('pendingContent'); if(!el) return;
+  if(!WEB_SESSION){ el.innerHTML='<div class="empty-sheet"><div class="eico">🔐</div><div style="font-size:14px;font-weight:600;margin-bottom:10px">Log in to see your subscriptions</div><button class="btn" onclick="webOpenAuth(\'login\')">Log in</button></div>'; wtSubsTabs(); return; }
+  if(!webVerified()){ el.innerHTML='<div class="empty-sheet"><div class="eico">📧</div><div style="font-size:14px;font-weight:600;margin-bottom:10px">Confirm your email to order</div><button class="btn" onclick="webOpenAuth(\'account\')">My account</button></div>'; wtSubsTabs(); return; }
+  if(!el.querySelector('.wt-sub')) el.innerHTML='<div class="t-meta" style="padding:12px">Loading…</div>';
+  const d=await webApi('GET','orders');
+  if(!d.ok){ el.textContent=d.error||'Could not load your subscriptions.'; return; }
+  webNeed=d.need_details||[]; webOrders=d.orders||[];
+  if(typeof d.unread==='number') webSetUnread(d.unread);
+  const pend=[], dels=[];
+  webOrders.forEach(o=>{
+    if(o.status==='cancelled') return;   // cancelled orders don't show
+    (o.deliveries||[]).forEach(x=>dels.push({o,x}));
+    const all=o.units||[], left=all.filter(u=>u.state!=='delivered');
+    if(all.length?left.length>0:o.status!=='delivered') pend.push({o,units:left});
+  });
+  dels.sort((a,b)=>b.x.delivery_id-a.x.delivery_id);
+  wtSubs={pend,dels};
+  wtSubsDraw();
+}
+function wtSubsTabs(){
+  document.querySelectorAll('#pPending .wt-subtabs button[data-t]').forEach(b=>{
+    const on=b.dataset.t===wtSubsTab; b.setAttribute('aria-selected',String(on));
+    const c=b.querySelector('.wt-tcount'), n=(b.dataset.t==='pending'?wtSubs.pend:wtSubs.dels).length;
+    if(c){ c.textContent=String(n); c.hidden=!(n>0); }
+  });
+}
+function wtSubsDraw(){
+  wtSubsTabs();
+  const el=document.getElementById('pendingContent'); if(!el||!WEB_SESSION||!webVerified()) return;
+  el.textContent='';
+  const list=document.createElement('div'); list.className='wt-subs'; list.setAttribute('role','tabpanel'); el.appendChild(list);
+  if(wtSubsTab==='delivered'){
+    if(!wtSubs.dels.length){ list.innerHTML='<div class="empty-sheet"><div class="eico">📭</div><div style="font-size:14px;font-weight:600">No delivered subscriptions yet</div><div class="t-meta" style="margin-top:6px">They show here once they are delivered.</div></div>'; return; }
+    wtSubs.dels.forEach(({o,x})=>{
+      const b=wtEl('<button type="button" class="wt-sub wt-sub-del">'+wtLogo(x.item_id,x.name)
+        +'<span class="wt-o-main"><b class="wt-sub-name"></b><span class="wt-sub-meta"></span></span>'
+        +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span>'+wtIc('chev','wt-sub-chev')+'</button>');
+      b.querySelector('.wt-sub-name').textContent=String(x.name||'');
+      b.querySelector('.wt-sub-meta').textContent='Order #'+(+o.order_id)+(wtDay(x.delivered_at)?' · '+wtDay(x.delivered_at):'');
+      b.onclick=()=>wtOpenDelivery(+x.delivery_id);
+      list.appendChild(b);
+    });
+    return;
+  }
+  if(!wtSubs.pend.length){ list.innerHTML='<div class="empty-sheet"><div class="eico">🛍</div><div style="font-size:14px;font-weight:600">No pending subscriptions</div><div class="t-meta" style="margin-top:6px">Your orders on their way show here.</div></div>'; return; }
+  wtSubs.pend.forEach(({o,units})=>{
+    const need=webNeed.map((n,i)=>[n,i]).filter(([n])=>n.order_id===o.order_id);
+    const r=wtPendReason(o,units,need.map(x=>x[0]));
+    const names=units.length?units.map(u=>u.name):(o.items||[]);
+    const first=units[0]||{};
+    const card=wtEl('<div class="wt-sub web-order" data-oid="'+(+o.order_id)+'"><div class="wt-sub-row">'+wtLogo(first.item_id,names.join(' '))
+      +'<span class="wt-o-main"><b class="wt-sub-name"></b><span class="wt-sub-meta"></span></span></div>'
+      +'<div class="wt-reason wt-reason-'+r[0]+'"><span class="wt-chip-dot" aria-hidden="true"></span><span><b></b><span class="wt-reason-sub"></span></span></div>'
+      +(o.can_pay?'<button class="pend-action teal" type="button" onclick="webOpenPay('+(+o.order_id)+')">💳 Pay / upload receipt →</button>':'')
+      +need.map(([n,i])=>n.imd_retry
+        ?'<button class="tk-btn" type="button" onclick="webOpenDetails('+i+')">✍️ Did we ask you for other iMD details? Send them</button>'
+        :'<button class="pend-action" type="button" onclick="webOpenDetails('+i+')">✍️ '+(n.asked_again?'Send your details again':'Fill in your account details')+' — <span class="wn" data-i="'+i+'"></span></button>').join('')
+      +(o.can_cancel?'<button class="tk-btn web-cancel" type="button" onclick="webCancelOrder('+(+o.order_id)+',this)">✖️ Cancel order</button>':'')+'</div>');
+    card.querySelector('.wt-sub-name').textContent=names.join(', ');
+    card.querySelector('.wt-sub-meta').textContent='Order #'+(+o.order_id)+(wtDay(o.created_at)?' · '+wtDay(o.created_at):'')+' · $'+(+o.total).toFixed(2);
+    card.querySelector('.wt-reason b').textContent=r[1]; card.querySelector('.wt-reason-sub').textContent=r[2];
+    card.querySelectorAll('.wn').forEach(sp=>{ const n=webNeed[+sp.dataset.i]; sp.textContent=n?n.name:''; });
+    list.appendChild(card);
+  });
+}
+// ── the delivered card (owner, 6 Dec 2026): the Mini App's delivery template laid out neatly, a Copy button for each field
+function wtCopy(btn,text,what){
+  const done=()=>{ showToast((what||'Text')+' copied'); const l=btn&&btn.querySelector('span'); if(!l) return;
+    btn.classList.add('wt-copied'); l.textContent='Copied'; clearTimeout(btn._wt); btn._wt=setTimeout(()=>{ btn.classList.remove('wt-copied'); l.textContent='Copy'; },1400); };
+  const fall=()=>{ const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(e){} ta.remove(); done(); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fall); else fall();
+}
+function wtField(label,value,what){
+  const f=wtEl('<div class="wt-field"><span class="wt-field-l"></span><div class="wt-field-row"><code class="wt-field-v"></code>'
+    +'<button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div></div>');
+  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-v').textContent=value;
+  const b=f.querySelector('.wt-copy'); b.setAttribute('aria-label','Copy the '+what.toLowerCase()); b.onclick=()=>wtCopy(b,value,what);
+  return f;
+}
+function wtBuildDelSheet(){
+  if(document.getElementById('wtDelOverlay')) return;
+  document.body.appendChild(wtEl('<div class="overlay" id="wtDelOverlay" onclick="if(event.target===this)wtCloseDelivery()"><div class="sheet" role="dialog" aria-labelledby="wtDelTitle">'
+    +'<div class="sheet-handle"></div><div class="sheet-title" id="wtDelTitle">Subscription details</div><div id="wtDelBody" class="wt-del-body"></div></div></div>'));
+}
+function wtCloseDelivery(){ const o=document.getElementById('wtDelOverlay'); if(o) o.classList.remove('on'); }
+async function wtOpenDelivery(did){
+  wtBuildDelSheet();
+  const ov=document.getElementById('wtDelOverlay'), body=document.getElementById('wtDelBody');
+  body.innerHTML='<div class="t-meta" style="padding:12px 0">Loading…</div>'; ov.classList.add('on');
+  const d=await webApi('GET','delivery?id='+(+did));
+  if(!d.ok||!d.card){ body.textContent=d.error||'Could not load this subscription.'; return; }
+  wtDrawCard(body,d.card);
+}
+function wtDrawCard(body,c){
+  body.textContent='';
+  const head=wtEl('<div class="wt-card-head">'+wtLogo(c.item_id,c.title,48)+'<span class="wt-o-main"><b></b><span></span></span>'
+    +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span></div>');
+  head.querySelector('b').textContent=String(c.title||''); head.querySelector('.wt-o-main span').textContent='Order #'+(+c.order_id);
+  body.appendChild(head);
+  const facts=wtEl('<dl class="wt-facts"><div><dt>Subscription</dt><dd class="wt-f-sub"></dd></div><div><dt>Date</dt><dd class="wt-f-date"></dd></div></dl>');
+  facts.querySelector('.wt-f-sub').textContent=String(c.title||'')+(c.duration?' · '+c.duration:'');
+  facts.querySelector('.wt-f-date').textContent=(c.date||'—')+(c.duration?' ('+c.duration+')':'');
+  body.appendChild(facts);
+  const sec=(t,cls)=>{ const h=document.createElement('div'); h.className='wt-card-sec'+(cls?' '+cls:''); h.textContent=t; body.appendChild(h); };
+  if(c.structured){
+    sec(c.kind==='uptodate_web'?'App login (use it on the mobile app, not on the website)':'Your login');
+    const box=document.createElement('div'); box.className='wt-fields'; body.appendChild(box);
+    const lbl=c.username_label||'Username';
+    if(c.username) box.appendChild(wtField(lbl,c.username,lbl));
+    if(c.password) box.appendChild(wtField('Password',c.password,'Password'));
+    if(c.web_username){
+      sec('Website login'+(c.web_host?' ('+c.web_host+')':''));
+      const wb=document.createElement('div'); wb.className='wt-fields'; body.appendChild(wb);
+      wb.appendChild(wtField('Username',c.web_username,'Website username'));
+      if(c.password) wb.appendChild(wtField('Password',c.password,'Website password'));
+    }
+  } else {
+    sec('Your delivery');
+    const raw=wtEl('<div class="wt-rawbox"><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div>');
+    raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
+    const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
+  }
+  if((c.remarks||[]).length){
+    sec('Remarks');
+    const ul=document.createElement('ul'); ul.className='wt-remarks';
+    c.remarks.forEach(r=>{ const li=document.createElement('li'); li.className=r.warn?'wt-warn':''; li.textContent=String(r.text||''); ul.appendChild(li); });
+    body.appendChild(ul);
+  }
+  const links=(c.links||[]).filter(l=>/^https?:\/\/[a-z0-9.-]+(\/|$)/i.test(String(l.url||'')));
+  if(links.length){
+    const ul=document.createElement('ul'); ul.className='wt-links';
+    links.forEach(l=>{ const li=document.createElement('li'), a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer';
+      a.textContent=String(l.label||''); const u=document.createElement('span'); u.textContent=String(l.url).replace(/^https?:\/\//,''); a.appendChild(u); li.appendChild(a); ul.appendChild(li); });
+    body.appendChild(ul);
+  }
+  if(c.structured&&c.raw){
+    const det=wtEl('<details class="wt-raw"><summary>The full delivery message</summary><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></details>');
+    det.querySelector('.wt-raw-t').textContent=String(c.raw); const b=det.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw),'Message');
+    body.appendChild(det);
+  }
+  const close=document.createElement('button'); close.type='button'; close.className='btn sec wt-card-close'; close.textContent='Close'; close.onclick=wtCloseDelivery; body.appendChild(close);
+}
+// ── Announcements & messages (owner, 6 Dec 2026): the header's speech bubble opens one sheet with two tabs. Messages
+// are what we sent this customer on the website, with a copy of every email (no logins in them); one red dot on the
+// icon when either tab has something unread, and each tab its own count.
+let wtMsgTab='messages';
+function wtAnnCount(){ return (typeof SUBS_DATA!=='undefined'&&SUBS_DATA&&+SUBS_DATA.an)||0; }
+function wtSyncDots(){
+  const m=typeof webUnread==='number'?webUnread:0, a=wtAnnCount(), any=m>0||a>0;
+  const b=document.getElementById('webInboxBadge'); if(b){ b.textContent=''; b.classList.toggle('vis',any); }
+  const btn=document.getElementById('webInboxBtn'); if(btn) btn.setAttribute('aria-label','Announcements and messages'+(any?' (new)':''));
+  document.querySelectorAll('#wtMsgTabs button[data-t]').forEach(t=>{ const n=t.dataset.t==='ann'?a:m, c=t.querySelector('.wt-tcount');
+    t.setAttribute('aria-selected',String(t.dataset.t===wtMsgTab)); if(c){ c.textContent=n>99?'99+':String(n); c.hidden=!(n>0); } });
+}
+function wtBuildMsgSheet(){
+  if(document.getElementById('wtMsgOverlay')) return;
+  const el=wtEl('<div class="overlay" id="wtMsgOverlay" onclick="if(event.target===this)wtCloseMsgs()"><div class="sheet" role="dialog" aria-labelledby="wtMsgTitle">'
+    +'<div class="sheet-handle"></div><div class="sheet-title" id="wtMsgTitle">Announcements &amp; messages</div>'
+    +'<div class="wt-tabs wt-subtabs wt-msgtabs" id="wtMsgTabs" role="tablist" aria-label="Announcements and messages">'
+    +[['ann','Announcements'],['messages','Messages']].map(t=>'<button type="button" role="tab" data-t="'+t[0]+'" aria-selected="false"><span>'+t[1]+'</span><span class="wt-tcount" hidden></span></button>').join('')
+    +'</div><div id="wtMsgBody" class="wt-msg-body" role="tabpanel"></div></div></div>');
+  el.querySelector('#wtMsgTabs').addEventListener('click',e=>{ const b=e.target.closest('button[data-t]'); if(b) wtMsgShow(b.dataset.t); });
+  document.body.appendChild(el);
+}
+function wtCloseMsgs(){ const o=document.getElementById('wtMsgOverlay'); if(o) o.classList.remove('on'); }
+function wtOpenMsgs(tab){
+  if(!WEB_SESSION){ webOpenAuth('login','Log in to see your messages.'); return; }
+  if(!webVerified()){ webOpenAuth('account','Confirm your email address first.'); return; }
+  wtBuildMsgSheet();
+  document.getElementById('wtMsgOverlay').classList.add('on');
+  wtMsgShow(tab||(wtAnnCount()>0&&!(webUnread>0)?'ann':'messages'));
+}
+async function wtMsgShow(tab){
+  wtMsgTab=tab; wtSyncDots();
+  const b=document.getElementById('wtMsgBody'); if(!b) return;
+  b.innerHTML='<div class="t-meta" style="padding:12px 0">Loading…</div>';
+  if(tab==='ann'){
+    let d; try{ d=await apiGet('/api/announcements?mark=1'); }catch(e){ if(wtMsgTab==='ann') b.textContent='Could not load the announcements: '+(e.message||e); return; }
+    if(wtMsgTab!=='ann') return;
+    if(SUBS_DATA) SUBS_DATA.an=0; try{ setTabBadges(); }catch(e){} wtSyncDots();
+    const items=d.items||[];
+    if(!items.length){ b.innerHTML='<div class="empty-sheet"><div class="eico">📢</div>No announcements yet.</div>'; return; }
+    b.textContent='';
+    items.forEach(a=>{ const c=wtEl('<article class="wt-msg"><div class="wt-msg-top"><span class="wt-msg-at"></span>'+(a.new?'<span class="wt-msg-new">New</span>':'')+'</div><div class="wt-msg-tx"></div></article>');
+      c.querySelector('.wt-msg-at').textContent=String(a.date||''); c.querySelector('.wt-msg-tx').textContent=String(a.body||''); b.appendChild(c); });
+    return;
+  }
+  const d=await webApi('GET','inbox');
+  if(wtMsgTab!=='messages') return;
+  if(!d.ok){ b.textContent=d.error||'Could not load your messages.'; return; }
+  if(d.chat_unread!=null&&window.webChatSetUnread&&!(typeof wcOpen!=='undefined'&&wcOpen)) webChatSetUnread(d.chat_unread);
+  const list=d.messages||[];
+  b.textContent='';
+  if(d.telegram){ const n=document.createElement('p'); n.className='wt-msg-note'; n.textContent='Your order messages arrive in Telegram, from @MedicAccounts_bot. Copies of the emails we send you show here.'; b.appendChild(n); }
+  if(!list.length){ b.appendChild(wtEl('<div class="empty-sheet"><div class="eico">✉️</div>No messages yet.</div>')); webSetUnread(0); return; }
+  list.forEach(m=>{
+    const c=wtEl('<article class="wt-msg web-msg'+(m.read?'':' wt-unread')+'"><div class="wt-msg-top">'+(m.email?'<span class="wt-msg-tag">'+wtIc('mail')+'Email</span>':'')
+      +'<span class="wt-msg-at"></span></div>'+(m.subject?'<b class="wt-msg-sub"></b>':'')+'<div class="wt-msg-tx wm-tx"></div></article>');
+    c.querySelector('.wt-msg-at').textContent=String(m.at||'').replace('T',' ').slice(0,16)+' UTC'+(m.order_id?' · Order #'+(+m.order_id):'')+(m.edited?' · edited':'');
+    if(m.subject) c.querySelector('.wt-msg-sub').textContent=String(m.subject);
+    c.querySelector('.wt-msg-tx').textContent=String(m.text||'');
+    b.appendChild(c);
+  });
+  if(list.some(m=>!m.read)){ const r=await webApi('POST','inbox_read',{all:true}); if(r.ok) webSetUnread(r.unread||0); }
+}
+// ── the light check (owner, 6 Dec 2026): every 45 s, only while the page is visible and the customer is logged in: the
+// chat's red dot while its panel is closed, and the dots of Announcements & messages
+let wtPulseTimer=null;
+async function wtPulse(){
+  if(document.visibilityState!=='visible'||!WEB_SESSION||!webVerified()) return;
+  const d=await webApi('GET','pulse'); if(!d||!d.ok) return;
+  if(d.chat_unread!=null&&window.webChatSetUnread&&!(typeof wcOpen!=='undefined'&&wcOpen)) webChatSetUnread(d.chat_unread);
+  if(typeof d.ann_unread==='number'&&SUBS_DATA) SUBS_DATA.an=d.ann_unread;
+  if(typeof d.unread==='number') webSetUnread(d.unread); else wtSyncDots();
+}
+function wtPulseStart(){
+  if(wtPulseTimer||!WEB_SESSION||!webVerified()) return;
+  wtPulseTimer=setInterval(wtPulse,45000);
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') wtPulse(); });
+}
+// the empty cart: a shopping bag in the brand colours instead of the basket emoji (owner, 6 Dec 2026)
+const WT_BAG='<svg class="wt-empty-bag" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><circle cx="32" cy="32" r="32" fill="#e5f1ea"/>'
+  +'<path d="M18.5 24.5h27l-1.9 21.8a3.2 3.2 0 0 1-3.2 2.9H23.6a3.2 3.2 0 0 1-3.2-2.9z" fill="#0f6b4f"/>'
+  +'<path d="M25.5 27v-4.5a6.5 6.5 0 0 1 13 0V27" fill="none" stroke="#E8C46A" stroke-width="3.2" stroke-linecap="round"/>'
+  +'<circle cx="25.5" cy="28" r="1.8" fill="#E8C46A"/><circle cx="38.5" cy="28" r="1.8" fill="#E8C46A"/></svg>';
+function wtEmptyCart(){
+  const e=document.querySelector('#basketItems .empty-sheet'); if(!e||e.querySelector('.wt-empty-bag')) return;
+  e.classList.add('wt-empty-cart');
+  e.innerHTML=WT_BAG+'<b>Your cart is empty</b><span>Pick a subscription to get started.</span><button type="button" class="btn wt-empty-go">Browse the shop</button>';
+  e.querySelector('.wt-empty-go').onclick=()=>{ closeBasket(); wtGo('shop'); };
 }
 // Cart → Details → Payment → Done
 function wtProgress(step){
@@ -431,40 +703,6 @@ function wtBuildCheckout(){
     new MutationObserver(()=>{ const done=/Receipt received/.test(pb.textContent||''); holder.innerHTML=wtProgress(done?4:3); }).observe(pb,{childList:true});
   }
 }
-// My Orders: a logo, a status chip and the login card, on top of webRenderPending's own markup
-const WT_CHIP={delivered:['ok','Delivered'],awaiting_payment:['pay','Awaiting payment'],awaiting_receipt:['pay','Awaiting payment'],
-  awaiting_confirmation:['run','Checking payment'],paid:['run','Being prepared'],cancelled:['off','Cancelled'],rejected:['need','Not accepted']};
-function wtOrderLogo(o){
-  const s=(o.items||[]).join(' ');
-  const id=/uptodate/i.test(s)?'uptodate':/\bimd\b/i.test(s)?'imd':/amboss/i.test(s)?'amboss':'';
-  return id&&LOGOS[id]?'<span class="wt-o-logo"><img src="'+wtEsc(LOGOS[id])+'" alt="" width="44" height="44"></span>':'<span class="wt-o-logo wt-cat-logo-ic">'+wtIc('books')+'</span>';
-}
-function wtDecorateOrders(){
-  const el=document.getElementById('pendingContent'); if(!el||typeof webOrders==='undefined') return;
-  el.querySelectorAll('.web-order').forEach((card,k)=>{
-    const o=webOrders[k]; if(!o||card.dataset.wt) return; card.dataset.wt='1';
-    const need=(typeof webNeed!=='undefined'?webNeed:[]).some(n=>n.order_id===o.order_id);
-    let ch=WT_CHIP[o.status]||['run',o.status_text||''];
-    if(need&&o.status!=='delivered'&&o.status!=='cancelled') ch=['need','Details needed'];
-    const head=card.firstElementChild;
-    if(head){
-      head.classList.add('wt-o-row');
-      const date=o.created_at?String(o.created_at).slice(0,10):'';
-      head.innerHTML=wtOrderLogo(o)+'<span class="wt-o-main"><b class="wt-o-items"></b><span>Order #'+(+o.order_id)+(date?' · '+wtEsc(date):'')+' · $'+(+o.total).toFixed(2)+'</span></span>'
-        +'<span class="wt-chip wt-chip-'+ch[0]+'"><span class="wt-chip-dot" aria-hidden="true"></span>'+wtEsc(ch[1])+'</span>';
-      head.querySelector('.wt-o-items').textContent=(o.items||[]).join(', ');
-      const dup=card.querySelector('.wo-items'); if(dup) dup.remove();
-    }
-    if(o.status==='paid'||o.status==='awaiting_confirmation'){
-      const st=card.querySelector('[data-st]');
-      if(st&&!card.querySelector('.wt-o-note')) st.after(wtEl('<div class="wt-o-note">'+wtIc('clock')+'iMD is delivered within minutes, other subscriptions within 24–48 hours.</div>'));
-    }
-    card.querySelectorAll('.wo-del').forEach(d=>{
-      d.classList.add('wt-login');
-      const n=d.firstElementChild; if(n&&!d.querySelector('.wt-login-ok')) n.insertAdjacentHTML('beforebegin','<div class="wt-login-ok">'+wtIc('check')+'<b>Your login is ready</b></div>');
-    });
-  });
-}
 function wtSyncNav(){
   const on=id=>{ const p=document.getElementById(id); return !!(p&&p.classList.contains('on')); };
   const cur=on('p1')?'home':on('pShop')?'shop':(on('pPending')||on('pSubs'))?'orders':on('pContact')?'help':'';
@@ -479,10 +717,7 @@ function wtSyncCount(){
   if(b){ b.textContent=n>99?'99+':String(n); b.hidden=!(n>0); }
   const cb=document.querySelector('.wt-bb-cart'); if(cb) cb.setAttribute('aria-label','Cart'+(n>0?', '+n+(n===1?' item':' items'):''));
 }
-function wtSyncUnread(){
-  const n=typeof webUnread==='number'?webUnread:0;
-  document.querySelectorAll('.wt-tcount').forEach(s=>{ s.textContent=n>99?'99+':String(n); s.hidden=!(n>0); });
-}
+function wtSyncUnread(){ wtSyncDots(); }
 function webThemeInit(){
   if(!WEB_MODE||document.getElementById('wtHero')) return;
   document.documentElement.classList.add('wt');
@@ -530,12 +765,22 @@ function webThemeInit(){
     }; }
   wrap('syncBasket',wtSyncCount);
   wrap('webSetUnread',wtSyncUnread);
+  wrap('setTabBadges',wtSyncDots);
+  wrap('renderBasket',wtEmptyCart);
+  TAB_TITLES.pending='My subscriptions';
+  window.webOpenInbox=()=>wtOpenMsgs('messages');
+  // the Mini App's own "My Subscriptions" tab is the Delivered subscriptions tab here
+  { const st=window.switchTab; window.switchTab=function(name){ if(name==='subs'){ wtSubsTab='delivered'; name='pending'; } return st.call(this,name); }; }
+  // #delivered, the link in our delivery emails: My subscriptions → Delivered subscriptions
+  const wtHash=()=>{ if(location.hash!=='#delivered') return; try{ history.replaceState(null,'',location.pathname); }catch(e){}
+    wtGo('subs'); if(!WEB_SESSION) webOpenAuth('login','Log in to see your subscriptions.'); };
+  window.addEventListener('hashchange',wtHash); setTimeout(wtHash,0);
+  wtPulseStart();
   wrap('performSearch',q=>{ const v=String(q||'').trim(); document.body.classList.toggle('wt-searching',!!v);
     ['wtSearch','wtShopSearch'].forEach(id=>{ const h=document.getElementById(id); if(h&&document.activeElement!==h&&h.value!==String(q||'')) h.value=String(q||''); });
     wtPlaceResults();   // the results of a search on the Shop tab show there; the category names "More/All subscriptions" are not shown
     document.querySelectorAll('#searchResults .sl').forEach(e=>{ if(/^(more|all) subscriptions$/i.test(e.textContent.trim())) e.style.display='none'; }); });
-  const wr=window.webRenderPending;
-  if(typeof wr==='function') window.webRenderPending=async function(){ const r=await wr.apply(this,arguments); try{ wtDecorateOrders(); }catch(e){ console.error(e); } return r; };
+  window.webRenderPending=wtRenderSubs;   // My subscriptions: two tabs (owner, 6 Dec 2026)
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
   document.addEventListener('click',e=>{ const m=document.querySelector('.wt-mnav[open]'); if(m&&!m.contains(e.target)) m.open=false; });
 }
