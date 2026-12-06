@@ -59,7 +59,17 @@ function webFromItem(cat){
 }
 function webFromPrice(cat){ const b=webFromItem(cat); return b?b.price:null; }
 function webMoney(n){ return '$'+(Math.round(n)===n?String(n):n.toFixed(2)); }
-function wtCat(id){ return (typeof CATALOG!=='undefined'?CATALOG:[]).find(c=>c.id===id); }
+// Home page (owner, 6 Dec 2026): five cards, iMD · UpToDate · AMBOSS · MKSAP · BoardVitals. MKSAP and BoardVitals are items of
+// the Mini App's "More subscriptions" category (mksap_20, boardvitals); on the website each also gets its own card and plans
+// section (website only: a tab in #tabs and a #cat-<id> section in #catSec, built here), and the "More subscriptions" and
+// "All subscriptions" cards are gone from the home page: the Shop tab lists everything (wtBuildShop).
+const WT_EXTRA=[{id:'mksap',name:'MKSAP',item:'mksap_20'},{id:'boardvitals',name:'BoardVitals',item:'boardvitals'}];
+function wtExtraCats(){ return WT_EXTRA.filter(e=>IMAP[e.item]&&document.getElementById('cat-'+e.id)); }
+function wtCats(){ return (typeof CATALOG!=='undefined'?CATALOG:[]).concat(wtExtraCats()); }
+function wtCat(id){
+  const c=(typeof CATALOG!=='undefined'?CATALOG:[]).find(c=>c.id===id); if(c) return c;
+  const x=WT_EXTRA.find(e=>e.id===id); return x&&IMAP[x.item]?{id:x.id,name:x.name,single:[{id:x.item}]}:undefined;
+}
 // "/ year" only when the cheapest item really is a one-year one
 function wtPer(best){ const it=best&&IMAP[best.id]; return it&&/\b1\s*year\b/i.test(it.fullname||it.name||'')?' / year':''; }
 
@@ -67,6 +77,8 @@ const WT_CAT={
   uptodate:{t:'UpToDate',d:'Evidence-based clinical answers: official app, browser access, Pathways and offline reading.',n:'plans'},
   imd:{t:'iMD',d:'iMD VIP clinical reference: a new account, or a renewal of your own.',n:'plans'},
   amboss:{t:'AMBOSS',d:'Library and Qbanks for USMLE, boards and the wards.',n:'plans'},
+  mksap:{t:'MKSAP',d:'ACP MKSAP 20 (2026), the American College of Physicians’ self-assessment program.',n:'plans'},
+  boardvitals:{t:'BoardVitals',d:'BoardVitals VIP question banks for board exam preparation.',n:'plans'},
   other:{t:'More subscriptions',d:'',n:'tools'},
   panel:{t:'All subscriptions',d:'Every subscription we sell, with all its durations, in one list.',n:'options'}
 };
@@ -74,6 +86,17 @@ function wtOtherDesc(cat){
   const seen=new Set(), out=[];
   (cat&&cat.single||[]).forEach(i=>{ const b=String(i.name||'').split(/\s[-–(]/)[0].trim(); if(b&&!seen.has(b.toLowerCase())){ seen.add(b.toLowerCase()); out.push(b); } });
   return out.slice(0,6).join(', ')+(out.length>6?' and more.':'.');
+}
+function wtBuildExtraCats(){
+  const tabs=document.getElementById('tabs'), sec=document.getElementById('catSec'), other=(CATALOG.find(c=>c.id==='other')||{}).single||[];
+  WT_EXTRA.forEach(e=>{
+    const src=other.find(i=>i.id===e.item); if(!src||!IMAP[e.item]||document.getElementById('cat-'+e.id)) return;
+    const tab=document.createElement('button'); tab.className='tab'; tab.dataset.catid=e.id; tab.textContent=e.name;
+    tab.onclick=()=>switchCat(e.id); tabs.appendChild(tab);
+    const s=document.createElement('div'); s.id='cat-'+e.id; s.style.display='none';
+    const lbl=document.createElement('div'); lbl.className='sl'; lbl.textContent='1 Year Subscription'; s.appendChild(lbl);
+    s.appendChild(makeRow({...src,sub:'1 Year'},true)); sec.appendChild(s);
+  });
 }
 // the category cards: logo, name, a line about it, "From $X" and how many plans (idempotent)
 function wtDecorateTabs(){
@@ -116,6 +139,7 @@ function wtScrollTo(el){
 function wtCloseMenu(){ const m=document.querySelector('.wt-mnav'); if(m) m.open=false; }
 function wtGo(where){
   wtCloseMenu();
+  if(where==='shop'){ switchTab('shop'); return; }
   if(where==='orders'){ switchTab('pending'); return; }
   if(where==='subs'){ switchTab('subs'); return; }
   if(where==='help'){ switchTab('contact'); return; }
@@ -125,7 +149,7 @@ function wtGo(where){
   const onHome=document.getElementById('p1').classList.contains('on');
   if(!onHome) switchTab('catalog');
   if(where==='home'){ window.scrollTo(0,0); return; }
-  const target={shop:'webCatalog',how:'webHow',faq:'webFaq',pay:'webPays'}[where];
+  const target={how:'webHow',faq:'webFaq',pay:'webPays'}[where];
   if(target) setTimeout(()=>wtScrollTo(document.getElementById(target)),onHome?0:30);
 }
 function wtPickCat(id){
@@ -176,7 +200,7 @@ function wtFaqHtml(pre){
 // ── the page ──
 function wtBuildHeader(){
   const top=document.querySelector('.hdr-top'); if(!top||top.querySelector('.wt-brand')) return;
-  const nav=[['shop','Subscriptions'],['how','How it works'],['orders','My orders'],['help','Help']]
+  const nav=[['shop','Shop'],['how','How it works'],['orders','My orders'],['help','Help']]
     .map(x=>'<button type="button" data-wt="'+x[0]+'" onclick="wtGo(\''+x[0]+'\')">'+x[1]+'</button>').join('');
   top.insertBefore(wtEl('<a class="wt-brand" href="/" aria-label="Medic Accounts, home" onclick="event.preventDefault();wtGo(\'home\')">'+wtMark()
     +'<span class="wt-brand-name">Medic<b>Accounts</b></span></a>'),top.firstChild);
@@ -194,8 +218,8 @@ function wtBuildHeader(){
 function wtBuildHero(){
   if(document.getElementById('wtHero')) return;
   const pays=wtPays().length;
-  const chips=[['UpToDate',"wtPickCat('uptodate')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP 20',"wtFind('MKSAP',true)",/mksap/i],['iMD',"wtPickCat('imd')"],['BoardVitals',"wtFind('BoardVitals',true)",/boardvitals/i]]
-    .filter(c=>c[2]?Object.values(IMAP).some(i=>c[2].test(i.fullname||i.name||'')):!!document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(c[1])[1]+'"]'))
+  const chips=[['UpToDate',"wtPickCat('uptodate')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP 20',"wtPickCat('mksap')"],['iMD',"wtPickCat('imd')"],['BoardVitals',"wtPickCat('boardvitals')"]]
+    .filter(c=>!!document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(c[1])[1]+'"]'))
     .map(c=>'<button type="button" class="wt-qchip" onclick="'+c[1]+'">'+c[0]+'</button>').join('');
   const art=(cls,id,name)=>'<div class="wt-art-card '+cls+'"><img src="'+wtEsc(LOGOS[id]||'')+'" alt="" width="48" height="48"><div><b>'+name+'</b><span data-wt-from="'+id+'"></span></div></div>';
   const hero=wtEl('<section id="wtHero" class="wt-hero" aria-labelledby="wtHeroTitle"><div class="wt-hero-glow" aria-hidden="true"></div><div class="wt-wrap wt-hero-grid"><div class="wt-hero-copy">'
@@ -214,13 +238,15 @@ function wtBuildHero(){
 function wtBuildHome(){
   const p1=document.getElementById('p1'); if(!p1||document.getElementById('webCatalog')) return;
   const sw=p1.querySelector('.search-wrap'), tabs=document.getElementById('tabs');
-  p1.insertBefore(wtEl('<div id="webCatalog" class="wt-sec-head"><h2>Choose your tool</h2>'
-    +'<button type="button" class="wt-link" onclick="wtPickCat(\'panel\')">All subscriptions'+wtIc('chev')+'</button></div>'),sw||tabs);
+  p1.insertBefore(wtEl('<div id="webCatalog" class="wt-sec-head"><h2>Choose your tool</h2></div>'),sw||tabs);
+  // "Other subscriptions" (owner, 6 Dec 2026): under the five cards, opens the Shop tab with everything else
+  const tm=document.getElementById('tabsMore');
+  (tm||tabs).after(wtEl('<div class="wt-other-wrap"><button type="button" id="wtOtherBtn" class="wt-btn wt-btn-line" onclick="wtGo(\'shop\')">Other subscriptions'+wtIc('chev')+'</button></div>'));
   // the banner (MKSAP …) after the catalogue, then the trust strip, How it works and the FAQ
   const ad=document.getElementById('adBannerWrap'), res=document.getElementById('searchResults');
   if(ad&&res) res.after(ad);
   // each category's page gets a head: logo, name, what it is, official, delivery time, guarantee
-  CATALOG.forEach(c=>{
+  wtCats().forEach(c=>{
     const sec=document.getElementById('cat-'+c.id); if(!sec||sec.querySelector('.wt-prod-head')) return;
     const info=WT_CAT[c.id]||{t:c.name,d:''}, logo=LOGOS[c.id];
     const fast=c.id==='imd';
@@ -231,7 +257,7 @@ function wtBuildHome(){
       +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+(fast?'Delivered within minutes':(c.id==='panel'?'iMD in minutes · others in 24–48 h':'Delivered within 24–48 hours'))+'</li>'
       +'<li>'+wtIc('check')+'Guaranteed for the full duration</li></ul></div></div>'),sec.firstChild);
   });
-  CATALOG.forEach(c=>{   // a group label that only repeats the category's name (Uptodate) under its head
+  wtCats().forEach(c=>{   // a group label that only repeats the category's name (Uptodate) under its head
     const sl=document.querySelector('#cat-'+c.id+' > .sl');
     if(sl&&sl.textContent.trim().toLowerCase()===String(c.name||'').toLowerCase()) sl.classList.add('wt-sl-dup');
   });
@@ -252,11 +278,103 @@ function wtBuildHome(){
     +'<p>Can’t find what you need? Our team replies on WhatsApp and Telegram.</p><div class="wt-contact">'+wtContactLinks()+'</div></div>'
     +'<div class="wt-faq-list">'+wtFaqHtml('wtf')+'</div></section>'));
 }
+// ── the Shop tab (owner, 6 Dec 2026): everything the website sells, in one list. First the popular ones (iMD, UpToDate,
+// AMBOSS open their plans; MKSAP and BoardVitals are added right there), then the rest of "More subscriptions" in their
+// own order (no heading), then "All subscriptions" A–Z with a letter bar. A product is listed once: whatever is above
+// is left out of the A–Z part. Rows are the Mini App's own (makeRow / makePanelRow / makeGroupRow), so each opens or
+// adds exactly as before; items the website does not sell are not in CATALOG, so they are not here.
+function wtCatIds(c){
+  const ids=[];
+  (c.groups||[]).forEach(g=>g.items.forEach(i=>ids.push(i.id)));
+  (c.single||[]).forEach(i=>ids.push(i.id));
+  (c.panel||[]).forEach(p=>p.variants.forEach(v=>ids.push(v.id)));
+  return ids;
+}
+const wtNorm=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function wtPopRow(id){
+  const info=WT_CAT[id]||{t:id,d:''}, logo=LOGOS[id];
+  const b=document.createElement('button'); b.type='button'; b.className='solo wt-pop'; b.dataset.wtPop=id;
+  b.innerHTML=(logo?'<img class="wt-pop-logo" src="'+wtEsc(logo)+'" alt="" width="40" height="40">':'<span class="wt-pop-logo wt-cat-logo-ic">'+wtIc('books')+'</span>')
+    +'<span class="ri"><span class="rn">'+wtEsc(info.t)+'</span><span class="rs">'+wtEsc(info.d)+'</span></span>'
+    +'<span class="wt-pop-from" data-wt-from="'+id+'"></span>'+wtIc('chev','wt-pop-chev');
+  b.onclick=()=>wtPickCat(id);
+  return b;
+}
+function wtBuildShop(){
+  const p1=document.getElementById('p1'); if(!p1||document.getElementById('pShop')) return;
+  const page=wtEl('<div class="page" id="pShop"><div class="wt-sec-head"><h2>Shop</h2></div>'
+    +'<div class="wt-shop-search" role="search"><label class="wt-sr" for="wtShopSearch">Search subscriptions</label>'+wtIc('search','wt-search-ic')
+    +'<input id="wtShopSearch" type="search" placeholder="Search subscriptions…" autocomplete="off" oninput="wtFind(this.value,false)"></div>'
+    +'<div id="wtShopList"></div></div>');
+  const list=page.querySelector('#wtShopList'), above=new Set(), names=new Set();
+  const take=ids=>ids.forEach(id=>{ above.add(id); if(IMAP[id]) names.add(wtNorm(IMAP[id].title)); });
+  // 1. popular
+  const pop=document.createElement('div'); pop.className='wt-shop-pop';
+  ['imd','uptodate','amboss'].forEach(id=>{ const c=CATALOG.find(x=>x.id===id); if(!c||!webFromItem(c)) return; take(wtCatIds(c)); pop.appendChild(wtPopRow(id)); });
+  const other=(CATALOG.find(c=>c.id==='other')||{}).single||[];
+  WT_EXTRA.forEach(e=>{ const src=other.find(i=>i.id===e.item); if(!src||!IMAP[e.item]) return; take([src.id]); pop.appendChild(makeRow({...src,sub:'1 Year'},true)); });
+  list.appendChild(pop);
+  // 2. the rest of "More subscriptions", in their own order and without a heading
+  const more=document.createElement('div'); more.className='wt-shop-more';
+  other.filter(i=>!above.has(i.id)&&IMAP[i.id]).forEach(i=>{ take([i.id]); more.appendChild(makeRow({...i,sub:'1 Year'},true)); });
+  list.appendChild(more);
+  // 3. all subscriptions, A–Z, minus what is listed above
+  const panel=(CATALOG.find(c=>c.id==='panel')||{}).panel||[];
+  const keep=p=>!p.variants.some(v=>above.has(v.id))&&!names.has(wtNorm(p.title));
+  const seen=new Set(), entries=[];
+  panel.filter(keep).forEach(p=>{
+    if(p.group){ if(seen.has(p.group.key)) return; seen.add(p.group.key); entries.push({sort:groupTitle(p.group), g:p.group}); }
+    else entries.push({sort:p.title, p});
+  });
+  entries.sort((a,b)=>a.sort.localeCompare(b.sort));
+  const az=document.createElement('section'); az.className='wt-az'; az.id='wtAz'; az.setAttribute('aria-label','Subscriptions A to Z');
+  const bar=document.createElement('nav'); bar.className='wt-az-bar'; bar.setAttribute('aria-label','Jump to a letter'); az.appendChild(bar);
+  const letters=[];
+  entries.forEach(e=>{
+    const L=azLetter(e.sort);
+    if(letters[letters.length-1]!==L){ letters.push(L); const hd=document.createElement('div'); hd.className='az-head'; hd.id='wtaz-'+(L==='#'?'num':L); hd.textContent=L; az.appendChild(hd); }
+    az.appendChild(e.g?makeGroupRow(e.g,panel.filter(x=>x.group&&x.group.key===e.g.key&&keep(x))):panelNode(e.p));
+  });
+  bar.innerHTML=letters.map(L=>'<button type="button" data-l="'+L+'" aria-label="Jump to '+(L==='#'?'numbers':L)+'">'+L+'</button>').join('');
+  bar.addEventListener('click',e=>{ const b=e.target.closest('button'); if(b) wtAzJump(b.dataset.l); });
+  if(letters.length) list.appendChild(az);
+  p1.after(page);
+  window.addEventListener('scroll',wtAzSpy,{passive:true});
+  window.addEventListener('resize',wtShopStick);
+  wtShopStick();
+}
+function wtShopStick(){ const h=document.querySelector('.hdr'), p=document.getElementById('pShop'); if(h&&p) p.style.setProperty('--wt-hdr',h.offsetHeight+'px'); }
+function wtAzOffset(){ const h=document.querySelector('.hdr'), b=document.querySelector('.wt-az-bar'); return (h?h.offsetHeight:0)+(b?b.offsetHeight:0)+8; }
+function wtAzJump(L){
+  const hd=document.getElementById('wtaz-'+(L==='#'?'num':L)); if(!hd) return;
+  const smooth=!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);
+  window.scrollTo({top:Math.max(0,hd.getBoundingClientRect().top+window.scrollY-wtAzOffset()),behavior:smooth?'smooth':'auto'});
+  wtAzMark(L);
+}
+function wtAzMark(L){
+  const bar=document.querySelector('.wt-az-bar'); if(!bar) return;
+  bar.querySelectorAll('button').forEach(b=>{ const on=b.dataset.l===L; b.classList.toggle('on',on); if(on){ b.setAttribute('aria-current','true'); if(bar.scrollWidth>bar.clientWidth) bar.scrollLeft=b.offsetLeft-(bar.clientWidth-b.offsetWidth)/2; } else b.removeAttribute('aria-current'); });
+}
+let wtAzTick=0;
+function wtAzSpy(){
+  if(wtAzTick||!document.getElementById('pShop')||!document.getElementById('pShop').classList.contains('on')) return;
+  wtAzTick=requestAnimationFrame(()=>{
+    wtAzTick=0; const lim=wtAzOffset()+6; let cur='';
+    document.querySelectorAll('.wt-az .az-head').forEach(h=>{ if(h.getBoundingClientRect().top<=lim) cur=h.textContent; });
+    wtAzMark(cur);
+  });
+}
+// the search results live on whichever page is showing: the Shop tab or the home page
+function wtPlaceResults(){
+  const res=document.getElementById('searchResults'), sh=document.getElementById('pShop'), cs=document.getElementById('catSec'); if(!res||!sh||!cs) return;
+  if(sh.classList.contains('on')){ if(res.parentNode!==sh) sh.appendChild(res); }
+  else if(res.previousElementSibling!==cs) cs.after(res);
+}
 function wtBuildFooter(){
   if(document.getElementById('webFoot')) return;
   const col=(t,links)=>'<nav class="wt-foot-col" aria-label="'+t+'"><b>'+t+'</b>'+links.map(l=>'<button type="button" onclick="'+l[1]+'">'+l[0]+'</button>').join('')+'</nav>';
-  const shop=[['UpToDate',"wtPickCat('uptodate')"],['iMD',"wtPickCat('imd')"],['AMBOSS',"wtPickCat('amboss')"],['More subscriptions',"wtPickCat('other')"],['All subscriptions',"wtPickCat('panel')"]]
-    .filter(l=>document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(l[1])[1]+'"]'));
+  const shop=[['UpToDate',"wtPickCat('uptodate')"],['iMD',"wtPickCat('imd')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP',"wtPickCat('mksap')"],['BoardVitals',"wtPickCat('boardvitals')"],['Other subscriptions',"wtGo('shop')"]]
+    .filter(l=>!/^wtPickCat/.test(l[1])||document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(l[1])[1]+'"]'));
   const acct=[['My orders',"wtGo('orders')"],['My subscriptions',"wtGo('subs')"]].concat(WEB_SESSION&&webVerified()?[['Messages',"wtGo('inbox')"]]:[])
     .concat([[WEB_SESSION?'My account':'Log in',"wtGo('account')"]]);
   const help=[['How it works',"wtGo('how')"],['Payment methods',"wtGo('pay')"],['FAQ',"wtGo('faq')"],['Contact support',"wtGo('help')"]];
@@ -349,11 +467,12 @@ function wtDecorateOrders(){
 }
 function wtSyncNav(){
   const on=id=>{ const p=document.getElementById(id); return !!(p&&p.classList.contains('on')); };
-  const cur=on('p1')?'home':(on('pPending')||on('pSubs'))?'orders':on('pContact')?'help':'';
+  const cur=on('p1')?'home':on('pShop')?'shop':(on('pPending')||on('pSubs'))?'orders':on('pContact')?'help':'';
   document.querySelectorAll('.wt-bb-i').forEach(b=>{ const c=b.dataset.wt===cur; b.classList.toggle('wt-cur',c); if(c) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
-  const navCur=cur==='home'?'shop':cur;
+  const navCur=cur;
   document.querySelectorAll('.wt-nav button').forEach(b=>{ const c=b.dataset.wt===navCur; if(c) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   document.body.classList.toggle('wt-home',on('p1'));
+  document.body.classList.toggle('wt-shop',on('pShop'));
 }
 function wtSyncCount(){
   const n=typeof cartSize==='function'?cartSize():0, b=document.getElementById('wtBbCount');
@@ -367,7 +486,14 @@ function wtSyncUnread(){
 function webThemeInit(){
   if(!WEB_MODE||document.getElementById('wtHero')) return;
   document.documentElement.classList.add('wt');
-  wtBuildHeader(); wtBuildHero(); wtBuildHome(); wtBuildFooter(); wtBuildBottomBar(); wtBuildAccountTabs(); wtBuildCheckout();
+  // the home page keeps five cards; "More subscriptions" and "All subscriptions" live in the Shop tab
+  document.querySelectorAll('#tabsMore .tab[data-catid="other"],#tabsMore .tab[data-catid="panel"]').forEach(t=>t.remove());
+  wtBuildExtraCats();
+  wtBuildHeader(); wtBuildHero(); wtBuildHome(); wtBuildShop();
+  TAB_PAGES.shop='pShop'; TAB_TITLES.shop='Shop';
+  // the checkout bar is shown on the home page and the Shop tab
+  { const fc=document.getElementById('floatingCheckout'); if(fc) document.body.appendChild(fc); }
+   wtBuildFooter(); wtBuildBottomBar(); wtBuildAccountTabs(); wtBuildCheckout();
   webPaintFromPrices();
   const fcb=document.querySelector('#floatingCheckout .btn'); if(fcb) fcb.innerHTML='Checkout '+wtIc('chev');
   const wc=document.getElementById('wcBtn'); if(wc&&!wc.querySelector('.wt-ask')) wc.insertAdjacentHTML('beforeend','<span class="wt-ask">Ask us</span>');
@@ -389,10 +515,25 @@ function webThemeInit(){
     for(let i=UP_AI.length-1;i>=0;i--) if(hid.has(UP_AI[i].id)) UP_AI.splice(i,1);
     if(upCfg.ai&&hid.has(upCfg.ai)) upCfg.ai='';
     drawUpConfigurator(); }catch(e){ console.error(e); }
-  wrap('showPage',wtSyncNav);
+  wrap('showPage',()=>{ wtSyncNav(); wtPlaceResults(); wtShopStick(); });
+  // the "More subscriptions" / "All subscriptions" categories have no card any more: an ad or link to them opens the Shop tab
+  { const sc=window.switchCat, sci=window.showCatalogItem, extra=WT_EXTRA.map(e=>e.id);
+    if(typeof sc==='function') window.switchCat=function(id){
+      if(id==='other'||id==='panel'){ switchTab('shop'); return; }
+      extra.forEach(x=>{ const el=document.getElementById('cat-'+x); if(el) el.style.display='none'; });
+      return sc.apply(this,arguments);
+    };
+    if(typeof sci==='function') window.showCatalogItem=function(catId,itemId){
+      if(catId!=='other'&&catId!=='panel') return sci.apply(this,arguments);
+      const row=document.querySelector('#pShop [data-item-id="'+itemId+'"]'); if(!row) return;
+      setTimeout(()=>{ row.scrollIntoView({behavior:'smooth',block:'center'}); row.classList.add('ad-target'); setTimeout(()=>row.classList.remove('ad-target'),2200); },60);
+    }; }
   wrap('syncBasket',wtSyncCount);
   wrap('webSetUnread',wtSyncUnread);
-  wrap('performSearch',q=>{ const v=String(q||'').trim(); document.body.classList.toggle('wt-searching',!!v); const h=document.getElementById('wtSearch'); if(h&&document.activeElement!==h&&h.value!==String(q||'')) h.value=String(q||''); });
+  wrap('performSearch',q=>{ const v=String(q||'').trim(); document.body.classList.toggle('wt-searching',!!v);
+    ['wtSearch','wtShopSearch'].forEach(id=>{ const h=document.getElementById(id); if(h&&document.activeElement!==h&&h.value!==String(q||'')) h.value=String(q||''); });
+    wtPlaceResults();   // the results of a search on the Shop tab show there; the category names "More/All subscriptions" are not shown
+    document.querySelectorAll('#searchResults .sl').forEach(e=>{ if(/^(more|all) subscriptions$/i.test(e.textContent.trim())) e.style.display='none'; }); });
   const wr=window.webRenderPending;
   if(typeof wr==='function') window.webRenderPending=async function(){ const r=await wr.apply(this,arguments); try{ wtDecorateOrders(); }catch(e){ console.error(e); } return r; };
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
