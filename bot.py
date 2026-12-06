@@ -1878,8 +1878,9 @@ def db_init():
 
 
 def _clear_new_account_start(order_id: int, item_id: str):
-    """🧾 An admin order's new account starts the day it's delivered (owner, 6 Dec 2026): a starting date it still has
-    (saved before that, or details edited to 🆕 New since) is cleared as it's delivered, so it's dated from its delivery."""
+    """🧾 An admin order's new account starts the day @Utdreg_bot registers it (owner, 6 Dec 2026): a starting date it
+    still has (saved before that, or details edited to 🆕 New since) is cleared as @Utdreg_bot delivers it, so it's dated
+    from that delivery. Not for one delivered by hand: its date may be the real one the admin typed (review, 6 Dec)."""
     try:
         conn = sqlite3.connect(DB_PATH)
         start = conn.execute("SELECT start_date FROM orders WHERE id = ? AND source = ? AND start_date IS NOT NULL",
@@ -1913,7 +1914,6 @@ def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, mes
     carrier = db_replacement_for_order(order_id)
     if carrier is not None:
         return apply_replacement(carrier, item_id, message, access)
-    _clear_new_account_start(order_id, item_id)
     when = delivered_at or datetime.utcnow()
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute(
@@ -2224,7 +2224,7 @@ _DELIVERY_START_SQL = "COALESCE((SELECT o_s.start_date FROM orders o_s WHERE o_s
 
 def _sheet_row_for(order_id: int, user_id: int, item_id: str, message: str, access: str = None,
                    delivered_utc: datetime = None, serials: list = None, coworker_name: str = None,
-                   addons=None) -> tuple:
+                   addons=None, start_day=False) -> tuple:
     """(tab, row) for the owner's delivered-subscriptions sheet. iMD goes on the iMD tab with the serial(s) used in H;
     a code delivered from the serials pool also has its serial in H. coworker_name (column I) beats the order's
     coworker; an order by the admin (no Telegram customer) has its customer name/note in L and nothing in K."""
@@ -2237,6 +2237,8 @@ def _sheet_row_for(order_id: int, user_id: int, item_id: str, message: str, acce
     conn.close()
     by_admin = bool(row) and row[1] == ADMIN_ORDER_SOURCE
     start = _parse_start_day(row[4]) if by_admin else None   # 🧾 its starting date: D/E count from it (29 Nov 2026)
+    if start_day is not False:   # the row as it would be with that start (the start-date fix, 6 Dec 2026)
+        start = start_day
     no_customer = by_admin and user_id == ADMIN_ORDER_USER_ID   # 👤 one for a customer has their K/L (24 Nov 2026)
     if coworker_name is None and by_admin:
         coworker_name = row[3] or "Me"
@@ -2270,102 +2272,194 @@ def _queue_sheet_row(order_id: int, user_id: int, item_id: str, message: str, ac
 
 
 # 🧾 New UpToDate accounts of admin orders were dated from the sale's day (owner, 6 Dec 2026): "Correct all Uptodate
-# accounts that were registered recently but the start date is not the date of registration." Once: each such order's
-# start becomes its delivery (registration) day, its sheet row's C/D/E follow (strictly, 'redate'), the admin is told.
+# accounts that were registered recently but the start date is not the date of registration." Once: each such order
+# that @Utdreg_bot registered gets its delivery (registration) day as its start, its sheet row's C/D/E follow
+# (strictly, 'redate'), the admin is told. One delivered by hand may carry the real start the admin typed (an account
+# registered earlier and entered afterwards): never changed, only listed for the admin to check (review, 6 Dec 2026).
 UTD_START_FIX_KEY = "utd_new_start_fix_2026_12_06"
 UTD_START_FIX_FLOOR = "2026-11-29"   # the starting date came in on 29 Nov 2026 (ab80adc): nothing before can have one
+# (order, unit) that the live logs show "delivered for @Utdreg_bot (new N…)": the shop's DB doesn't record who delivered
+UTD_START_FIX_UTDREG = {(787, 793), (788, 794)}
+UTD_START_FIX_CHUNK = 30
+
+
+def _utd_start_fix_entries(conn) -> list:
+    try:
+        return json.loads((conn.execute("SELECT value FROM app_meta WHERE key = ?", (UTD_START_FIX_KEY + ":entries",))
+                           .fetchone() or ["[]"])[0])
+    except ValueError:
+        return []
+
+
+def _utd_start_fix_candidates() -> list:
+    """Admin orders with one UpToDate plan unit delivered as 🆕 new since UTD_START_FIX_FLOOR, not 🗑 deleted, whose
+    start_date isn't their delivery's local day: [{order_id, unit, username, old, new, utdreg, d, single}] or, for one
+    that can't be told apart, {…, skip}."""
+    plans = sorted(UTD_AUTOMATION_ITEMS)
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        orders = conn.execute("SELECT id, start_date FROM orders WHERE source = ? AND start_date IS NOT NULL "
+                              "AND replaces_id IS NULL ORDER BY id", (ADMIN_ORDER_SOURCE,)).fetchall()
+        found = []
+        for oid, start in orders:
+            units = conn.execute(f"SELECT id, item_id, info_json, state FROM fulfilment WHERE order_id = ? AND item_id IN "
+                                 f"({','.join('?' * len(plans))}) ORDER BY id", (oid, *plans)).fetchall()
+            if not units or not any(_unit_account_type(u[2]) == "new" for u in units):
+                continue    # an existing account (renewal) or not UpToDate: the admin's date stays
+            if len(units) == 1 and units[0][3] != "delivered":
+                continue    # not registered yet: @Utdreg_bot's delivery clears its start (http_deliver_unit)
+            e = {"order_id": oid, "unit": units[0][0], "username": "", "old": (start or "")[:10], "new": "", "skip": ""}
+            dels = conn.execute("SELECT id, user_id, item_id, message, delivered_at, access, addons, deleted_at FROM "
+                                "deliveries WHERE order_id = ? AND item_id = ? ORDER BY id", (oid, units[0][1])).fetchall()
+            if len(units) > 1 or len(dels) != 1:
+                e["skip"] = f"{len(units)} UpToDate units / {len(dels)} deliveries: not one per order"
+                found.append(e)
+                continue
+            d = dels[0]
+            if d[7] or d[4][:10] < UTD_START_FIX_FLOOR:
+                continue    # 🗑 deleted, or from before the starting date existed: left alone
+            e["new"] = (datetime.fromisoformat(d[4]) + timedelta(hours=REPORT_UTC_OFFSET)).date().isoformat()
+            if e["new"] == e["old"]:
+                continue
+            e["username"] = dsheet.credentials(d[3] or "")[0]
+            sent = conn.execute("SELECT 1 FROM automation_outbox WHERE fulfilment_id = ? AND sent_at IS NOT NULL",
+                                (e["unit"],)).fetchone() if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_outbox'").fetchone() else None
+            e["utdreg"] = bool(sent) and (oid, e["unit"]) in UTD_START_FIX_UTDREG
+            e["d"] = d
+            e["single"] = len(conn.execute("SELECT id FROM fulfilment WHERE order_id = ?", (oid,)).fetchall()) <= 1
+            found.append(e)
+        return found
+    finally:
+        conn.close()
 
 
 def fix_new_utd_start_dates_once(dry_run: bool = False) -> list:
-    """Admin orders of one UpToDate plan unit delivered as a 🆕 new account since UTD_START_FIX_FLOOR, not deleted,
-    whose start_date isn't their delivery's local day. Returns [{order_id, unit, username, old, new, oid, skip}]
-    (skip: why it was left as it is); dry_run changes nothing and sets no flag."""
+    """The run-once fix. Returns the entries [{order_id, unit, username, old, new, utdreg, oid, skip}]: utdreg ones
+    get start = the delivery's local day and a 'redate' of their sheet row (in one transaction, with their report
+    line); the others are only listed. Each order on its own: one that fails is listed with why and the rest go on.
+    dry_run changes nothing and sets no flag."""
     if not dry_run and db_get_meta(UTD_START_FIX_KEY):
         return []
-    plans = sorted(UTD_AUTOMATION_ITEMS)
-    conn = sqlite3.connect(DB_PATH)
-    orders = conn.execute("SELECT id, start_date FROM orders WHERE source = ? AND start_date IS NOT NULL "
-                          "AND replaces_id IS NULL ORDER BY id", (ADMIN_ORDER_SOURCE,)).fetchall()
-    found = []
-    for oid, start in orders:
-        units = conn.execute(f"SELECT id, item_id, info_json, state FROM fulfilment WHERE order_id = ? AND item_id IN "
-                             f"({','.join('?' * len(plans))}) ORDER BY id", (oid, *plans)).fetchall()
-        if not units or not any(_unit_account_type(u[2]) == "new" for u in units):
-            continue    # an existing account (renewal) or not UpToDate: the admin's date stays
-        e = {"order_id": oid, "unit": units[0][0], "username": "", "old": (start or "")[:10], "new": "", "oid": None,
-             "skip": ""}
-        dels = conn.execute("SELECT id, user_id, item_id, message, delivered_at, access, addons, deleted_at FROM deliveries "
-                            "WHERE order_id = ? AND item_id = ? ORDER BY id", (oid, units[0][1])).fetchall()
-        if len(units) == 1 and units[0][3] != "delivered":
-            continue    # not registered yet: dated from its delivery once it is (start_date stays: told below)
-        if len(units) > 1 or len(dels) != 1:
-            e["skip"] = f"{len(units)} UpToDate units / {len(dels)} deliveries: not one per order, left as it is"
-        elif dels[0][7]:
-            continue    # 🗑 deleted: left alone
-        elif dels[0][4][:10] < UTD_START_FIX_FLOOR:
-            continue
-        if not e["skip"]:
-            d = dels[0]
-            delivered = datetime.fromisoformat(d[4])
-            e["new"] = (delivered + timedelta(hours=REPORT_UTC_OFFSET)).date().isoformat()
-            e["username"] = dsheet.credentials(d[3] or "")[0]
-            if e["new"] == e["old"]:
-                continue
-            e["d"] = d
-            e["single"] = len(conn.execute("SELECT id FROM fulfilment WHERE order_id = ?", (oid,)).fetchall()) <= 1
-        found.append(e)
-    conn.close()
-    for e in found:
-        logger.info("Start-date fix%s: order #%s unit %s (%s): %s → %s%s", " (dry run)" if dry_run else "", e["order_id"],
-                    e["unit"], e["username"] or "-", e["old"], e["new"] or "-", f" skipped: {e['skip']}" if e["skip"] else "")
-        d = e.pop("d", None)
-        single = e.pop("single", False)
-        if dry_run or e["skip"]:
-            continue
-        old_row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], datetime.fromisoformat(d[4]), addons=d[6])[1]
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute("UPDATE orders SET start_date = ? WHERE id = ? AND source = ? AND start_date = ?",
-                     (e["new"], e["order_id"], ADMIN_ORDER_SOURCE, e["old"]))
-        conn.commit()
-        conn.close()
-        tab, row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], datetime.fromisoformat(d[4]), addons=d[6])
-        e["oid"] = dsheet.enqueue_redate(DB_PATH, tab, {
-            "order_id": str(e["order_id"]), "unit": e["unit"], "old_user": e["username"], "single": single,
-            "old_start": e["old"], "new_start": e["new"], "old_c": old_row[2], "set": {"C": row[2], "D": row[3], "E": row[4]}})
+    out = []
+    for e in _utd_start_fix_candidates():
+        d, single = e.pop("d", None), e.pop("single", False)
+        e["oid"] = None
+        logger.info("Start-date fix%s: order #%s unit %s (%s): %s → %s %s", " (dry run)" if dry_run else "",
+                    e["order_id"], e["unit"], e["username"] or "-", e["old"], e["new"] or "-",
+                    f"skipped: {e['skip']}" if e["skip"] else ("@Utdreg_bot" if e.get("utdreg")
+                                                              else "not changed (delivered by hand)"))
+        if not dry_run:
+            try:
+                if e.get("utdreg") and not e["skip"]:
+                    delivered = datetime.fromisoformat(d[4])
+                    old_row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], delivered, addons=d[6])[1]
+                    tab, row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], delivered, addons=d[6],
+                                              start_day=datetime.strptime(e["new"], "%Y-%m-%d").date())
+                    payload = {"order_id": str(e["order_id"]), "unit": e["unit"], "old_user": e["username"],
+                               "single": single, "old_start": e["old"], "new_start": e["new"], "old_c": old_row[2],
+                               "set": {"C": row[2], "D": row[3], "E": row[4]}}
+                else:
+                    tab = payload = None
+                conn = sqlite3.connect(DB_PATH)
+                try:   # the start, its sheet redate and its report line together, or none of them
+                    if payload is not None:
+                        n = conn.execute("UPDATE orders SET start_date = ? WHERE id = ? AND source = ? AND start_date = ?",
+                                         (e["new"], e["order_id"], ADMIN_ORDER_SOURCE, e["old"])).rowcount
+                        if n == 1:
+                            e["oid"] = dsheet.enqueue_redate(DB_PATH, tab, payload, conn=conn)
+                        else:
+                            e["skip"] = "its start changed meanwhile"
+                    entries = [x for x in _utd_start_fix_entries(conn) if x.get("order_id") != e["order_id"]] + [e]
+                    conn.execute("INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                                 "value = excluded.value", (UTD_START_FIX_KEY + ":entries", json.dumps(entries)))
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception as exc:
+                logger.exception("Start-date fix of order #%s failed", e["order_id"])
+                e["skip"], e["oid"] = f"failed ({exc.__class__.__name__}), nothing changed", None
+                try:
+                    conn = sqlite3.connect(DB_PATH)
+                    entries = [x for x in _utd_start_fix_entries(conn) if x.get("order_id") != e["order_id"]] + [e]
+                    conn.execute("INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
+                                 "value = excluded.value", (UTD_START_FIX_KEY + ":entries", json.dumps(entries)))
+                    conn.commit()
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+        out.append(e)
     if not dry_run:
-        db_set_meta(UTD_START_FIX_KEY, json.dumps({"at": datetime.utcnow().isoformat(timespec="seconds"), "fixed": found}))
-    return found
+        db_set_meta(UTD_START_FIX_KEY, datetime.utcnow().isoformat(timespec="seconds"))
+    return out
 
 
-def utd_start_fix_report() -> str:
-    """The admin's message once every queued sheet fix is done (or tried for 15 minutes); '' while waiting or sent."""
-    raw = db_get_meta(UTD_START_FIX_KEY)
-    if not raw or db_get_meta(UTD_START_FIX_KEY + ":told"):
-        return ""
+def utd_start_fix_report() -> list:
+    """The admin's message(s), at most UTD_START_FIX_CHUNK lines each, once every queued sheet fix is done (or tried
+    for 15 minutes); [] while waiting or once all were sent (UTD_START_FIX_KEY:told, set by the sender)."""
+    at = db_get_meta(UTD_START_FIX_KEY)
+    if not at or db_get_meta(UTD_START_FIX_KEY + ":told"):
+        return []
     try:
-        meta = json.loads(raw)
-        fixed, at = meta["fixed"], datetime.fromisoformat(meta["at"])
-    except (ValueError, KeyError, TypeError):
-        return ""
-    waiting = datetime.utcnow() - at < timedelta(minutes=15)
-    lines = []
-    for e in fixed:
+        waiting = datetime.utcnow() - datetime.fromisoformat(at) < timedelta(minutes=15)
+    except ValueError:
+        waiting = False
+    conn = sqlite3.connect(DB_PATH)
+    entries = _utd_start_fix_entries(conn)
+    conn.close()
+    fmt = lambda t: datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y") if t else "-"
+    fixed, hand, other = [], [], []
+    for e in entries:
+        who = e.get("username") or "(no username)"
         if e.get("skip"):
-            lines.append(f"• #{e['order_id']} {e.get('username') or ''}: not changed ({e['skip']})")
+            other.append(f"• #{e['order_id']} {who}: not changed ({e['skip']})")
+        elif not e.get("utdreg"):
+            hand.append(f"• #{e['order_id']} {who}: start {fmt(e['old'])}, delivered {fmt(e['new'])}")
+        else:
+            done, note = dsheet.outbox_result(DB_PATH, e["oid"]) if e.get("oid") else (False, "")
+            if not done and waiting and dsheet.configured():
+                return []
+            sheet = ("yes" if done and note.startswith("row ") else
+                     f"no ({note or ('not sent yet' if dsheet.configured() else 'the sheet is not set up')})")
+            fixed.append(f"• #{e['order_id']} {who}: start {fmt(e['old'])} → {fmt(e['new'])} · sheet fixed: {sheet}")
+    if not entries:
+        return ["🧾 Start dates: every new UpToDate account of an admin order already starts the day it was registered."]
+    parts = []
+    for title, lines in (("🧾 Start dates corrected: a new UpToDate account @Utdreg_bot registered now starts that day "
+                          "(not the sale's day).", fixed),
+                         ("🧾 Start dates not changed (delivered by hand — check the start yourself):", hand),
+                         ("🧾 Start dates not changed:", other)):
+        for i in range(0, len(lines), UTD_START_FIX_CHUNK):
+            parts.append((title if i == 0 else title.rstrip(":.") + " (cont.):") + "\n\n"
+                         + "\n".join(x[:300] for x in lines[i:i + UTD_START_FIX_CHUNK]))
+    return parts
+
+
+async def send_utd_start_fix_report(bot) -> bool:
+    """Sends what utd_start_fix_report has, resuming after the chunks already sent; :told only once all went out. A
+    failed send stops until the next start (no retry every 30 s)."""
+    global _UTD_START_FIX_SEND_FAILED
+    if _UTD_START_FIX_SEND_FAILED:
+        return False
+    parts = utd_start_fix_report()
+    if not parts:
+        return False
+    done = int(db_get_meta(UTD_START_FIX_KEY + ":sent") or 0)
+    for i, text in enumerate(parts):
+        if i < done:
             continue
-        done, note = dsheet.outbox_result(DB_PATH, e["oid"]) if e.get("oid") else (False, "")
-        if not done and waiting and dsheet.configured():
-            return ""
-        sheet = ("yes" if done and note.startswith("row ") else
-                 f"no ({note or ('not sent yet' if dsheet.configured() else 'the sheet is not set up')})")
-        fmt = lambda t: datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y") if t else "-"
-        lines.append(f"• #{e['order_id']} {e.get('username') or '(no username)'}: start {fmt(e['old'])} → "
-                     f"{fmt(e['new'])} · sheet fixed: {sheet}")
+        try:
+            await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text[:4000])
+        except Exception:
+            _UTD_START_FIX_SEND_FAILED = True
+            logger.exception("Start-date fix: couldn't send the admin's message (tried again on the next start)")
+            return False
+        db_set_meta(UTD_START_FIX_KEY + ":sent", str(i + 1))
     db_set_meta(UTD_START_FIX_KEY + ":told", datetime.utcnow().isoformat(timespec="seconds"))
-    if not lines:
-        return "🧾 Start dates: every new UpToDate account of an admin order already starts the day it was registered."
-    return ("🧾 Start dates corrected: a new UpToDate account now starts the day it was registered "
-            "(not the sale's day).\n\n" + "\n".join(lines))
+    return True
+
+
+_UTD_START_FIX_SEND_FAILED = False
 
 
 def backfill_imd_sheet_rows() -> int:
@@ -20575,9 +20669,7 @@ async def sheet_outbox_job(context: ContextTypes.DEFAULT_TYPE):
                      "sheet existed are being added to the iMD tab (pink, oldest first)." if n else
                      "📑 Delivered sheet: no earlier iMD deliveries to add; the iMD tab already has them all.")
     await dsheet.flush(DB_PATH, notify)
-    report = utd_start_fix_report()   # 🧾 the start-date fix of 6 Dec 2026, once its sheet rows are done
-    if report:
-        await notify(report)
+    await send_utd_start_fix_report(context.bot)   # 🧾 the start-date fix of 6 Dec 2026, once its sheet rows are done
 
 
 async def http_admin_edit_delivery(request):
@@ -31246,6 +31338,8 @@ async def http_deliver_unit(request):
         return web.json_response({"error": f"this order is now a {'renewal' if now_kind == 'renew' else 'new account'}, "
                                            f"not a {'renewal' if kind == 'renew' else 'new account'}; nothing was delivered"},
                                  status=409)
+    if kind == "new":   # 🧾 registered by @Utdreg_bot now: an admin order's new account starts today (6 Dec 2026)
+        _clear_new_account_start(order_id, row[3])
     # a new account and a renewal both go out as the ready-made form, filled in; a coworker's order just the login
     # and the app-only remark (owner, 20 Nov 2026)
     # 🧾 an order by the admin registered for a coworker (column I) gets the coworker form too

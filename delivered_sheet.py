@@ -457,24 +457,32 @@ async def _apply_delete(tab: str, payload: dict) -> str:
 # An admin order's new UpToDate account was dated from the sale's day: its row (found like 🗑, never a guess) gets the
 # registration day in D, the expiry from it in E and C as at that registration; only while D still has the old start.
 
-def enqueue_redate(db_path: str, tab: str, payload: dict) -> int:
-    """payload: {order_id, unit, old_user, single, old_start, new_start (YYYY-MM-DD), old_c, set: {C, D, E}}."""
-    conn = sqlite3.connect(db_path)
+def enqueue_redate(db_path: str, tab: str, payload: dict, conn=None) -> int:
+    """payload: {order_id, unit, old_user, single, old_start, new_start (YYYY-MM-DD), old_c, set: {C, D, E}}. With
+    conn: inside the caller's transaction (committed by it)."""
+    own = conn is None
+    conn = conn or sqlite3.connect(db_path)
     cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('redate', ?, ?, ?)",
                        (tab, json.dumps(payload), datetime.utcnow().isoformat(timespec="seconds")))
-    conn.commit()
-    conn.close()
+    if own:
+        conn.commit()
+        conn.close()
     return cur.lastrowid
 
 
 async def _apply_redate(tab: str, payload: dict) -> str:
     """'row n: …' when written (or already right); anything else says why nothing was written."""
     rows = await read_tab(tab)
-    order = payload.get("order_id")
-    hit, why = _find_order_row(rows, order, payload.get("old_user"), payload.get("old_user") or "",
-                               strict=True, single=bool(payload.get("single")))
-    if hit is None:
-        return why
+    order, user = str(payload.get("order_id") or ""), (payload.get("old_user") or "").strip().lower()
+    cell = lambda r, i: (r[i] if len(r) > i else "").strip()
+    # only the row with this order in J and (when known) this username in F; no fallback (review, 6 Dec 2026)
+    hits = [i for i, r in enumerate(rows) if i > 0 and order and cell(r, 9) == order
+            and (not user or cell(r, 5).lower() == user)]
+    if len(hits) != 1:
+        return (f"order #{order} isn't in the sheet" + (f" with the username {payload.get('old_user')}" if user else "")
+                if not hits else f"order #{order} is in the sheet {len(hits)} times (rows "
+                + ", ".join(str(i + 1) for i in hits[:6]) + ")")
+    hit = hits[0]
     row, n, sets = clean_cells(rows[hit]), hit + 1, dict(payload.get("set") or {})
     have = parse_sheet_date(row[3])
     new = datetime.strptime(payload["new_start"], "%Y-%m-%d").date()
