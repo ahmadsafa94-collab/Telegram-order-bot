@@ -1595,7 +1595,7 @@ const LOGOS = {
   paysend: 'img/pay-paysend.jpg',
   revolut: 'img/pay-revolut.jpg',
   taptap: 'img/pay-taptap.png',
-  remitly: 'img/pay-remitly.jpg',   // website only (6 Dec 2026)
+  remitly: 'img/pay-remitly.jpg',   // Mini App and website (6 Dec 2026)
   adAmboss2026: 'img/ad-amboss-2026.jpg',
   adMksap: 'img/ad-mksap.jpg',
   adMedicToolkit: 'img/ad-medic-toolkit.jpg',
@@ -1732,7 +1732,7 @@ const USA_APPS={
     4. Mobile: <span class="mono">0096181666579</span><br>
     5. Name: <strong>Ahmad Safa</strong> · DOB: <strong>17/09/1994</strong><br>
     6. Purpose: <strong>Educational / Personal</strong><br>
-    Screenshot the receipt`,
+    Screenshot the receipt<br><span style="color:#dc2626;font-weight:700">⚠️ Make sure to do the payment as mobile money, not cash pickup, if you have the option to choose.</span>`,
   'Paysend':`
     <strong>📲 Paysend</strong><br>
     1. Open Paysend app or website<br>
@@ -1741,16 +1741,17 @@ const USA_APPS={
     4. Mobile: <span class="mono">0096181666579</span><br>
     5. Name: <strong>Ahmad Safa</strong> · DOB: <strong>17/09/1994</strong><br>
     6. Purpose: <strong>Educational / Personal</strong><br>
-    Screenshot the receipt`,
+    Screenshot the receipt<br><span style="color:#dc2626;font-weight:700">⚠️ Make sure to do the payment as mobile money, not cash pickup, if you have the option to choose.</span>`,
   'Remitly':`
     <strong>📲 Remitly</strong><br>
     1. Open Remitly app or <a href="https://remitly.com" target="_blank" style="color:var(--teal2)">remitly.com</a><br>
     2. Send to: <strong>Lebanon</strong><br>
     3. Delivery: <strong>Purpl mobile wallet</strong><br>
     4. Mobile: <span class="mono">0096181666579</span><br>
-    5. Name: <strong>Ahmad Safa</strong> · DOB: <strong>17/09/1994</strong><br>
-    6. Purpose: <strong>Educational / Personal</strong><br>
-    Screenshot the receipt`,
+    5. Legal name: <strong>Ahmad Safa</strong><br>
+    6. Date of Birth: <strong>17/09/1994</strong><br>
+    7. Purpose: <strong>Educational / Personal</strong><br>
+    Screenshot the receipt<br><span style="color:#dc2626;font-weight:700">⚠️ Make sure to do the payment as mobile money, not cash pickup, if you have the option to choose.</span>`,
   'Revolut':`
     <strong>💳 Revolut Card Transfer</strong><br>
     1. Revolut → Payments → Send → By card<br>
@@ -4931,7 +4932,7 @@ function buildPaymentPage(){
    {id:'app:Paysend',ico:'📨',img:LOGOS.paysend,lbl:'Paysend',sub:'Money transfer'},
    {id:'app:Revolut',ico:'🔄',img:LOGOS.revolut,lbl:'Revolut',sub:'Card transfer'},
    {id:'app:TapTap Send',ico:'📲',img:LOGOS.taptap,lbl:'TapTap Send',sub:'Money transfer'},
-   ...(WEB_MODE?[{id:'app:Remitly',ico:'📲',img:LOGOS.remitly,lbl:'Remitly',sub:'Money transfer'}]:[]),   // 🌐 website only (owner, 6 Dec 2026)
+   {id:'app:Remitly',ico:'📲',img:LOGOS.remitly,lbl:'Remitly',sub:'Money transfer'},   // Mini App too (owner, 6 Dec 2026)
    ...((appliedCreditsFlag||IS_COWORKER)?[]:[{id:'credits',ico:'🎁',lbl:'My Credits',sub:'Use earned credits'}]),
   ].filter(m=>!WEB_MODE||(m.id!=='stars'&&m.id!=='credits')).forEach(m=>{   // 🌐 no Stars, no credits on the website
     const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;

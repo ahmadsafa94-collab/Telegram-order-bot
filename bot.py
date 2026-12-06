@@ -1238,6 +1238,17 @@ _RIA_PAYSEND_REMITLY_TEXT = (
     "7- Purpose: Educational/Personal\n"
     "8- Date of Birth: 17/09/1994"
 )
+# owner, 6 Dec 2026: mobile money, not cash pickup (Ria, Paysend, Remitly); Remitly asks for the legal name
+_MOBILE_MONEY_NOTE = "\n\n🔴 Make sure to do the payment as mobile money, not cash pickup, if you have the option to choose."
+_REMITLY_TEXT = (
+    "1- Enter the Remitly app/website\n"
+    "2- Send to Country: Lebanon\n"
+    "3- Choose \"Purpl\" (mobile wallet)\n"
+    "4- Enter the Mobile Number `0096181666579`\n"
+    "5- Legal name: Ahmad Safa\n"
+    "6- Date of Birth: 17/09/1994\n"
+    "7- Purpose: Educational/Personal"
+)
 
 USA_APP_INSTRUCTIONS = {
     "TapTap Send": (
@@ -1251,9 +1262,9 @@ USA_APP_INSTRUCTIONS = {
         "Last Name: Safa\n"
         "Year of Birth: 1994"
     ),
-    "Ria": _RIA_PAYSEND_REMITLY_TEXT,
-    "Paysend": _RIA_PAYSEND_REMITLY_TEXT,
-    "Remitly": _RIA_PAYSEND_REMITLY_TEXT,
+    "Ria": _RIA_PAYSEND_REMITLY_TEXT + _MOBILE_MONEY_NOTE,
+    "Paysend": _RIA_PAYSEND_REMITLY_TEXT + _MOBILE_MONEY_NOTE,
+    "Remitly": _REMITLY_TEXT + _MOBILE_MONEY_NOTE,
     "Revolut": LOCAL_PAYMENT_INSTRUCTIONS["Europe"],
 }
 
@@ -7987,6 +7998,7 @@ def checkout_view(order_id: int):
         [InlineKeyboardButton("📨 Paysend", callback_data=f"usa_app:{order_id}:Paysend")],
         [InlineKeyboardButton("🔄 Revolut", callback_data=f"usa_app:{order_id}:Revolut")],
         [InlineKeyboardButton("📲 TapTap Send", callback_data=f"usa_app:{order_id}:TapTap Send")],
+        [InlineKeyboardButton("📲 Remitly", callback_data=f"usa_app:{order_id}:Remitly")],   # owner, 6 Dec 2026
         [InlineKeyboardButton("── 💱 Pay in your own currency ──", callback_data="noop")],
     ]
     for i in range(0, len(LOCAL_PAYMENT_COUNTRIES), 2):
@@ -16160,8 +16172,8 @@ WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_a
                               "mtk_3m", "mtk_6m", "mtk_1y"})   # Medical Toolkit: Telegram only for now
 # Every manual method of the Mini App except Telegram Stars (and credits / pay-later, which aren't for web customers):
 # card, crypto, the money-transfer apps and every local transfer.
-# Remitly too (owner, 6 Dec 2026): a shop method (USA_PAYMENT_APPS) that the website had left out; on the website only,
-# the Mini App's grid is unchanged.
+# Remitly too (owner, 6 Dec 2026): a shop method (USA_PAYMENT_APPS) that the website had left out; the Mini App and the
+# bot's checkout offer it as an international method too.
 WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Paysend", "Remitly", "Revolut", "TapTap Send",
                                  "USA"} | set(LOCAL_PAYMENT_INSTRUCTIONS))
 WEB_MAX_UNPAID_ORDERS = 3          # open web orders not paid yet (awaiting payment / receipt) per account
@@ -17777,8 +17789,7 @@ LOCAL_PAYMENT_METHOD_LABELS = {
 }
 
 # Keep in sync with the international buttons in the checkout keyboard
-# (the "Pay using international methods" section). Remitly is the one exception: the bot offers it under USA, the
-# website's checkout as its own tile (6 Dec 2026).
+# (the "Pay using international methods" section), Remitly included (6 Dec 2026).
 INTERNATIONAL_PAYMENT_METHODS = [
     "Telegram Stars",
     "Visa/Mastercard (card payment link)",
