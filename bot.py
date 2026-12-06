@@ -30,6 +30,7 @@ DB needed to get started.
 
 import asyncio
 import csv
+import gzip
 import hashlib
 import hmac
 import io
@@ -17970,8 +17971,48 @@ def _web_head_tags() -> str:
 
 
 _WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.js",   # website only, put in <head>
+                    "web_legal.js",                    # Terms, Privacy, Refunds texts (web audit C, 6 Dec 2026)
                     "web_theme.css", "web_theme.js",   # design D (2 Dec 2026), last so its styles win
                     "web_help.css", "web_help.js")   # Help's 🆘 UpToDate / iMD login rows (6 Dec 2026), after design D
+
+# Web audit C (owner, 6 Dec 2026): the Mini App's admin- and coworker-only sheets, which the website can never open
+# (its shop data never carries adm/cwid, _web_shop_data; PREVIEW_CW needs a link's query, which the website ignores),
+# are left out of the website's copy of index.html. Every element id inside them is used only by the admin functions
+# that open them (checked by web_audit_c_test.py); index.html itself is unchanged.
+_WEB_STRIP_OVERLAYS = ("cwPriceOverlay", "addSubOverlay", "delOverlay", "aoOverlay", "reaskOverlay", "noteOverlay",
+                       "bookOverlay", "atkOverlay", "bkOverlay", "admOverlay", "sheetOverlay", "sheetFormOverlay",
+                       "serOverlay", "cwmOverlay", "cwMarginOverlay", "trOverlay")
+_WEB_TITLE = "Medic Accounts — UpToDate, AMBOSS, iMD subscriptions"   # ≤ 60 characters (web audit C)
+
+
+def _web_strip_admin(page: str) -> str:
+    """The website's copy of the page without the sheets in _WEB_STRIP_OVERLAYS (each a balanced <div> block)."""
+    for oid in _WEB_STRIP_OVERLAYS:
+        start = page.find(f'<div class="overlay" id="{oid}"')
+        if start < 0:
+            continue
+        depth, end = 0, -1
+        for m in re.finditer(r"<div\b|</div>", page[start:]):
+            depth += 1 if m.group(0) == "<div" else -1
+            if depth == 0:
+                end = start + m.end()
+                break
+        if end > start:
+            page = page[:start] + page[end:].lstrip("\n")
+    return page
+
+
+def _web_json_ld() -> str:
+    """Organization + WebSite structured data: only what is true and public (name, address, logo, contact links)."""
+    site, cfg = _web_site_url(), _web_config()
+    same = [u for u in ((cfg.get("telegram") or ""), ("https://wa.me/" + cfg["whatsapp"]) if cfg.get("whatsapp") else "")
+            if u]
+    data = [{"@context": "https://schema.org", "@type": "Organization", "name": _WEB_BRAND, "url": site + "/",
+             "logo": site + "/img/favicon-180.png", **({"sameAs": same} if same else {})},
+            {"@context": "https://schema.org", "@type": "WebSite", "name": _WEB_BRAND, "url": site + "/"}]
+    raw = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    return f'<script type="application/ld+json">{raw}</script>\n'
+
 
 
 # The website's loading header (owner, 6 Dec 2026): design D's brand (the gold square and "Medic Accounts") drawn by
@@ -18008,6 +18049,8 @@ def _web_page_html() -> str:
         with open(path, encoding="utf-8") as fh:
             page = fh.read()
         page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
+        page = _web_strip_admin(page)
+        page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
         safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
         # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
         # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
@@ -18034,11 +18077,14 @@ def _web_page_html() -> str:
                     code = fh.read().replace("</" + tag, "<\\/" + tag)
                 block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
 
+        block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
         page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
         page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
-        page = re.sub(r"<title>[^<]*</title>", "<title>" + _WEB_BRAND + "</title>", page, count=1)
+        page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
         page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
-        _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(page.encode()).hexdigest()[:32] + '"')
+        body = page.encode()
+        _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(body).hexdigest()[:32] + '"',
+                               gz=gzip.compress(body, 9))   # served gzipped when the browser accepts it (web audit C)
     return _WEB_PAGE_CACHE["html"]
 
 
@@ -18058,11 +18104,89 @@ async def http_site_index(request):
     if request.method not in ("GET", "HEAD"):
         raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
     html = _web_page_html()
-    etag = _WEB_PAGE_CACHE["etag"]
+    gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
+    etag = _WEB_PAGE_CACHE["etag"][:-1] + ('-gz"' if gz else '"')   # one ETag per encoding
+    headers = {**_WEB_PAGE_HEADERS, "ETag": etag, "Vary": "Accept-Encoding"}
     if request.headers.get("If-None-Match") == etag:
-        return web.Response(status=304, headers={**_WEB_PAGE_HEADERS, "ETag": etag})
-    return web.Response(text=html, content_type="text/html", charset="utf-8",
-                        headers={**_WEB_PAGE_HEADERS, "ETag": etag})
+        return web.Response(status=304, headers=headers)
+    if gz:
+        return web.Response(body=_WEB_PAGE_CACHE["gz"], content_type="text/html", charset="utf-8",
+                            headers={**headers, "Content-Encoding": "gzip"})
+    return web.Response(text=html, content_type="text/html", charset="utf-8", headers=headers)
+
+
+def _web_on_site_host(request) -> bool:
+    """robots.txt and sitemap.xml only on the website's own host (and www.), not on the bot's Railway address."""
+    from urllib.parse import urlsplit
+    site = (urlsplit(_web_site_url()).hostname or "").lower()
+    host = (request.host or "").split(":")[0].lower()
+    return bool(site) and host in (site, "www." + site)
+
+
+async def http_site_robots(request):
+    from aiohttp import web
+    if not _web_enabled() or not _web_on_site_host(request) or request.method not in ("GET", "HEAD"):
+        raise web.HTTPNotFound()
+    site = _web_site_url()
+    return web.Response(text=f"User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: {site}/sitemap.xml\n",
+                        content_type="text/plain", headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def http_site_sitemap(request):
+    from aiohttp import web
+    if not _web_enabled() or not _web_on_site_host(request) or request.method not in ("GET", "HEAD"):
+        raise web.HTTPNotFound()
+    site = _web_site_url()
+    # the site is one page: its #links (#terms, #privacy …) are the same URL for search engines
+    body = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{site}/</loc></url></urlset>\n")
+    return web.Response(text=body, content_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
+_WEB_404_CACHE: dict = {}
+
+
+def _web_404_html() -> str:
+    """The website's "Page not found": the brand header, one line and a button back to the shop (no script)."""
+    if "html" not in _WEB_404_CACHE:
+        mark = ('<svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true"><rect width="32" height="32" rx="9" '
+                'fill="#E8C46A"/><path d="M13 8.5h6v4.5h4.5v6H19v4.5h-6V19H8.5v-6H13z" fill="#073b2f"/></svg>')
+        _WEB_404_CACHE["html"] = (
+            '<!doctype html><html lang="en"><head><meta charset="UTF-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>Page not found · {_WEB_BRAND}</title><meta name="robots" content="noindex">'
+            '<link rel="icon" type="image/svg+xml" href="/img/favicon.svg"><style>'
+            "body{margin:0;background:#fbf7ef;color:#13261e;font:16px/1.5 Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif}"
+            "header{background:#05241d;border-bottom:1px solid rgba(255,255,255,.08)}"
+            ".in{max-width:1200px;margin:0 auto;padding:0 16px;height:64px;display:flex;align-items:center;gap:10px}"
+            "header a{display:flex;align-items:center;gap:10px;color:#fff;text-decoration:none;font-size:19px;letter-spacing:-.02em}"
+            "header b{font-weight:800}main{max-width:560px;margin:0 auto;padding:72px 16px;text-align:center}"
+            "h1{font-size:30px;margin:0 0 8px;letter-spacing:-.02em}p{color:#4b5b53;margin:0 0 26px}"
+            ".go{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 26px;border-radius:999px;"
+            "background:linear-gradient(135deg,#f3d78a,#e3b85a);color:#1d1a0f;font-weight:700;text-decoration:none}"
+            f'</style></head><body><header><div class="in"><a href="/">{mark}<span>Medic<b>Accounts</b></span></a></div>'
+            '</header><main><h1>Page not found</h1><p>The page you were looking for doesn\'t exist or has moved.</p>'
+            '<a class="go" href="/">Back to the shop</a></main></body></html>')
+    return _WEB_404_CACHE["html"]
+
+
+def _web_404_middleware():
+    """Unknown paths on the website get a real "Page not found" page (GET/HEAD, not /api/ or /img/); the API's own
+    404s and everything while the website is off stay as before."""
+    from aiohttp import web
+
+    @web.middleware
+    async def mw(request, handler):
+        try:
+            return await handler(request)
+        except web.HTTPNotFound:
+            path = request.path or "/"
+            if (request.method in ("GET", "HEAD") and _web_enabled() and not path.startswith(("/api/", "/img/"))
+                    and path not in ("/api", "/favicon.ico", "/robots.txt", "/sitemap.xml")):
+                return web.Response(status=404, text=_web_404_html(), content_type="text/html", charset="utf-8",
+                                    headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+            raise
+    return mw
 
 
 async def http_site_favicon(request):
@@ -18089,7 +18213,8 @@ async def http_site_img(request):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name) or ext not in _WEB_IMG_TYPES or \
             not os.path.isfile(path):
         raise web.HTTPNotFound()
-    return web.FileResponse(path, headers={"Cache-Control": "public, max-age=86400", "Content-Type": _WEB_IMG_TYPES[ext],
+    return web.FileResponse(path, headers={"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
+                                           "Content-Type": _WEB_IMG_TYPES[ext],
                                            "X-Content-Type-Options": "nosniff"})
 
 
@@ -23252,7 +23377,7 @@ def build_api_app(application):
 
     # Larger body limit than aiohttp's 1 MB default: /api/submit_receipt
     # carries up to 5 base64 receipts of 10 MB each.
-    api_app = web.Application(client_max_size=70 * 1024 * 1024)
+    api_app = web.Application(client_max_size=70 * 1024 * 1024, middlewares=[_web_404_middleware()])
     # The reply-bot endpoints need the bot itself (to post receipts and run
     # the approval flow).
     api_app["application"] = application
@@ -23390,6 +23515,8 @@ def build_api_app(application):
     api_app.router.add_route("*", "/", http_site_index)
     api_app.router.add_route("*", "/img/{name}", http_site_img)
     api_app.router.add_route("*", "/favicon.ico", http_site_favicon)   # browsers ask for it by themselves (6 Dec 2026)
+    api_app.router.add_route("*", "/robots.txt", http_site_robots)      # web audit C: the website's host only
+    api_app.router.add_route("*", "/sitemap.xml", http_site_sitemap)
     return api_app
 
 

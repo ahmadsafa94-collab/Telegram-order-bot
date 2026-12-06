@@ -749,3 +749,60 @@ html.web .wt-file{display:flex;align-items:center;gap:10px;min-height:44px;paddi
 html.web .wt-file .wt-ic{flex:none;width:18px;height:18px;color:#0f6b4f}
 html.web .wt-file-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html.web .wt-file-x{flex:none;min-height:40px;min-width:44px;padding:0 12px;border:0;border-radius:11px;background:#fdecec;color:#b91c1c;font:inherit;font-weight:650;cursor:pointer}
+/* ══ Web audit C (owner, 6 Dec 2026) ══ */
+/* C6: every sheet has a visible ×, kept in view while the sheet scrolls */
+html.web .sheet>.wt-x{position:sticky;top:6px;z-index:3;display:flex;align-items:center;justify-content:center;width:44px;height:44px;margin:6px 8px -50px auto;
+  border:0;border-radius:14px;background:rgba(19,38,30,.06);color:var(--d-ink,#13261e);cursor:pointer}
+html.web .sheet>.wt-x:hover{background:rgba(19,38,30,.12)}
+html.web .sheet>.wt-x:focus-visible{outline:3px solid var(--d-em,#0f6b4f);outline-offset:2px}
+html.web .sheet>.wt-x svg{width:20px;height:20px}
+html.web .sheet .sheet-title{padding-right:60px}
+html.web .sheet:focus{outline:none}
+/* C6: tap targets of at least 44 px */
+html.web .wt-qchip{min-height:44px}
+html.web .wt-foot-col button{min-height:44px}
+html.web #basketItems .qs-btn{width:44px;height:44px}
+html.web #basketItems .rm{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+html.web .pdtl .copyable{display:inline-flex;align-items:center;min-height:44px;cursor:pointer}
+/* C6: the chat header's subtitle wraps instead of being cut */
+html.web .wc-ht span{white-space:normal;overflow:visible;text-overflow:clip}
+/* C5: the My subscriptions tab counts are neutral (red stays for unread things only) */
+html.web #pPending .wt-subtabs .wt-tcount{background:rgba(19,38,30,.08);color:var(--d-ink2,#4b5b53)}
+html.web #pPending .wt-subtabs button[aria-selected="true"] .wt-tcount{background:rgba(15,107,79,.14);color:var(--d-em,#0f6b4f)}
+/* C1: phones: the order summary at the top of Payment */
+html.web .wt-paysum{display:none}
+@media (max-width:640px){
+  html.web .wt-paysum{display:block;position:relative;margin:0 0 14px;padding:14px 16px 12px;border-radius:18px;background:var(--d-card,#fff);box-shadow:var(--d-sh);color:var(--d-ink,#13261e)}
+  html.web .wt-paysum-h,html.web .wt-paysum summary{font-weight:750;font-size:15px;padding-right:86px;min-height:28px;line-height:28px;cursor:pointer}
+  html.web .wt-paysum ul{list-style:none;margin:8px 0 0;padding:0;font-size:13.5px;color:var(--d-ink2,#4b5b53)}
+  html.web .wt-paysum li{display:flex;justify-content:space-between;gap:12px;padding:3px 0}
+  html.web .wt-paysum .wt-ps-n{min-width:0;overflow-wrap:anywhere}
+  html.web .wt-paysum .wt-ps-p{flex:none;font-weight:650;color:var(--d-ink,#13261e)}
+  html.web .wt-paysum-t{display:flex;justify-content:space-between;margin-top:8px;padding-top:8px;border-top:1px solid var(--d-line,#e3e8e5);font-size:15px}
+  html.web .wt-paysum-ch{position:absolute;top:6px;right:8px;min-height:44px;min-width:44px;padding:0 12px;border:0;background:none;color:var(--d-em,#0f6b4f);font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}
+}
+/* C2: the legal sheet */
+html.web .wt-legal{max-width:760px;margin:0 auto}
+html.web .wt-legal-body{padding:0 20px 24px;color:var(--d-ink2,#4b5b53);font-size:14.5px;line-height:1.6}
+html.web .wt-legal-body h3{margin:18px 0 6px;font-size:16px;color:var(--d-ink,#13261e)}
+html.web .wt-legal-body p{margin:0 0 10px}
+html.web .wt-legal-up{font-size:12.5px;color:var(--d-ink3,#6b7a72)}
+html.web .wt-legal-contact{margin:14px 0}
+html.web .wt-legal-nav{display:flex;flex-wrap:wrap;gap:6px 16px}
+html.web .wt-legal-nav button{min-height:44px;border:0;background:none;padding:0;font:inherit;font-weight:650;color:var(--d-em,#0f6b4f);text-decoration:underline;cursor:pointer}
+/* C4: nothing found → ask us */
+html.web .wt-ask-us{display:flex;flex-direction:column;gap:4px;align-items:center;margin-top:14px;color:var(--d-ink2,#4b5b53)}
+html.web .wt-ask-us b{color:var(--d-ink,#13261e);font-size:16px}
+html.web .wt-ask-row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px}
+html.web .wt-ask-btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;font-weight:700;text-decoration:none;color:#fff}
+html.web .wt-ask-btn svg{width:20px;height:20px}
+html.web .wt-ask-wa{background:#1f9d55}
+html.web .wt-ask-tg{background:#1d8fc9}
+/* C4: computers: the search and the chips above the banner */
+html.web .wt-find-top{display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:28px;padding-bottom:6px}
+html.web .wt-find-top .wt-search{width:min(720px,100%);margin:0}
+html.web .wt-find-top .wt-qchips{justify-content:center;margin:0}
+/* C6: the banner's picture is never cut at tablet widths */
+@media (min-width:641px) and (max-width:899px){html.web .wt-ad-img img{object-fit:contain;background:#fff}}
+html.web .wt-legal-contact a,html.web .wt-legal-contact a *{color:#fff}
+@media (min-width:900px){html.web body.wc-open #wcBtn{display:none}}   /* the panel has its own ×; no pill half under it */

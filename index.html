@@ -1809,7 +1809,7 @@ async function fetchPromo(){
   try{ const r=await fetch((API_BASE||BOT_API_DEFAULT)+'/api/promo'); const d=await r.json(); if(d && 'promo' in d) PROMO_LIVE=d.promo||null; }catch(e){}
   if(WEB_MODE&&window.webPaintFromPrices){ try{ webPaintFromPrices(); }catch(e){} }   // 🌐 "From $X" follows a promo (web_theme.js)
 }
-setTimeout(fetchPromo,0);
+if(WEB_MODE&&PROMO_FETCHED!==undefined) PROMO_LIVE=PROMO_FETCHED; else setTimeout(fetchPromo,0);   // 🌐 asked once at load (web audit C)
 function showPromoNote(text){
   const old=document.getElementById('promoEndNote'); if(old) old.remove();
   if(!text) return;
@@ -5425,12 +5425,12 @@ if (/^rereg\d+$/.test(_qs.get('open') || '')) {
 if (/^edit\d+$/.test(_qs.get('open') || '')) {
   try { openEdit(Number(_qs.get('open').slice(4))); } catch(e) {}
 }
-document.getElementById('landingImg').src=LOGOS.landing;
+if(!WEB_MODE) document.getElementById('landingImg').src=LOGOS.landing;   // 🌐 the website never shows it (web audit C)
 // The moving picture replaces the still one once it actually plays (a blob: URL, which iOS plays where a data: URL
 // may not); if autoplay is blocked (e.g. battery saver) the still picture just stays.
 (function(){
   const vid=document.getElementById('landingVid'), img=document.getElementById('landingImg');
-  if(!vid||!LOGOS.landingAnim) return;
+  if(!vid||!LOGOS.landingAnim||WEB_MODE) return;
   vid.poster=LOGOS.landing;
   fetch(LOGOS.landingAnim).then(r=>r.blob()).then(b=>{
     vid.src=URL.createObjectURL(b);

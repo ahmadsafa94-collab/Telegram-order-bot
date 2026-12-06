@@ -126,7 +126,7 @@ function webPaintFromPrices(){
     const best=webFromItem(cat), s=t.querySelector('.w-from'), c=t.querySelector('.wt-cat-count');
     const info=WT_CAT[t.dataset.catid]||{n:'plans'};
     if(s){ s.innerHTML=best?'From <b>'+webMoney(best.price)+'</b>':''; s.hidden=!best; }
-    if(c) c.innerHTML=best?(best.count>1?best.count+' '+info.n:'See plans')+wtIc('chev'):'';
+    if(c) c.innerHTML=best?'See plans'+wtIc('chev'):'';   // the same on every card (web audit C)
   });
   document.querySelectorAll('[data-wt-from]').forEach(e=>{
     const best=webFromItem(wtCat(e.dataset.wtFrom)||{});
@@ -732,7 +732,7 @@ async function wtMsgShow(tab){
     if(!items.length){ b.innerHTML='<div class="empty-sheet"><div class="eico">📢</div>No announcements yet.</div>'; return; }
     b.textContent='';
     items.forEach(a=>{ const c=wtEl('<article class="wt-msg"><div class="wt-msg-top"><span class="wt-msg-at"></span>'+(a.new?'<span class="wt-msg-new">New</span>':'')+'</div><div class="wt-msg-tx"></div></article>');
-      c.querySelector('.wt-msg-at').textContent=String(a.date||''); c.querySelector('.wt-msg-tx').textContent=String(a.body||''); b.appendChild(c); });
+      c.querySelector('.wt-msg-at').textContent=String(a.date||''); c.querySelector('.wt-msg-tx').textContent=wtName(a.body); b.appendChild(c); });
     return;
   }
   const d=await webApi('GET','inbox');
@@ -746,9 +746,9 @@ async function wtMsgShow(tab){
   list.forEach(m=>{
     const c=wtEl('<article class="wt-msg web-msg'+(m.read?'':' wt-unread')+'"><div class="wt-msg-top">'+(m.email?'<span class="wt-msg-tag">'+wtIc('mail')+'Email</span>':'')
       +'<span class="wt-msg-at"></span></div>'+(m.subject?'<b class="wt-msg-sub"></b>':'')+'<div class="wt-msg-tx wm-tx"></div></article>');
-    c.querySelector('.wt-msg-at').textContent=String(m.at||'').replace('T',' ').slice(0,16)+' UTC'+(m.order_id?' · Order #'+(+m.order_id):'')+(m.edited?' · edited':'');
-    if(m.subject) c.querySelector('.wt-msg-sub').textContent=String(m.subject);
-    c.querySelector('.wt-msg-tx').textContent=String(m.text||'');
+    c.querySelector('.wt-msg-at').textContent=wtLocalTime(m.at)+(m.order_id?' · Order #'+(+m.order_id):'')+(m.edited?' · edited':'');
+    if(m.subject) c.querySelector('.wt-msg-sub').textContent=wtName(m.subject);
+    c.querySelector('.wt-msg-tx').textContent=wtName(m.text);
     b.appendChild(c);
   });
   if(list.some(m=>!m.read)){ const r=await webApi('POST','inbox_read',{all:true}); if(r.ok) webSetUnread(r.unread||0); }
@@ -879,6 +879,7 @@ function webThemeInit(){
     document.querySelectorAll('#searchResults .sl').forEach(e=>{ if(/^(more|all) subscriptions$/i.test(e.textContent.trim())) e.style.display='none'; }); });
   window.webRenderPending=wtRenderSubs;   // My subscriptions: two tabs (owner, 6 Dec 2026)
   wtAuditInit();   // web audit A (owner, 6 Dec 2026): sessions, saved cart and checkout, Back button, chat button, Pay screen
+  wtAuditCInit();  // web audit C (owner, 6 Dec 2026): checkout summary, legal pages, search, names, accessibility
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
   document.addEventListener('click',e=>{ const m=document.querySelector('.wt-mnav[open]'); if(m&&!m.contains(e.target)) m.open=false; });
 }
@@ -1115,4 +1116,169 @@ function wtAuditInit(){
   { const si=document.getElementById('searchInput'); if(si) si.placeholder='Search subscriptions'; }
   wtChatDock(); window.addEventListener('resize',wtChatDock);
   setTimeout(wtNavInit,0);
+}
+// ══ Web audit C (owner, 6 Dec 2026) ══════════════════════════════════════════════════════════════════════════════
+// C5. One name per product wherever a customer reads it on the website (display only: orders, the bot and the admin
+// keep theirs).
+const WT_NAME_FIX=[[/\b(?:Uptodate|UPTODATE|Up[ -]?To[ -]?Date|Up[ -]to[ -]date)\b/g,'UpToDate'],[/\b(?:Amboss|AMboss)\b/g,'AMBOSS'],
+  [/\b(?:Boardvitals|BOARDVITALS|Board ?Vitals|Board vitals)\b/g,'BoardVitals'],[/\b(?:Mksap|MkSAP)\b/g,'MKSAP'],[/\b(?:IMD|Imd)\b/g,'iMD']];
+function wtName(t){ let s=String(t==null?'':t); WT_NAME_FIX.forEach(([re,to])=>{ s=s.replace(re,to); }); return s; }
+function wtNameDom(root){
+  if(!root) return;
+  const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentElement&&n.parentElement.closest('code,pre,input,textarea,script,style,.wt-field')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+  const list=[]; while(w.nextNode()) list.push(w.currentNode);
+  list.forEach(n=>{ const v=wtName(n.nodeValue); if(v!==n.nodeValue) n.nodeValue=v; });
+}
+function wtNameData(){
+  try{ Object.values(IMAP).forEach(it=>{ if(it.name) it.name=wtName(it.name); if(it.fullname) it.fullname=wtName(it.fullname); }); }catch(e){}
+  try{ CATALOG.forEach(c=>{ if(c.name) c.name=wtName(c.name); }); }catch(e){}
+  try{ Object.keys(cart).forEach(id=>{ cart[id].name=wtName(cart[id].name); }); }catch(e){}
+}
+function wtLocalTime(at){   // the visitor's own time (the server's are UTC)
+  const raw=String(at||''); if(!raw) return '';
+  const d=new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw)?raw:raw.replace(' ','T')+'Z');
+  if(isNaN(d)) return raw.replace('T',' ').slice(0,16);
+  try{ return d.toLocaleString(undefined,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return d.toString().slice(0,21); }
+}
+// C2. Terms, Privacy, Refunds (texts in web_legal.js): one sheet, deep links #terms, #privacy, #refunds.
+function wtOpenLegal(kind){
+  const L=typeof WEB_LEGAL!=='undefined'&&WEB_LEGAL[kind]; if(!L) return;
+  let o=document.getElementById('wtLegalOverlay');
+  if(!o){ o=wtEl('<div class="overlay" id="wtLegalOverlay" onclick="if(event.target===this)wtCloseLegal()"><div class="sheet wt-legal" role="dialog" aria-labelledby="wtLegalTitle">'
+      +'<div class="sheet-handle"></div><div class="sheet-title" id="wtLegalTitle"></div><div class="wt-legal-body" id="wtLegalBody"></div></div></div>');
+    document.body.appendChild(o); }
+  document.getElementById('wtLegalTitle').textContent=L.title;
+  const b=document.getElementById('wtLegalBody'); b.textContent='';
+  const up=document.createElement('p'); up.className='wt-legal-up'; up.textContent='Last updated: '+(WEB_LEGAL.updated||''); b.appendChild(up);
+  L.sections.forEach(sec=>{ const h=document.createElement('h3'); h.textContent=sec[0]; b.appendChild(h);
+    sec.slice(1).forEach(t=>{ const p=document.createElement('p'); p.textContent=t; b.appendChild(p); }); });
+  const c=wtEl('<div class="wt-legal-contact">'+wtContactLinks()+'</div>'); b.appendChild(c);
+  const nav=document.createElement('p'); nav.className='wt-legal-nav';
+  [['terms','Terms of Service'],['privacy','Privacy Policy'],['refunds','Refund & Guarantee Policy']].filter(x=>x[0]!==kind).forEach(x=>{
+    const a=document.createElement('button'); a.type='button'; a.textContent=x[1]; a.onclick=()=>wtOpenLegal(x[0]); nav.appendChild(a); });
+  b.appendChild(nav);
+  b.scrollTop=0; o.classList.add('on');
+}
+function wtCloseLegal(){ const o=document.getElementById('wtLegalOverlay'); if(o) o.classList.remove('on'); }
+// C1. Phones: the order at the top of the Payment step (items, quantities, total) with "Change" back to the cart.
+function wtPaySummary(){
+  const p3=document.getElementById('p3'); if(!p3) return;
+  let box=document.getElementById('wtPaySum'); if(box) box.remove();
+  const items=Object.entries(cart); if(!items.length) return;
+  const long=items.length>3;
+  box=wtEl('<section id="wtPaySum" class="wt-paysum" aria-label="Your order">'+(long?'<details><summary></summary><ul></ul></details>':'<div class="wt-paysum-h"></div><ul></ul>')
+    +'<div class="wt-paysum-t"><span>Total</span><b></b></div><button type="button" class="wt-paysum-ch">Change</button></section>');
+  const head=long?box.querySelector('summary'):box.querySelector('.wt-paysum-h');
+  head.textContent='Your order · '+items.reduce((n,[,i])=>n+i.qty,0)+' items';
+  const ul=box.querySelector('ul');
+  items.forEach(([id,i])=>{ const li=wtEl('<li><span class="wt-ps-n"></span><span class="wt-ps-p"></span></li>');
+    li.querySelector('.wt-ps-n').textContent=wtName(i.name)+(i.qty>1?' × '+i.qty:'');
+    li.querySelector('.wt-ps-p').textContent='$'+(i.price*i.qty).toFixed(2); ul.appendChild(li); });
+  box.querySelector('.wt-paysum-t b').textContent='$'+(typeof effectiveTotal==='function'?effectiveTotal():cartTotal()).toFixed(2);
+  box.querySelector('.wt-paysum-ch').onclick=()=>{ switchTab(wtNav.tab||'catalog'); openBasket(); };
+  const head2=p3.querySelector('.wt-co-head'); p3.insertBefore(box,head2?head2.nextSibling:p3.firstChild);
+}
+// C4. Finding things: synonyms that feed the search, and a way to ask when nothing matches.
+const WT_SYN={uworld:'imd',usmleworld:'imd',uworldqbank:'imd',utd:'uptodate',uptodat:'uptodate',ambossqbank:'amboss',ambossqbanks:'amboss',
+  mksap20:'mksap',acp:'mksap',acpmksap:'mksap',boardvitals:'boardvitals',dynamed:'dynamed',dynamedex:'dynamed',dynamedplus:'dynamed',
+  lexi:'lexicomp',lexicomp:'lexicomp',lexicompmobile:'lexicomp',bmj:'bmj',bestpractice:'bmj best practice'};
+function wtSynonym(q){ const k=String(q||'').toLowerCase().replace(/[^a-z0-9]/g,''); return WT_SYN[k]||''; }
+function wtNoResults(q){
+  const r=document.getElementById('searchResults'); if(!r) return;
+  const e=r.querySelector('.search-empty'); if(!e||e.querySelector('.wt-ask-us')) return;
+  const w=(WEB&&WEB.whatsapp)||'', t=(WEB&&WEB.telegram)||'';
+  const box=wtEl('<div class="wt-ask-us"><b>Can’t find it?</b><span>Ask us and we’ll check if we can get it for you.</span><div class="wt-ask-row"></div></div>');
+  const row=box.querySelector('.wt-ask-row');
+  if(w){ const a=document.createElement('a'); a.className='wt-ask-btn wt-ask-wa'; a.target='_blank'; a.rel='noopener';
+    a.href='https://wa.me/'+encodeURIComponent(w)+'?text='+encodeURIComponent('Hello, do you have '+String(q).trim()+'?');
+    a.innerHTML=webBrandIcon('wa')+'<span>Ask on WhatsApp</span>'; row.appendChild(a); }
+  if(t&&/^https:\/\//.test(t)){ const a=document.createElement('a'); a.className='wt-ask-btn wt-ask-tg'; a.target='_blank'; a.rel='noopener'; a.href=t;
+    a.innerHTML=webBrandIcon('tg')+'<span>Ask on Telegram</span>'; row.appendChild(a); }
+  e.appendChild(box);
+}
+function wtFindDock(){   // computers: the search and the popular chips above the banner; phones: the banner first
+  const hero=document.getElementById('wtHero'), form=hero&&hero.querySelector('.wt-search'); if(!form) return;
+  const chips=hero.querySelector('.wt-qchips'), top=hero.querySelector('.wt-ad-top');
+  const wide=window.matchMedia&&matchMedia('(min-width:900px)').matches;
+  let dock=document.getElementById('wtFindTop');
+  if(wide&&top){
+    if(!dock){ dock=wtEl('<div id="wtFindTop" class="wt-wrap wt-find-top"></div>'); hero.insertBefore(dock,top); }
+    if(form.parentElement!==dock){ dock.appendChild(form); if(chips) dock.appendChild(chips); }
+  }else if(dock&&form.parentElement===dock){
+    const lede=hero.querySelector('.wt-lede'); lede.after(form); if(chips) form.after(chips);
+  }
+}
+// C6. Every sheet: a visible ×, Escape closes it, focus stays inside while it is open and goes back to what opened it.
+let wtA11yOpen=[], wtA11yFrom={};
+function wtTopSheet(){ const o=[...document.querySelectorAll('.overlay.on')]; return o.length?o[o.length-1]:null; }
+function wtCloseSheet(o){ const f=window[(typeof WT_CLOSE!=='undefined'&&WT_CLOSE[o.id])||(o.id==='wtLegalOverlay'?'wtCloseLegal':'')]; if(typeof f==='function') f(); else o.classList.remove('on'); }
+function wtA11ySync(){
+  const now=[...document.querySelectorAll('.overlay.on')].map(o=>o.id);
+  now.filter(id=>!wtA11yOpen.includes(id)).forEach(id=>{
+    const o=document.getElementById(id), sh=o&&o.querySelector('.sheet'); if(!sh) return;
+    wtA11yFrom[id]=document.activeElement&&document.activeElement!==document.body?document.activeElement:null;
+    sh.setAttribute('role',sh.getAttribute('role')||'dialog'); sh.setAttribute('aria-modal','true'); sh.tabIndex=-1;
+    if(!sh.querySelector(':scope > .wt-x')){ const x=document.createElement('button'); x.type='button'; x.className='wt-x'; x.setAttribute('aria-label','Close');
+      x.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+      x.onclick=()=>wtCloseSheet(o); sh.insertBefore(x,sh.firstChild); }
+    setTimeout(()=>{ if(o.classList.contains('on')&&!sh.contains(document.activeElement)) try{ sh.focus({preventScroll:true}); }catch(e){} },30);
+  });
+  wtA11yOpen.filter(id=>!now.includes(id)).forEach(id=>{ const f=wtA11yFrom[id]; delete wtA11yFrom[id];
+    if(f&&document.contains(f)&&!wtTopSheet()) try{ f.focus({preventScroll:true}); }catch(e){} });
+  wtA11yOpen=now;
+}
+function wtA11yKeys(e){
+  const o=wtTopSheet();
+  if(e.key==='Escape'){
+    if(o){ e.preventDefault(); wtCloseSheet(o); return; }
+    if(document.body.classList.contains('wc-open')&&window.webChatToggle){ e.preventDefault(); webChatToggle(false); }
+    return;
+  }
+  if(e.key!=='Tab'||!o) return;
+  const sh=o.querySelector('.sheet')||o;
+  const f=[...sh.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select,textarea,[tabindex]:not([tabindex="-1"]),summary')]
+    .filter(el=>el.offsetParent!==null||el===document.activeElement);
+  if(!f.length){ e.preventDefault(); sh.focus(); return; }
+  const first=f[0], last=f[f.length-1];
+  if(!sh.contains(document.activeElement)){ e.preventDefault(); (e.shiftKey?last:first).focus(); }
+  else if(e.shiftKey&&(document.activeElement===first||document.activeElement===sh)){ e.preventDefault(); last.focus(); }
+  else if(!e.shiftKey&&document.activeElement===last){ e.preventDefault(); first.focus(); }
+}
+function wtAuditCInit(){
+  const wrap=(name,after)=>{ const f=window[name]; if(typeof f!=='function') return; window[name]=function(){ const r=f.apply(this,arguments); try{ after.apply(this,arguments); }catch(e){ console.error(e); } return r; }; };
+  document.title='Medic Accounts — UpToDate, AMBOSS, iMD subscriptions';
+  // C5: names
+  wtNameData(); ['catSec','tabs','tabsMore','pShop','wtHero'].forEach(id=>wtNameDom(document.getElementById(id)));
+  wrap('wtSubsDraw',()=>document.querySelectorAll('#pPending .wt-sub-name,#pPending .wn').forEach(e=>{ e.textContent=wtName(e.textContent); }));
+  wrap('wtDrawCard',body=>{ if(body) body.querySelectorAll('.wt-card-head b,.wt-f-sub').forEach(e=>{ e.textContent=wtName(e.textContent); }); });
+  wrap('renderBasket',()=>document.querySelectorAll('#basketItems .ci').forEach(r=>{ const n=r.querySelector('.ci-name'), x=r.querySelector('.rm');
+    if(n) n.textContent=wtName(n.textContent); if(x&&n){ x.setAttribute('aria-label','Remove '+n.textContent); x.title='Remove'; } }));
+  // C1
+  wrap('buildPaymentPage',wtPaySummary);
+  { const ad=window.applyDiscountCode; if(typeof ad==='function') window.applyDiscountCode=async function(){ const r=await ad.apply(this,arguments); try{ if(wtOn('p3')) wtPaySummary(); }catch(e){} return r; }; }
+  // C4
+  { const ps=window.performSearch; window.performSearch=function(q){ const m=wtSynonym(q); const r=ps.call(this,m||q);
+      try{ if(String(q||'').trim()) wtNoResults(q); }catch(e){ console.error(e); } return r; }; }
+  wtFindDock(); window.addEventListener('resize',wtFindDock);
+  // C2: the footer's Legal column; #terms, #privacy, #refunds; #shop (C6); malformed #verify= / #reset= links (C6)
+  const foot=document.querySelector('#webFoot .wt-foot-grid');
+  if(foot&&!document.getElementById('wtFootLegal')) foot.appendChild(wtEl('<nav class="wt-foot-col" id="wtFootLegal" aria-label="Legal"><b>Legal</b>'
+    +'<button type="button" onclick="wtOpenLegal(\'terms\')">Terms of Service</button><button type="button" onclick="wtOpenLegal(\'privacy\')">Privacy Policy</button>'
+    +'<button type="button" onclick="wtOpenLegal(\'refunds\')">Refund &amp; Guarantee Policy</button></nav>'));
+  { const wr=window.wlRoute; window.wlRoute=function(h){
+      const m=/^#(terms|privacy|refunds)$/.exec(h||''); if(m){ wtOpenLegal(m[1]); return true; }
+      if(h==='#shop'){ wtGo('shop'); return true; }
+      const bad=/^#(verify|reset)=/.exec(h||'');
+      if(bad){ webAuthToken='';
+        if(bad[1]==='reset') webOpenAuth('forgot','This link is invalid or has expired. Enter your email and we’ll send you a new one.');
+        else webOpenAuth(WEB_SESSION?'account':'login',WEB_SESSION?'This link is invalid or has expired. You can send a new confirmation link below.':'This link is invalid or has expired. Log in and we’ll offer to send you a new confirmation link.');
+        return true; }
+      return typeof wr==='function'?wr.apply(this,arguments):false; }; }
+  { const oa=window.webOpenAuth; window.webOpenAuth=function(view){ if(view==='privacy'){ wtOpenLegal('privacy'); return; } return oa.apply(this,arguments); }; }
+  // C6
+  document.addEventListener('keydown',wtA11yKeys);
+  new MutationObserver(ms=>{ if(ms.some(m=>m.target.classList&&m.target.classList.contains('overlay'))) wtA11ySync(); })
+    .observe(document.body,{attributes:true,attributeFilter:['class'],subtree:true});
+  // C3: the first banner picture first
+  { const im=document.querySelector('#wtHero .wt-ad-img img'); if(im){ im.loading='eager'; im.setAttribute('fetchpriority','high'); } }
 }
