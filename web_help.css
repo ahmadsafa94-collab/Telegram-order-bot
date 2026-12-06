@@ -1,0 +1,36 @@
+/* 🌐 Help & support self-service rows (web_help.js, owner 6 Dec 2026). Website only; builds on web_theme.css's sheet and ticket styles. */
+html.web .wh-row{width:100%;text-align:left;cursor:pointer;font:inherit;color:inherit}
+html.web .wh-row .wh-logo{display:flex;align-items:center;justify-content:center;width:40px;height:40px;flex:none}
+html.web .wh-row .wh-logo img{width:36px;height:36px;border-radius:10px;object-fit:cover;display:block}
+html.web .wh-prominent{border:1.5px solid var(--d-gold,#E8C46A)!important;background:linear-gradient(180deg,#fffaf0,var(--d-card,#fff))}
+html.web #whOverlay .sheet{position:relative}
+html.web .wh-x{position:absolute;top:10px;right:12px;width:40px;height:40px;border:0;border-radius:50%;background:transparent;font-size:26px;line-height:1;color:var(--d-mid,#666);cursor:pointer}
+html.web .wh-x:hover{background:var(--d-em-soft,#eef6f2)}
+html.web .wh-lead{margin:0 2px 6px;font-size:15px;line-height:1.5;color:var(--d-ink,#111)}
+html.web .wh-sub{display:flex;flex-direction:column;gap:3px}
+html.web .wh-sub b{font-weight:700}
+html.web .wh-sub-meta{font-size:13px;color:var(--d-mid,#666);overflow-wrap:anywhere}
+html.web .wh-sub-open{font-size:12.5px;font-weight:700;color:#8a5a00}
+html.web .wh-none{margin-top:4px}
+html.web input.wh-user{font-size:16px}
+html.web .wh-steps{margin:8px 0 12px;padding-left:22px;font-size:15px;line-height:1.55;color:var(--d-ink,#111)}
+html.web .wh-steps li{margin:6px 0}
+html.web .wh-link{color:var(--d-em,#0b6b4f);font-weight:700;text-decoration:underline;overflow-wrap:anywhere}
+html.web .wh-how{margin-top:6px}
+html.web .wh-still-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:15px}
+html.web .wh-still-row .btn{width:100%}
+html.web .wh-devs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+html.web .wh-dev{min-height:52px;border-radius:14px;border:1.5px solid var(--d-line,#e5e0d5);background:var(--d-card,#fff);font:inherit;font-size:15px;font-weight:700;color:var(--d-ink,#111);cursor:pointer}
+html.web .wh-dev[aria-selected="true"]{border-color:var(--d-em,#0b6b4f);background:var(--d-em-soft,#eef6f2)}
+html.web .wh-dev-pane{margin-top:12px}
+html.web a.btn.wh-dl{display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;width:100%;text-align:center}
+html.web .wh-dl2{display:block;margin-top:10px}
+html.web .wh-tip{margin:14px 2px 0;padding:10px 12px;border-radius:12px;background:var(--d-em-soft,#eef6f2);font-size:14px;line-height:1.5}
+@media (min-width:900px){html.web .wh-devs{grid-template-columns:repeat(4,1fr)}}
+html.web .wh-src{display:flex;flex-direction:column;gap:8px}
+html.web .wh-src-opt{font-weight:700}
+html.web .wh-pane{margin-top:4px}
+html.web .wh-sub{flex-direction:row;align-items:center;gap:12px}
+html.web .wh-sub-t{display:flex;flex-direction:column;gap:3px;min-width:0}
+html.web .wh-sub-logo{flex:none}
+html.web .wh-hint{margin:6px 2px 0;font-size:13px;color:var(--d-mid,#666);line-height:1.45}

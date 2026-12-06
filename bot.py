@@ -13530,6 +13530,7 @@ def _web_db_init(conn) -> None:
         "CREATE TABLE IF NOT EXISTS web_link_log (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER, "
         "old_user_id INTEGER, new_user_id INTEGER, at TEXT, counts_json TEXT)")
     _web_chat_db_init(conn)   # 🌐 web chat (1–2 Dec 2026)
+    _utd_problem_db_init(conn)   # 🆘 UpToDate not working reports (6 Dec 2026)
 
 
 def _web_db():
@@ -16111,8 +16112,11 @@ _WEB_ROUTES = {
     ("GET", "delivery"): lambda request: web_delivery(request),
     ("GET", "pulse"): lambda request: web_pulse(request),
     # "Open a ticket" on a delivered subscription (owner, 6 Dec 2026): the bot's ticket flow, on the website
-    ("GET", "ticket"): lambda request: web_ticket_options(request),
-    ("POST", "ticket"): lambda request: web_ticket(request),
+    # ?mode=utd: "My UpToDate is not working" on Help & support (owner, 6 Dec 2026), a ticket of its own category
+    ("GET", "ticket"): lambda request: (web_utd_problem_options(request) if request.query.get("mode") == "utd"
+                                        else web_ticket_options(request)),
+    ("POST", "ticket"): lambda request: (web_utd_problem(request) if request.query.get("mode") == "utd"
+                                         else web_ticket(request)),
     # web chat (1–2 Dec 2026): only with WEB_CHAT_ENABLED too
     ("GET", "chat"): lambda request: web_chat(request),
     ("POST", "chat_send"): lambda request: web_chat_send(request),
@@ -16200,7 +16204,21 @@ def _web_config() -> dict:
             "methods": sorted(WEB_PAYMENT_METHODS), "hidden": sorted(WEB_HIDDEN_ITEMS),
             "receipt_max_files": RECEIPT_MAX_FILES, "receipt_max_mb": RECEIPT_MAX_BYTES // (1024 * 1024),
             "chat": _web_chat_enabled(), "login_google": _web_login_google_on(),
-            "login_telegram": _web_login_telegram_on()}
+            "login_telegram": _web_login_telegram_on(), "imd_help": _web_imd_help()}
+
+
+# "I can't log in to iMD" on Help (owner, 6 Dec 2026): the links it shows, from the bot's own iMD constants (the ticket's
+# self-help and the delivery message), plus BlueStacks for Windows. The page's texts are in web_help.js (WEB_HELP_IMD).
+# "mac" is empty: the code has no Mac download link yet (the page then shows the installation guide); the owner fills it.
+WEB_IMD_MAC_URL = os.environ.get("WEB_IMD_MAC_URL", "").strip()
+WEB_BLUESTACKS_URL = "https://www.bluestacks.com"
+
+
+def _web_imd_help() -> dict:
+    https = lambda u: u if u.startswith("https://") else "https://" + u.split("://", 1)[-1]
+    return {"forgot": IMD_FORGOT_PASSWORD_URL, "change": IMD_CHANGE_PASSWORD_URL, "android": https(IMD_APK_URL),
+            "guide": dict(IMD_LINKS)["Installation guide"], "web": "https://imdweb.org",
+            "bluestacks": WEB_BLUESTACKS_URL, "mac": WEB_IMD_MAC_URL if WEB_IMD_MAC_URL.startswith("https://") else ""}
 
 
 def _web_public_shop_data() -> dict:
@@ -16866,6 +16884,279 @@ async def web_ticket(request):
             logger.exception("web: couldn't tell the admin about ticket #%s", ticket_id)
     return _web_reply(request, {"ok": True, "ticket_id": ticket_id,
                                 "text": f"✅ Ticket #{ticket_id} submitted. We'll get back to you as soon as possible."})
+
+
+# ── 🆘 "My UpToDate is not working" (owner, 6 Dec 2026) ──────────────────────────────────────────────────────────────────
+# Help & support on the website: the customer picks one of their UpToDate subscriptions (or types the username when this
+# account has none: bought in Telegram), uploads a screenshot and an optional note. It is a ticket of its own category
+# (utd_not_working, made by db_create_ticket like any ticket: My tickets and the admin's Tickets list show it) that goes to
+# @Utdreg_bot (POST /api/problem_report), where the admin renews the account or writes to the customer; @Utdreg_bot's
+# answer comes back through POST /api/problem_reply and reaches the customer as a ticket answer. @Utdreg_bot unreachable
+# or older (404): the shop's own 🎫 New ticket notice instead, so the admin always hears of it.
+UTD_PROBLEM_CATEGORY = "utd_not_working"
+UTD_PROBLEM_ITEMS = UTD_AUTOMATION_ITEMS   # the UpToDate accounts we renew (plans + legacy), not the AI codes
+UTD_PROBLEM_TEXT_MAX = 2000
+UTD_PROBLEM_USERNAME_MAX = 100
+_UTD_PROBLEM_BUSY: set = set()   # user ids with a report being made (one at a time: no duplicate from a double tap)
+
+
+def _utd_problem_db_init(conn) -> None:
+    """tickets.delivery_id and tickets.utd_username (additive): which subscription a 🆘 report is about, so a second
+    report on the same one is refused while the first is open."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+    if "delivery_id" not in cols:
+        conn.execute("ALTER TABLE tickets ADD COLUMN delivery_id INTEGER")
+    if "utd_username" not in cols:
+        conn.execute("ALTER TABLE tickets ADD COLUMN utd_username TEXT")
+
+
+def _utd_problem_subs(user_id: int) -> list:
+    """The customer's own delivered, not deleted UpToDate subscriptions (one transferred to them too), newest first:
+    [{delivery_id, order_id, item_id, title, date, username, password}] (the password only goes to @Utdreg_bot)."""
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, order_id, item_id, message, delivered_at FROM deliveries WHERE user_id = ? AND "
+                        "deleted_at IS NULL ORDER BY id DESC LIMIT ?", (int(user_id), WEB_DELIVERED_LIMIT)).fetchall()
+    conn.close()
+    out = []
+    for did, oid, item_id, message, at in rows:
+        if (item_id or "") not in UTD_PROBLEM_ITEMS or web_item_hidden(item_id or ""):
+            continue
+        creds = web_parse_credentials(message or "")
+        out.append({"delivery_id": did, "order_id": oid, "item_id": item_id, "title": delivery_title(did, item_id),
+                    "date": (at or "")[:10], "username": creds["username"], "password": creds["password"]})
+    return out
+
+
+def _utd_problem_match(user_id: int, username: str):
+    """For the admin only (never shown to the customer): the UpToDate delivery a username typed by a customer who
+    bought in Telegram belongs to. This customer's own first, then anyone's; not deleted before deleted; newest first.
+    {delivery_id, order_id, item_id, title, user_id, deleted} or None."""
+    want = _utd_login_key(username)
+    if not want:
+        return None
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, order_id, item_id, message, user_id, deleted_at FROM deliveries WHERE LOWER(message) "
+                        "LIKE ? ORDER BY id DESC LIMIT 500", (f"%{want}%",)).fetchall()
+    conn.close()
+    found = [r for r in rows if (r[2] or "") in UTD_PROBLEM_ITEMS
+             and _utd_login_key(dsheet.credentials(r[3] or "")[0] or "") == want]
+    if not found:
+        return None
+    did, oid, item_id, _msg, owner, gone = sorted(found, key=lambda r: (r[4] != user_id, r[5] is not None, -r[0]))[0]
+    return {"delivery_id": did, "order_id": oid, "item_id": item_id, "title": delivery_title(did, item_id),
+            "user_id": owner, "deleted": gone is not None}
+
+
+def _utd_problem_open(user_id: int, delivery_id=None, username: str = "") -> bool:
+    """An open 🆘 report of this customer about this subscription (by delivery, or by the typed username)."""
+    conn = sqlite3.connect(DB_PATH)
+    if delivery_id:
+        row = conn.execute("SELECT 1 FROM tickets WHERE user_id = ? AND category = ? AND status = 'unresolved' AND "
+                           "delivery_id = ?", (int(user_id), UTD_PROBLEM_CATEGORY, int(delivery_id))).fetchone()
+    else:
+        row = conn.execute("SELECT 1 FROM tickets WHERE user_id = ? AND category = ? AND status = 'unresolved' AND "
+                           "delivery_id IS NULL AND LOWER(utd_username) = LOWER(?)",
+                           (int(user_id), UTD_PROBLEM_CATEGORY, username)).fetchone()
+    conn.close()
+    return bool(row)
+
+
+async def web_utd_problem_options(request):
+    """GET /api/web/ticket?mode=utd: the form's "bought on this website" list (the customer's UpToDate subscriptions,
+    an open report marked), and whether this is a Telegram login (they are told in Telegram)."""
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    subs = [{"delivery_id": s["delivery_id"], "order_id": s["order_id"], "item_id": s["item_id"], "title": s["title"],
+             "date": s["date"], "username": s["username"], "open": _utd_problem_open(user_id, s["delivery_id"])}
+            for s in _utd_problem_subs(user_id)]
+    return _web_reply(request, {"ok": True, "subscriptions": subs, "telegram": not is_web_user(user_id)})
+
+
+_UTD_PROBLEM_USER_RE = re.compile(r"[^\s<>\x00-\x1f\x7f]{3,100}")
+_UTD_PROBLEM_PASS_RE = re.compile(r"[^\x00-\x1f\x7f]{1,100}")
+
+
+async def web_utd_problem(request):
+    """POST /api/web/ticket?mode=utd: a 🆘 report. Bought on this website: {source: "web", delivery_id}; bought in
+    Telegram: {source: "telegram", username, password?} (the password only when the customer changed it: a secret,
+    handed to @Utdreg_bot and never stored, logged, emailed or shown here). Then {note?, photo}: the screenshot is
+    required (one photo, the ticket screenshot's checks and limits); the ticket limits (6 an hour); one open report per
+    subscription. Handed to @Utdreg_bot in the background; the customer gets the same confirmation either way."""
+    import base64 as _b64
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    if not _web_rate(f"webticket:try:{user_id}", 30, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    data = await _web_body(request, limit=RECEIPT_MAX_BYTES * 4 // 3 + 64 * 1024)
+    source = data.get("source")
+    sub, typed, typed_pass, match = None, "", "", None
+    if source == "web":
+        did, _oid, _item, _title = _web_ticket_delivery(account, data.get("delivery_id"))   # theirs, not deleted
+        sub = next((s for s in _utd_problem_subs(user_id) if s["delivery_id"] == did), None)
+        if sub is None:
+            raise _WebError(404, "Not found.")   # theirs, but not an UpToDate subscription
+    elif source == "telegram":
+        typed = str(data.get("username") or "").strip()
+        if not typed:
+            raise _WebError(400, "Type your UpToDate username.")
+        if not _UTD_PROBLEM_USER_RE.fullmatch(typed):
+            raise _WebError(400, "The username must be 3–100 characters, with no spaces.")
+        typed_pass = data.get("password")
+        typed_pass = typed_pass if isinstance(typed_pass, str) else ""
+        if typed_pass and not _UTD_PROBLEM_PASS_RE.fullmatch(typed_pass):
+            raise _WebError(400, "The password can be at most 100 characters, on one line.")
+    else:
+        raise _WebError(400, "Choose where you bought your UpToDate subscription.")
+    note = str(data.get("note") or "").strip()
+    if len(note) > UTD_PROBLEM_TEXT_MAX:
+        raise _WebError(400, f"Please keep the note under {UTD_PROBLEM_TEXT_MAX} characters.")
+    if not data.get("photo"):
+        raise _WebError(400, "Please add a screenshot of the problem.")
+    try:
+        photo = _b64.b64decode(str(data.get("photo")), validate=True)
+    except (ValueError, TypeError):
+        raise _WebError(400, "The screenshot couldn't be read. Please choose it again.")
+    if _web_receipt_type(photo) in (None, "pdf"):
+        raise _WebError(400, "The screenshot must be a photo (JPG, PNG, WebP).")
+    if len(photo) > RECEIPT_MAX_BYTES:
+        raise _WebError(400, f"The screenshot can be at most {RECEIPT_MAX_BYTES // (1024 * 1024)} MB.")
+    if user_id in _UTD_PROBLEM_BUSY:
+        raise _WebError(409, "Your report is being sent. Please wait a moment.")
+    _UTD_PROBLEM_BUSY.add(user_id)
+    try:
+        if _utd_problem_open(user_id, sub and sub["delivery_id"], typed):
+            raise _WebError(409, "We're already looking at this one. You'll be notified as soon as it's checked.")
+        if not _web_rate(f"webticket:{user_id}", WEB_TICKETS_PER_HOUR, 3600):
+            raise _WebError(429, _WEB_TOO_MANY)
+        tg_name = None
+        if not is_web_user(user_id):   # a Telegram login: the customer's @username, as the bot records it
+            conn = sqlite3.connect(DB_PATH)
+            got = conn.execute("SELECT username FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            conn.close()
+            tg_name = got[0] if got else None
+        utd_user = sub["username"] if sub else typed
+        # what the customer sees in My tickets: never the password, never a matched delivery's details
+        label = sub["title"] if sub else f"UpToDate ({typed}) · bought in Telegram"
+        ticket_id = db_create_ticket(user_id, tg_name, UTD_PROBLEM_CATEGORY,
+                                     subscription_item_id=sub["item_id"] if sub else None, subscription_label=label)
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("UPDATE tickets SET message = ?, delivery_id = ?, utd_username = ? WHERE id = ?",
+                     (note or None, sub["delivery_id"] if sub else None, utd_user or None, ticket_id))
+        conn.commit()
+        conn.close()
+    finally:
+        _UTD_PROBLEM_BUSY.discard(user_id)
+    if not sub:
+        match = _utd_problem_match(user_id, typed)   # for the admin only
+    ref = sub or match or {}
+    fid = _fulfilment_for_delivery(ref["delivery_id"]) if ref else None
+    gone = db_deleted_subs(utd_user, fid, ref.get("order_id")) if utd_user or fid else {"deleted": [], "active": 0}
+    payload = {"ticket_id": ticket_id, "user_id": user_id, "source": source, "order_id": ref.get("order_id"),
+               "fulfilment_id": fid, "delivery_id": ref.get("delivery_id"), "item_id": ref.get("item_id") or "",
+               "item_name": ref.get("title") or "", "utd_username": utd_user,
+               # bought here: the password we delivered; bought in Telegram: only one the customer changed themselves
+               "utd_password": sub["password"] if sub else "", "changed_password": typed_pass if not sub else "",
+               "customer_label": customer_label(user_id, tg_name), "telegram": not is_web_user(user_id),
+               "no_subscription": sub is None and match is None,
+               "match": None if sub or not match else {"mine": match["user_id"] == user_id, "deleted": match["deleted"],
+                                                        "owner": customer_label(match["user_id"]) if match["user_id"] != user_id else ""},
+               "deleted": gone["deleted"], "deleted_active": gone["active"], "is_deleted": bool(gone["deleted"]),
+               "note": note, "screenshot": _b64.b64encode(photo).decode(), "screenshot_type": "photo"}
+    logger.info("web: 🆘 UpToDate problem ticket #%s (%s) opened on the website", ticket_id,
+                f"delivery #{sub['delivery_id']}" if sub else ("bought in Telegram, " +
+                                                               ("matched" if match else "no matching subscription")))
+    request.app["application"].create_task(_utd_problem_handoff(request.app["application"], ticket_id, payload, photo))
+    told = "in Telegram" if not is_web_user(user_id) else "here and by email"
+    return _web_reply(request, {"ok": True, "ticket_id": ticket_id,
+                                "text": f"Thanks — our admins will review it and you will be notified {told}."})
+
+
+async def _utd_problem_handoff(application, ticket_id: int, payload: dict, photo: bytes):
+    """Sends a 🆘 report to @Utdreg_bot; when it can't take it (not connected, down, older: 404), the shop's own 🎫 New
+    ticket notice with the screenshot goes to the admin instead. Never retried (logged)."""
+    from telegram.ext import CallbackContext
+    status, body = await _automation_post("/api/problem_report", payload)
+    if status == 200 and isinstance(body, dict) and body.get("ok"):
+        logger.info("🆘 ticket #%s handed to @Utdreg_bot (report %s)", ticket_id, body.get("number") or body.get("report_id"))
+        return
+    why = (body.get("error") if isinstance(body, dict) else "") or f"answered {status}"
+    logger.warning("🆘 ticket #%s: @Utdreg_bot didn't take it (%s); the admin gets the ticket notice here", ticket_id, why)
+    if not ADMIN_CHAT_ID:
+        return
+    oid, user_id = payload.get("order_id"), payload.get("user_id")
+    where = (f" · 🌐 website, order #{oid}" if oid else " · 🌐 website") + \
+        (f" · 🆘 UpToDate not working: {payload.get('utd_username')}" if payload.get("utd_username") else "") + \
+        f" · ⚠️ @Utdreg_bot didn't take it ({str(why)[:120]})"
+    if payload.get("source") == "telegram":   # the typed password is never put here (chat_log keeps admin messages)
+        where += " · bought in Telegram" + (" (the customer typed a changed password: ask them for it)"
+                                            if payload.get("changed_password") else "")
+    try:
+        await ticket_admin_notice(CallbackContext(application, chat_id=user_id, user_id=user_id), ticket_id,
+                                  photo_bytes=photo, where=where)
+    except Exception:
+        logger.exception("🆘 ticket #%s: the fallback notice failed too", ticket_id)
+
+
+async def http_problem_reply(request):
+    """POST {ticket_id, text?, resolve} from @Utdreg_bot (X-Api-Key): its answer to a 🆘 report. The text (plain, at
+    most 2000 characters) is sent to the customer like a ticket answer (a website customer: Messages + the email
+    notice; a Telegram login: Telegram) and kept as the ticket's answer (My tickets); resolve closes the ticket.
+    Only tickets of the utd_not_working category."""
+    from aiohttp import web
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+        tid = body["ticket_id"]
+        if isinstance(tid, bool) or not isinstance(tid, int):
+            raise ValueError
+        text = body.get("text")
+        text = "" if text is None else str(text).strip()
+        resolve = body.get("resolve") is True
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return web.json_response({"error": "invalid request body"}, status=400)
+    if len(text) > UTD_PROBLEM_TEXT_MAX:
+        return web.json_response({"error": f"the text is longer than {UTD_PROBLEM_TEXT_MAX} characters"}, status=400)
+    if not text and not resolve:
+        return web.json_response({"error": "nothing to do: no text and no resolve"}, status=400)
+    ticket = db_get_ticket(tid)
+    if not ticket or ticket[3] != UTD_PROBLEM_CATEGORY:
+        return web.json_response({"error": "no such UpToDate problem ticket"}, status=404)
+    user_id, status = ticket[1], ticket[9]
+    if resolve and status == "resolved" and not text:
+        return web.json_response({"ok": True, "status": "resolved", "already": True, "sent": False})
+    bot = request.app["application"].bot
+    sent_ok = False
+    message_id = None
+    if text:
+        lead = (f"✅ Your ticket #{tid} has been resolved:" if resolve and status != "resolved"
+                else f"💬 About your ticket #{tid} (UpToDate not working):")
+        try:
+            with web_event("ticket_answer"):   # 🌐 a website customer: Messages + the email notice
+                msg = await bot.send_message(chat_id=user_id, text=f"{lead}\n\n{text}")
+            sent_ok, message_id = True, getattr(msg, "message_id", None)
+        except Exception:
+            logger.exception("🆘 ticket #%s: the answer couldn't be sent to the customer", tid)
+        # newest first: My tickets shows the start of it
+        earlier = ticket[10] or ""
+        answer = (text + (f"\n\n— earlier —\n{earlier}" if earlier else ""))[:4000]
+    else:
+        answer = ticket[10]   # ✅ Resolved with no message: the earlier answer, if any, stays
+    conn = sqlite3.connect(DB_PATH)
+    if resolve and status != "resolved":
+        conn.execute("UPDATE tickets SET status = 'resolved', resolution_message = ?, resolved_at = ?, "
+                     "resolution_message_id = COALESCE(?, resolution_message_id) WHERE id = ?",
+                     (answer, datetime.utcnow().isoformat(), message_id if text else None, tid))
+    else:
+        conn.execute("UPDATE tickets SET resolution_message = ? WHERE id = ?", (answer, tid))
+    conn.commit()
+    conn.close()
+    new_status = "resolved" if resolve or status == "resolved" else "unresolved"
+    logger.info("🆘 ticket #%s: @Utdreg_bot's answer (%s%s)", tid, "text " if text else "",
+                "resolved" if resolve else "kept open")
+    if resolve and status != "resolved":
+        await refresh_admin_keyboard(types.SimpleNamespace(bot=bot))   # the Tickets badge
+    return web.json_response({"ok": True, "status": new_status, "sent": sent_ok})
 
 
 async def web_pulse(request):
@@ -17608,7 +17899,8 @@ def _web_head_tags() -> str:
 
 
 _WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.js",   # website only, put in <head>
-                    "web_theme.css", "web_theme.js")   # design D (2 Dec 2026), last so its styles win
+                    "web_theme.css", "web_theme.js",   # design D (2 Dec 2026), last so its styles win
+                    "web_help.css", "web_help.js")   # Help's 🆘 UpToDate / iMD login rows (6 Dec 2026), after design D
 
 
 # The website's loading header (owner, 6 Dec 2026): design D's brand (the gold square and "Medic Accounts") drawn by
@@ -19582,7 +19874,8 @@ async def http_my_tickets(request):
             "date": (created or "")[:10],
             "resolved_date": (resolved or "")[:10],
             "message": (message or "")[:300],
-            "answer": (resolution or "")[:1000] if status == "resolved" else "",
+            # an answer before the ticket is resolved exists only for a 🆘 report (@Utdreg_bot's message, 6 Dec 2026)
+            "answer": (resolution or "")[:1000] if status == "resolved" or resolution else "",
         })
     return web.json_response({"ok": True, "tickets": out}, headers=_imd_search_cors_headers())
 
@@ -22960,6 +23253,7 @@ def build_api_app(application):
     api_app.router.add_get("/api/coworker_names", http_coworker_names)
     api_app.router.add_post("/api/delivered_sheet_lookup", http_delivered_sheet_lookup)
     api_app.router.add_post("/api/subscription_deleted", http_subscription_deleted)
+    api_app.router.add_post("/api/problem_reply", http_problem_reply)   # 🆘 @Utdreg_bot's answer (6 Dec 2026)
     api_app.router.add_options("/api/admin_deliver", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_chat_action", http_admin_chat_action)
     api_app.router.add_post("/api/admin_edit_delivery", http_admin_edit_delivery)
