@@ -4616,8 +4616,11 @@ function clearSearch(){
 }
 
 // ── Detail forms ──────────────────────────────────────────────────────
-function buildDetailForms(){
-  const el=document.getElementById('detForms'); el.innerHTML='';
+// Typed details survive a rebuild ("← Back" on Payment, a removed item): per unit (id+idx), its New/Renewal choice and
+// fields (owner, 6 Dec 2026). seed: the same map from elsewhere (the website's saved checkout).
+function detSnap(){ const m={}; document.querySelectorAll('#detForms .dblock').forEach(b=>{ const v={}; b.querySelectorAll('input').forEach(i=>{ if(i.name) v[i.name]=i.value; }); m[b.dataset.id+'|'+b.dataset.idx]={t:b.dataset.type||'',v}; }); return m; }
+function buildDetailForms(seed){
+  const el=document.getElementById('detForms'), keep=seed||detSnap(); el.innerHTML='';
   let anyDetailsNeeded=false;
   Object.entries(cart).forEach(([id,{name,price,qty}])=>{
     for(let q=0;q<qty;q++){
@@ -4636,6 +4639,9 @@ function buildDetailForms(){
       }
     }
   });
+  el.querySelectorAll('.dblock').forEach(b=>{ const k=keep[b.dataset.id+'|'+b.dataset.idx]; if(!k) return;
+    const r=b.querySelectorAll('.toggle .tbtn')[1]; if(k.t==='renew'&&r) setType(r,'renew',b.dataset.id,b.dataset.idx);
+    b.querySelectorAll('input').forEach(i=>{ if(k.v[i.name]!=null) i.value=k.v[i.name]; }); });
   const notice=document.getElementById('detNotice');
   if(notice) notice.style.display = anyDetailsNeeded ? '' : 'none';
 }
@@ -5106,6 +5112,7 @@ function submitOrder(){
         // no longer verifies — e.g. the bot's Telegram token was rotated
         // after this link was generated. "Unauthorized" means nothing to
         // a customer; tell them the one thing that actually fixes it.
+        if(status===401&&WEB_MODE&&window.wtSessionLost){ _submittingOrder=false; if(sub){sub.textContent=prevLabel;sub.disabled=false;sub.style.opacity='1';} wtSessionLost('order'); return; }
         const msg = status===401
           ? 'Your session has expired — please close this and reopen the Shop from the bot chat.'
           : (body&&body.error)||'Could not place your order. Please try again.';
@@ -5953,7 +5960,7 @@ function webDrawAuth(){
     h=note+'<div style="font-size:14px;margin-bottom:6px">Logged in as <strong id="waMe"></strong></div>'
       +(v?'<div style="font-size:12.5px;color:#16a34a;margin-bottom:12px">✅ Email confirmed</div>'
          :'<div style="font-size:13px;line-height:1.6;margin-bottom:10px">📧 Confirm your email to order: open the link we emailed you.</div><button class="btn" id="waResend" style="margin-bottom:10px">Send the link again</button>')
-      +(v?'<button class="btn sec" id="waOrders" style="margin-bottom:8px">📦 My Orders</button><button class="btn sec" id="waInbox" style="margin-bottom:12px">✉️ Messages</button>':'')
+      +(v?'<button class="btn sec" id="waOrders" style="margin-bottom:8px">My subscriptions</button><button class="btn sec" id="waInbox" style="margin-bottom:12px">Announcements &amp; messages</button>':'')
       +(v&&!(WEB_ME&&WEB_ME.methods&&WEB_ME.methods.password===false)?'<div class="sl" style="margin-top:2px">Change password</div>'+webField('waOld','Current password','password','current-password')
          +webField('waNew','New password (at least 8 characters)','password','new-password')
          +'<button class="btn" id="waChg" style="margin:10px 0 12px">Change password</button>':'')
@@ -6121,7 +6128,7 @@ async function webSubmitReceipt(){
   webPayFiles=[];
   document.getElementById('webPayBody').innerHTML='<div style="font-size:15px;line-height:1.6;margin-bottom:10px">✅ Receipt received for order #'+(+d.order_id)
     +'.<br>We\'re checking your payment now and will email you when it is confirmed.</div>'
-    +((d.missing_details||[]).length?'<div style="font-size:13px;margin-bottom:10px">✍️ We still need account details for this order: fill them in under Pending Orders.</div>':'')
+    +((d.missing_details||[]).length?'<div style="font-size:13px;margin-bottom:10px">✍️ We still need account details for this order: fill them in under Pending subscriptions.</div>':'')
     +'<button class="btn" onclick="webCloseOverlay(\'webPayOverlay\');switchTab(\'pending\')">See my orders</button>';
   renderPending();
 }
@@ -6243,8 +6250,8 @@ function webInit(){
     +'<div class="sheet-title" id="'+id+'Title">'+title+'</div><div id="'+id+'Body" style="padding:6px 15px 22px;max-height:78vh;overflow-y:auto"></div></div></div>';
   add(sheet('webAuth','')); add(sheet('webPay','Pay')); add(sheet('webDet','Account details')); add(sheet('webInbox','Messages'));
   // slice 3: "Pending Orders" is the customer's whole order list here, with the delivered logins: My Orders
-  TAB_TITLES.pending='My Orders';
-  const pt=document.querySelector('.tabbar .tb[data-tab="pending"] span:nth-child(2)'); if(pt) pt.textContent='My Orders';
+  TAB_TITLES.pending='My subscriptions';
+  const pt=document.querySelector('.tabbar .tb[data-tab="pending"] span:nth-child(2)'); if(pt) pt.textContent='My subscriptions';
   document.title='Medic Accounts';
   TAB_TITLES.catalog='Medic Accounts';   // the brand on the website (owner, 1 Dec 2026)
   { const ht=document.getElementById('hdrTitle'); if(ht&&ht.textContent==='Medic SalesBot') ht.textContent='Medic Accounts'; }

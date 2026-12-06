@@ -718,3 +718,34 @@ html.web .wt-tk-err{color:var(--d-badge);font-size:14px;margin:10px 0 0}
 html.web .wt-tk-err:empty{display:none}
 html.web .wt-tk-send{margin-top:14px}
 html.web .wt-tk-done{padding:16px;border-radius:16px;background:var(--d-em-soft);color:var(--d-ink);font-weight:650;margin:4px 0 14px;line-height:1.45}
+/* ══ Web audit A (owner, 6 Dec 2026) ══ */
+/* 5. the chat button: a header icon on phones (it covered the hero's Search, the Shop's "+" and form fields); never in checkout */
+html.web body.in-checkout #wcBtn{display:none!important}
+html.web .hdr #wcBtn.wt-wc-hdr{position:relative;display:flex;inset:auto!important;width:44px;height:44px;padding:0;border-radius:14px;
+  background:rgba(232,196,106,.14);box-shadow:none;color:var(--d-gold);z-index:auto}
+html.web .hdr #wcBtn.wt-wc-hdr:hover{background:rgba(232,196,106,.24)}
+html.web .hdr #wcBtn.wt-wc-hdr svg{width:22px;height:22px}
+html.web .hdr #wcBtn.wt-wc-hdr .wt-ask{display:none}
+html.web .hdr #wcBtn.wt-wc-hdr .wc-badge{top:2px;right:0;border-color:var(--d-dark)}
+html.web body:has(.overlay.on) .hdr #wcBtn.wt-wc-hdr{display:flex;visibility:hidden}   /* no jump in the header under a sheet */
+html.web body.in-checkout .hdr #wcBtn.wt-wc-hdr{display:none!important}
+/* 6. the Pay screen: the order card padded, the receipt upload a large button / drop zone with the chosen files */
+html.web #webPayBody .wt-paycard{padding:4px 16px;overflow:visible}
+html.web #webPayBody .wt-paycard #wpItems{padding:12px 0 2px;overflow-wrap:anywhere;color:var(--d-ink)}
+html.web #webPayBody .wt-paycard #wpItems>div{padding:2px 0}
+html.web #webPayBody .wt-paycard .sumrow{gap:12px}
+html.web #webPayBody .wt-paycard .sumrow .r{text-align:right}
+html.web .wt-file-hidden{position:absolute!important;width:1px!important;height:1px!important;opacity:0;overflow:hidden;clip:rect(0 0 0 0)}
+html.web .wt-drop{display:flex;align-items:center;gap:14px;min-height:64px;margin:12px 0 8px;padding:14px 16px;border:2px dashed rgba(15,107,79,.35);
+  border-radius:18px;background:#f3f9f5;color:var(--d-ink,#13261e);cursor:pointer;box-sizing:border-box}
+html.web .wt-drop:hover,html.web .wt-drop.wt-drag{border-color:#0f6b4f;background:#e5f1ea}
+html.web .wt-drop:focus-visible{outline:3px solid #0f6b4f;outline-offset:2px}
+html.web .wt-drop-ic{flex:none;width:44px;height:44px;border-radius:14px;background:#0f6b4f;color:#fff;display:flex;align-items:center;justify-content:center}
+html.web .wt-drop-ic .wt-ic{width:22px;height:22px}
+html.web .wt-drop-t{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:13px;color:var(--d-ink2,#4b5b53)}
+html.web .wt-drop-t b{font-size:15px;color:var(--d-ink,#13261e)}
+html.web .wt-files{display:flex;flex-direction:column;gap:6px}
+html.web .wt-file{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 4px 4px 12px;border:1px solid var(--d-line,#e3e8e5);border-radius:14px;background:#fff;color:var(--d-ink,#13261e);font-size:13.5px}
+html.web .wt-file .wt-ic{flex:none;width:18px;height:18px;color:#0f6b4f}
+html.web .wt-file-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html.web .wt-file-x{flex:none;min-height:40px;min-width:44px;padding:0 12px;border:0;border-radius:11px;background:#fdecec;color:#b91c1c;font:inherit;font-weight:650;cursor:pointer}

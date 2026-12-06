@@ -12,6 +12,8 @@ const WT_PATHS={
   box:'<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
   help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.6v.6"/><circle cx="12" cy="17.2" r=".6" fill="currentColor"/>',
   check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  upload:'<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/>',
+  file:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   shield:'<path d="M12 3 4.5 6v6c0 4.5 3.2 7.8 7.5 9 4.3-1.2 7.5-4.5 7.5-9V6z"/><path d="m8.8 12 2.3 2.3 4.4-4.6"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   mail:'<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/>',
@@ -237,7 +239,7 @@ function wtBuildHero(){
     +'<h1 id="wtHeroTitle">Every medical subscription. <span class="wt-gold">One easy checkout.</span></h1>'
     +'<p class="wt-lede">UpToDate, iMD, AMBOSS, MKSAP and more, activated in your name. Pay by card, crypto or the app you already use, and get your login by email.</p>'
     +'<form class="wt-search" role="search" onsubmit="return wtSearchSubmit(event)"><label class="wt-sr" for="wtSearch">Search subscriptions</label>'+wtIc('search','wt-search-ic')
-    +'<input id="wtSearch" type="search" placeholder="Search 25+ tools…" autocomplete="off" oninput="wtFind(this.value,false)"><button class="wt-btn wt-btn-gold" type="submit">Search</button></form>'
+    +'<input id="wtSearch" type="search" placeholder="Search subscriptions" autocomplete="off" oninput="wtFind(this.value,false)"><button class="wt-btn wt-btn-gold" type="submit">Search</button></form>'
     +(chips?'<div class="wt-qchips"><span>Popular:</span>'+chips+'</div>':'')
     +'<div class="wt-stats"><div><b>Minutes</b><span>iMD delivery</span></div><div><b>24–48 h</b><span>other tools</span></div></div>'
     +(intl?'<p class="wt-paybar">'+wtIc('card')+'<span><b>'+intl+'+ international payment methods</b> in addition to local payment methods</span></p>':'')+'</div>'
@@ -335,7 +337,7 @@ function wtBuildShop(){
   const p1=document.getElementById('p1'); if(!p1||document.getElementById('pShop')) return;
   const page=wtEl('<div class="page" id="pShop"><div class="wt-sec-head"><h2>Shop</h2></div>'
     +'<div class="wt-shop-search" role="search"><label class="wt-sr" for="wtShopSearch">Search subscriptions</label>'+wtIc('search','wt-search-ic')
-    +'<input id="wtShopSearch" type="search" placeholder="Search subscriptions…" autocomplete="off" oninput="wtFind(this.value,false)"></div>'
+    +'<input id="wtShopSearch" type="search" placeholder="Search subscriptions" autocomplete="off" oninput="wtFind(this.value,false)"></div>'
     +'<div id="wtShopList"></div></div>');
   const list=page.querySelector('#wtShopList'), above=new Set(), names=new Set();
   const take=ids=>ids.forEach(id=>{ above.add(id); if(IMAP[id]) names.add(wtNorm(IMAP[id].title)); });
@@ -712,7 +714,7 @@ function wtBuildMsgSheet(){
 }
 function wtCloseMsgs(){ const o=document.getElementById('wtMsgOverlay'); if(o) o.classList.remove('on'); }
 function wtOpenMsgs(tab){
-  if(!WEB_SESSION){ webOpenAuth('login','Log in to see your messages.'); return; }
+  if(!WEB_SESSION){ wtLoginFor(tab==='ann'?'ann':'msgs',tab==='ann'?'Log in to see the announcements.':'Log in to see your messages.'); return; }
   if(!webVerified()){ webOpenAuth('account','Confirm your email address first.'); return; }
   wtBuildMsgSheet();
   document.getElementById('wtMsgOverlay').classList.add('on');
@@ -876,7 +878,241 @@ function webThemeInit(){
     wtPlaceResults();   // the results of a search on the Shop tab show there; the category names "More/All subscriptions" are not shown
     document.querySelectorAll('#searchResults .sl').forEach(e=>{ if(/^(more|all) subscriptions$/i.test(e.textContent.trim())) e.style.display='none'; }); });
   window.webRenderPending=wtRenderSubs;   // My subscriptions: two tabs (owner, 6 Dec 2026)
+  wtAuditInit();   // web audit A (owner, 6 Dec 2026): sessions, saved cart and checkout, Back button, chat button, Pay screen
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
   document.addEventListener('click',e=>{ const m=document.querySelector('.wt-mnav[open]'); if(m&&!m.contains(e.target)) m.open=false; });
 }
 
+// ══ Web audit A (owner, 6 Dec 2026) ══════════════════════════════════════════════════════════════════════════════
+// 1–2. A lapsed session or a logged-out action never shows the Mini App's "reopen the Shop from the bot": the login sheet
+// opens with a short note, and after the login the customer is back where they were, cart and typed details kept. The
+// same customer logging in again needs no reload (nothing is lost, passwords included); any other login reloads, and the
+// saved cart and checkout (below) bring them back.
+// 4. The cart (with the UpToDate set-ups) is kept in localStorage on every change; the checkout step and the typed
+// details in sessionStorage (this tab only, never the passwords typed for an account), cleared once the order is placed
+// or on logout. The browser's Back goes one step back inside the site (sheets first).
+const WT_CO_KEY='medic_web_checkout', WT_RESUME_KEY='medic_web_resume', WT_NAV_KEY='medic_web_nav';
+let wtAfterLogin='', wtReopen=[];
+const wtSS={get(k){ try{ return JSON.parse(sessionStorage.getItem(k)||'null'); }catch(e){ return null; } },
+  set(k,v){ try{ if(v==null) sessionStorage.removeItem(k); else sessionStorage.setItem(k,JSON.stringify(v)); }catch(e){} }};
+function wtOn(id){ const e=document.getElementById(id); return !!(e&&e.classList.contains('on')); }
+function wtSaveCart(){ webStore(WEB_CART_KEY,{cart,upSaved:(typeof upSaved!=='undefined'?upSaved:[])}); }
+function wtSaveCheckout(step){
+  if(!cartSize()){ wtSS.set(WT_CO_KEY,null); return; }
+  const det={}; document.querySelectorAll('#detForms .dblock').forEach(b=>{ const v={};
+    b.querySelectorAll('input').forEach(i=>{ if(i.name&&i.type!=='password') v[i.name]=i.value; });   // never a password
+    det[b.dataset.id+'|'+b.dataset.idx]={t:b.dataset.type||'',v}; });
+  const old=wtSS.get(WT_CO_KEY)||{};
+  wtSS.set(WT_CO_KEY,{step:step!=null?step:(wtOn('p3')?'payment':wtOn('p2')?'details':''),det:Object.keys(det).length?det:(old.det||{})});
+}
+function wtLoginFor(what,note){
+  wtSaveCart(); wtSaveCheckout(what==='order'&&!wtOn('p2')&&!wtOn('p3')?'details':null);
+  wtAfterLogin=what||''; wtSS.set(WT_RESUME_KEY,wtAfterLogin||null);
+  wtReopen=[...document.querySelectorAll('.overlay.on')].map(o=>o.id).filter(id=>id&&id!=='webAuthOverlay');
+  wtReopen.forEach(id=>document.getElementById(id).classList.remove('on'));
+  if(document.body.classList.contains('wc-open')&&window.webChatToggle) webChatToggle(false);
+  webOpenAuth('login',note);
+}
+function wtSessionLost(what){
+  WEB_SESSION=null; webStore(WEB_SESSION_KEY,null);
+  wtLoginFor(what||'',what==='order'?'Please log in again to finish your order.':'Please log in again to continue.');
+}
+window.wtSessionLost=wtSessionLost;
+function wtResume(what,live){
+  if(live) wtReopen.forEach(id=>{ const o=document.getElementById(id); if(o) o.classList.add('on'); });
+  wtReopen=[];
+  if(what==='tickets') openTickets();
+  else if(what==='ann') wtOpenMsgs('ann');
+  else if(what==='msgs') wtOpenMsgs('messages');
+  else if(what==='order'&&live) showToast("You're logged in. Tap I've Paid again to finish your order.");
+}
+function wtRestore(){
+  const saved=(()=>{ try{ return JSON.parse(localStorage.getItem(WEB_CART_KEY)||'null'); }catch(e){ return null; } })();
+  const hid=new Set((WEB&&WEB.hidden)||[]); let dropped=0;
+  if(saved&&saved.cart&&typeof saved.cart==='object'){
+    Object.entries(saved.cart).forEach(([id,i])=>{
+      const q=Math.min(Math.floor(+(i&&i.qty)||0),MAX_QTY); if(q<=0||cart[id]) return;
+      const it=IMAP[id];
+      if(!it||REMOVED_IDS.has(id)||OOS_IDS.has(id)||hid.has(id)||(TOOLKIT.has(id)&&!(Number(it.price)>0))||promoHiddenNow(id)){ dropped++; return; }
+      cart[id]={name:it.fullname||it.name,price:promoLivePrice(id),qty:q};
+      document.querySelectorAll('#ab-'+id).forEach(b=>{ b.textContent='✓'; b.classList.add('in'); });
+    });
+    if(Array.isArray(saved.upSaved)) upSaved=saved.upSaved.filter(x=>x&&typeof x.plan==='string'&&IMAP[x.plan]).map(x=>({plan:x.plan,ai:typeof x.ai==='string'?x.ai:''}));
+    syncBasket();
+    if(dropped) showToast(dropped===1?'One item in your cart is no longer available, so we took it out.':'Some items in your cart are no longer available, so we took them out.');
+  }
+  const co=wtSS.get(WT_CO_KEY), what=wtSS.get(WT_RESUME_KEY); wtSS.set(WT_RESUME_KEY,null);
+  const can=WEB_SESSION&&webVerified()&&AUTH_UID;
+  if(can&&cartSize()&&((co&&co.step)||what==='order')){
+    goDetails();
+    if(wtOn('p2')&&co&&co.det){ buildDetailForms(co.det);
+      const ins=[...document.querySelectorAll('#detForms input')];
+      if(co.step==='payment'&&ins.every(i=>i.value.trim())) goPayment();
+      else if(ins.some(i=>i.type==='password'&&!i.value)) setTimeout(()=>showToast('Please type the passwords again: we never keep them.'),dropped?2000:0);
+    }
+  }
+  if(can&&what&&what!=='order') setTimeout(()=>wtResume(what,false),0);
+}
+// ── 4. the Back button: one history entry per tab, checkout step and open sheet (or the chat). The UI is watched (the
+// pages' and sheets' class "on"), so every way of opening or closing something counts; closing a sheet or "← Back"
+// on a step goes back in history instead of adding an entry.
+let wtNav={wt:1,i:0,tab:'catalog',co:'',sheet:''}, wtNavStack=[], wtNavOn=false, wtNavApplying=false, wtNavExpect=0;
+function wtNavSnap(){
+  const co=wtOn('p3')?'payment':wtOn('p2')?'details':'';
+  const tab=wtOn('p1')?'catalog':wtOn('pShop')?'shop':(wtOn('pPending')||wtOn('pSubs'))?'pending':wtOn('pContact')?'contact':(wtNav.tab||'catalog');
+  const sh=[...document.querySelectorAll('.overlay.on')].map(o=>o.id).filter(Boolean);
+  if(document.body.classList.contains('wc-open')) sh.push('chat');
+  return {tab,co,sheet:sh.join(',')};
+}
+const wtNavSame=(a,b)=>!!a&&!!b&&a.tab===b.tab&&a.co===b.co&&a.sheet===b.sheet;
+function wtNavSave(){ wtSS.set(WT_NAV_KEY,wtNavStack.slice(0,wtNav.i+1)); window.wtNavState=wtNav; }
+const wtNavUrl=()=>location.pathname+location.search;
+function wtNavReplace(s){ wtNav=Object.assign({wt:1,i:wtNav.i},s,{wt:1,i:wtNav.i}); wtNavStack[wtNav.i]=wtNav; wtNavRS(wtNav,'',wtNavUrl()); wtNavSave(); }
+function wtNavPush(s){ wtNav=Object.assign({},s,{wt:1,i:wtNav.i+1}); wtNavStack.length=wtNav.i; wtNavStack[wtNav.i]=wtNav; history.pushState(wtNav,'',wtNavUrl()); wtNavSave(); }
+let wtNavRS=(s,t,u)=>History.prototype.replaceState.call(history,s,t,u);
+function wtNavSync(){
+  if(!wtNavOn||wtNavExpect>0) return;
+  wtSaveCheckout();
+  const s=wtNavSnap();
+  if(!(history.state&&history.state.wt)){   // a #link's own entry (no state yet): it becomes the next step, this view
+    wtNav=Object.assign({},s,{wt:1,i:wtNav.i+1}); wtNavStack.length=wtNav.i; wtNavStack[wtNav.i]=wtNav;
+    wtNavRS(wtNav,'',location.pathname+location.search+location.hash); wtNavSave(); return;
+  }
+  if(wtNavSame(s,wtNav)) return;
+  if(wtNavApplying){ wtNavReplace(s); return; }
+  if(wtNav.co&&!s.co&&!cartSize()){ wtNavReplace(Object.assign({},s,{sheet:''})); if(wtNavSame(s,wtNav)) return; }   // order placed: the steps are done
+  const prev=wtNavStack[wtNav.i-1];
+  if(prev&&wtNavSame(s,prev)){   // a sheet closed, or "← Back" on a step: the same as the browser's Back
+    wtNavExpect++; history.back();
+    setTimeout(()=>{ if(wtNavExpect>0){ wtNavExpect=0; wtNavSync(); } },1000);
+    return;
+  }
+  wtNavPush(s);
+}
+const WT_CLOSE={basketOverlay:'closeBasket',webAuthOverlay:'webCloseAuth',wtDelOverlay:'wtCloseDelivery',wtTkOverlay:'wtCloseTicket',
+  wtMsgOverlay:'wtCloseMsgs',ticketsOverlay:'closeTickets',annOverlay:'closeAnnouncements',pmDetailOverlay:'closePmDetail'};
+function wtNavShowable(s){ return !((s.co||/basketOverlay|pmDetailOverlay/.test(s.sheet||''))&&!cartSize()); }
+function wtNavApply(s){
+  wtNavApplying=true;
+  try{
+    const want=new Set(String(s.sheet||'').split(',').filter(Boolean));
+    document.querySelectorAll('.overlay.on').forEach(o=>{ if(want.has(o.id)) return; const f=window[WT_CLOSE[o.id]]; if(typeof f==='function') f(); else o.classList.remove('on'); });
+    if(!want.has('chat')&&document.body.classList.contains('wc-open')&&window.webChatToggle) webChatToggle(false);
+    const cur=wtNavSnap();
+    if(s.co==='details'){ if(cur.co!=='details') goDetails(); }
+    else if(s.co==='payment'){ if(cur.co!=='payment'){ if(cur.co!=='details') goDetails(); if(wtOn('p2')) goPayment(); } }
+    else if(cur.co||cur.tab!==s.tab) switchTab(s.tab);
+    if(want.has('basketOverlay')&&!wtOn('basketOverlay')) openBasket();
+    if(want.has('chat')&&!document.body.classList.contains('wc-open')&&window.webChatToggle) webChatToggle(true);
+  }catch(e){ console.error(e); }
+  setTimeout(()=>{ wtNavApplying=false; wtNavSync(); },0);
+}
+function wtNavInit(){
+  if(wtNavOn) return;
+  const h=history.state, i=(h&&h.wt&&+h.i>=0)?Math.floor(+h.i):0;
+  const st=(h&&h.wt&&Array.isArray(wtSS.get(WT_NAV_KEY)))?wtSS.get(WT_NAV_KEY):[];
+  wtNavStack=st.slice(0,i); wtNav={wt:1,i,tab:'catalog',co:'',sheet:''};
+  const s=wtNavSnap(); wtNavReplace(Object.assign({},s,{sheet:''}));
+  wtNavOn=true;
+  if(s.sheet) wtNavPush(s);
+  // the routers' replaceState(null, …) (deep links, login) keeps this entry's place in the site's history
+  // a #link followed inside the site (its own entry, no state) becomes a step of the site's history (the view before it)
+  history.replaceState=function(st2,t,u){
+    if(st2==null&&history.state&&history.state.wt) st2=history.state;
+    else if(st2==null){ const v=wtNavSnap(); wtNav={wt:1,i:wtNav.i+1,tab:v.tab,co:v.co,sheet:''}; wtNavStack.length=wtNav.i; wtNavStack[wtNav.i]=wtNav; wtNavSave(); st2=wtNav; }
+    return wtNavRS(st2,t,u); };
+  window.addEventListener('popstate',e=>{
+    const s2=e.state; if(!s2||!s2.wt) return;   // a #link typed in: webRoute handles it
+    if(wtNavExpect>0){ wtNavExpect--; wtNav=s2; wtNavSave(); wtNavSync(); return; }
+    const back=s2.i<wtNav.i; wtNav=s2; wtNavSave();
+    // e.g. a checkout step of an order already placed, or an entry that looks just like this one: one more step back
+    if(back&&s2.i>0&&(!wtNavShowable(s2)||wtNavSame(s2,wtNavSnap()))){ history.back(); return; }
+    wtNavApply(s2);
+  });
+  new MutationObserver(ms=>{ if(ms.some(m=>m.target===document.body||(m.target.classList&&(m.target.classList.contains('overlay')||m.target.classList.contains('page'))))) wtNavSync(); })
+    .observe(document.body,{attributes:true,attributeFilter:['class'],subtree:true});
+}
+// ── 5. the chat button: on phones it is a header icon (it covered the hero's Search, the Shop's "+" and form fields);
+// on computers it floats as before; hidden during checkout everywhere.
+function wtChatDock(){
+  const b=document.getElementById('wcBtn'), icons=document.querySelector('.hdr .hdr-icons'); if(!b||!icons) return;
+  const phone=!window.matchMedia||matchMedia('(max-width:640px)').matches;
+  if(phone&&b.parentElement!==icons){ icons.insertBefore(b,document.getElementById('webAccBtn')||icons.firstChild); b.classList.add('wt-wc-hdr'); }
+  else if(!phone&&b.parentElement===icons){ document.body.appendChild(b); b.classList.remove('wt-wc-hdr'); }
+}
+// ── 6. the Pay screen: a padded order card, and a large upload button / drop zone with the chosen files and Remove
+function wtPayEnhance(){
+  const body=document.getElementById('webPayBody'); if(!body) return;
+  const card=body.querySelector('.card'); if(card) card.classList.add('wt-paycard');
+  const f=document.getElementById('wpFile'); if(!f||document.getElementById('wtDrop')) return;
+  const maxN=(WEB&&WEB.receipt_max_files)||5, maxMb=(WEB&&WEB.receipt_max_mb)||10;
+  f.classList.add('wt-file-hidden');
+  const z=wtEl('<label id="wtDrop" class="wt-drop" for="wpFile"><span class="wt-drop-ic">'+wtIc('upload')+'</span><span class="wt-drop-t"><b>Upload your payment receipt</b><span></span></span></label>');
+  z.querySelector('.wt-drop-t span').textContent='Photos or PDF · up to '+maxN+' files, '+maxMb+' MB each';
+  z.addEventListener('dragover',e=>{ e.preventDefault(); z.classList.add('wt-drag'); });
+  z.addEventListener('dragleave',()=>z.classList.remove('wt-drag'));
+  z.addEventListener('drop',e=>{ e.preventDefault(); z.classList.remove('wt-drag'); if(e.dataTransfer&&e.dataTransfer.files) webPickFiles({target:{files:e.dataTransfer.files,value:''}}); });
+  z.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); f.click(); } });
+  z.tabIndex=0; z.setAttribute('role','button');
+  f.parentNode.insertBefore(z,f);
+  const hint=document.getElementById('wpList')&&document.getElementById('wpList').nextElementSibling; if(hint&&/up to/.test(hint.textContent)) hint.textContent='The receipt should show the amount and a transaction reference.';
+  wtPayList();
+}
+function wtPayList(){
+  const l=document.getElementById('wpList'); if(!l) return;
+  l.textContent=''; l.classList.add('wt-files');
+  webPayFiles.forEach((x,i)=>{ const r=wtEl('<div class="wt-file">'+wtIc('file')+'<span class="wt-file-n"></span><button type="button" class="wt-file-x">Remove</button></div>');
+    r.querySelector('.wt-file-n').textContent=x.name; r.querySelector('.wt-file-x').setAttribute('aria-label','Remove '+x.name);
+    r.querySelector('.wt-file-x').onclick=()=>{ webPayFiles.splice(i,1); wtPayList(); };
+    l.appendChild(r); });
+}
+function wtAuditInit(){
+  const wrap=(name,after)=>{ const f=window[name]; if(typeof f!=='function') return; window[name]=function(){ const r=f.apply(this,arguments); try{ after.apply(this,arguments); }catch(e){ console.error(e); } return r; }; };
+  // the website's own wording and its session (the page's AUTH_TOK is the session it was loaded with)
+  window.ordersUnavailableReason=function(){
+    if(!WEB_SESSION||!WEB_SESSION.tok) return 'Please log in to continue.';
+    if(!webVerified()) return 'Please confirm your email address first.';
+    return null;
+  };
+  window.withAuth=function(p){ const sep=p.includes('?')?'&':'?';
+    return apiBase()+p+sep+'uid='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.uid)||AUTH_UID)+'&tok='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.tok)||AUTH_TOK); };
+  window.apiGet=async function(path){
+    const reason=ordersUnavailableReason();
+    if(reason){ if(!WEB_SESSION) wtLoginFor(/my_tickets/.test(path)?'tickets':/announcements/.test(path)?'ann':'',reason); throw new Error(reason); }
+    const resp=await fetch(withAuth(path)); const data=await resp.json().catch(()=>({}));
+    if(resp.status===401){ wtSessionLost(/my_tickets/.test(path)?'tickets':/announcements/.test(path)?'ann':''); throw new Error('Please log in again to continue.'); }
+    if(!resp.ok||data.ok===false) throw new Error(data.error||('HTTP '+resp.status));
+    return data;
+  };
+  { const wa=window.webApi; window.webApi=async function(method,path){ const had=!!WEB_SESSION; const d=await wa.apply(this,arguments);
+      if(d&&d._status===401&&had&&!/^(login|verify|change_password|logout|register|forgot|reset|resend_verification|oauth_|pulse|me\b|chat\b)/.test(String(path)))
+        wtSessionLost(wtOn('webPayOverlay')||wtOn('pmDetailOverlay')||wtOn('p3')||wtOn('p2')?'order':'');
+      return d; }; }
+  { const wl=window.webLoggedIn; window.webLoggedIn=function(d){
+      if(d&&d.tok&&d.verified&&AUTH_UID&&String(d.uid)===String(AUTH_UID)){   // the same customer again: nothing reloads
+        WEB_SESSION={uid:d.uid,tok:d.tok,email:d.email,verified:true}; webStore(WEB_SESSION_KEY,WEB_SESSION);
+        const w=wtAfterLogin; wtAfterLogin=''; wtSS.set(WT_RESUME_KEY,null); webCloseAuth(); wtResume(w,true); return;
+      }
+      wtSaveCart(); wtSaveCheckout(); return wl.apply(this,arguments); }; }
+  window.webCanOrder=function(){
+    if(!WEB_SESSION){ wtLoginFor('order','Log in or create an account to place your order. Your cart is kept.'); return false; }
+    if(!webVerified()){ webOpenAuth('account','Confirm your email address before ordering.'); return false; }
+    return true;
+  };
+  { const ot=window.openTickets; window.openTickets=function(){
+      if(!WEB_SESSION){ wtLoginFor('tickets','Log in to see your tickets.'); return; }
+      if(!webVerified()){ webOpenAuth('account','Confirm your email address first.'); return; }
+      return ot.apply(this,arguments); }; }
+  window.openAnnouncements=()=>wtOpenMsgs('ann');
+  window.webSaveCart=wtSaveCart; window.webRestoreCart=wtRestore;
+  wrap('syncBasket',wtSaveCart);
+  wrap('webAfterOrder',()=>wtSS.set(WT_CO_KEY,null));
+  { const lo=window.webLogout; window.webLogout=function(){ wtSS.set(WT_CO_KEY,null); wtSS.set(WT_RESUME_KEY,null); return lo.apply(this,arguments); }; }
+  document.addEventListener('input',e=>{ if(e.target&&e.target.closest&&e.target.closest('#detForms')) wtSaveCheckout(); });
+  document.addEventListener('click',e=>{ if(e.target&&e.target.closest&&e.target.closest('#detForms .tbtn')) setTimeout(()=>wtSaveCheckout(),0); });
+  { const op=window.webOpenPay; window.webOpenPay=async function(){ const r=await op.apply(this,arguments); try{ wtPayEnhance(); }catch(e){ console.error(e); } return r; }; }
+  { const pf=window.webPickFiles; window.webPickFiles=async function(){ const r=await pf.apply(this,arguments); wtPayList(); return r; }; }
+  { const si=document.getElementById('searchInput'); if(si) si.placeholder='Search subscriptions'; }
+  wtChatDock(); window.addEventListener('resize',wtChatDock);
+  setTimeout(wtNavInit,0);
+}

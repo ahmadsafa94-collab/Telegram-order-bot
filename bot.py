@@ -10252,7 +10252,7 @@ async def finalize_order_confirmation(context: ContextTypes.DEFAULT_TYPE, order_
             with web_event("payment_ok", order_id):
                 await context.bot.send_message(chat_id=user_id, text=(
                     f"✅ Payment confirmed for order #{order_id}! We're preparing it now. You'll get an email when "
-                    "it is ready, and you can follow it under My Orders on the website."))
+                    "it is ready, and you can follow it under My subscriptions on the website."))
         else:
             await context.bot.send_message(
                 chat_id=user_id,
@@ -14295,7 +14295,7 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
                 f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
                 'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else
                                                          "Open My subscriptions" if kind in _WEB_LOGIN_KINDS
-                                                         else "Open My Orders")
+                                                         else "Open My subscriptions")
                 + '</a></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px;border-top:1px solid #e3e8ee;{font}font-size:12px;'
                 f'line-height:1.5;color:#6b7280">{e(footer)}<br>Medic Accounts · {e(site)}</td></tr>')
@@ -14463,7 +14463,7 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             try:
                 await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
                     f"⚠️ The email to {to}{note} ({subject}) failed ({(err or 'unknown error')[:120]}). "
-                    "It is still on the website under My Orders; tell them on WhatsApp."))
+                    "It is still on the website under My subscriptions; tell them on WhatsApp."))
             except Exception:
                 logger.exception("web: could not tell the admin about a failed email")
         else:
@@ -16285,7 +16285,7 @@ def web_order_problem(user_id: int, data: dict):
         return "Your cart has a subscription that can't be bought on the website. Please remove it."
     if _web_open_unpaid_orders(user_id) >= WEB_MAX_UNPAID_ORDERS:
         return (f"You already have {WEB_MAX_UNPAID_ORDERS} orders waiting for payment. Pay one of them, or cancel "
-                "one under My Orders (✖️ Cancel order), before placing another.")
+                "one under My subscriptions (✖️ Cancel order), before placing another.")
     code = data.get("discount_code") if isinstance(data.get("discount_code"), str) else ""
     if code.strip() and _web_code_used(user_id, code):   # slice 3: one use of a code per web account
         return (f"You've already used the discount code {code.strip().upper()[:40]} on another order. Each code "
@@ -16592,7 +16592,7 @@ async def _web_ask_details(bot, user_id: int, order_id: int, fulfilment_id: int,
         with web_event("details_needed", order_id):
             await bot.send_message(chat_id=user_id, text=(
                 f"🔐 To set up {name} (Order #{order_id}), we need your account details.\n\n"
-                "Log in to the website and open My Orders to send them."))
+                "Log in to the website and open My subscriptions → Pending subscriptions to send them."))
     except Exception:
         logger.exception("web: couldn't ask for the details of order #%s unit %s", order_id, fulfilment_id)
 
@@ -17941,13 +17941,15 @@ def _web_head_tags() -> str:
     """The website's <head> extras: favicon, description and Open Graph / Twitter tags with absolute URLs."""
     site = _web_site_url()
     esc = lambda v: (str(v).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;"))
-    image = f"{site}/img/og-image.jpg"
+    image = f"{site}/img/og-medicaccounts-2026.jpg"   # design D (owner, 6 Dec 2026): a new name, so previews refresh
     tags = [
         '<meta name="color-scheme" content="light">',
         '<meta name="theme-color" content="#05241d">',   # design D's dark header (2 Dec 2026)
         f'<meta name="description" content="{esc(_WEB_DESCRIPTION)}">',
-        '<link rel="icon" type="image/jpeg" href="/img/bot-icon.jpg">',
-        '<link rel="apple-touch-icon" href="/img/bot-icon.jpg">',
+        # design D's gold square with the green cross (owner, 6 Dec 2026); the chat keeps the robot
+        '<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">',
+        '<link rel="icon" type="image/png" sizes="32x32" href="/img/favicon-32.png">',
+        '<link rel="apple-touch-icon" sizes="180x180" href="/img/favicon-180.png">',
         f'<link rel="canonical" href="{esc(site + "/")}">',
         '<meta property="og:type" content="website">',
         f'<meta property="og:site_name" content="{_WEB_BRAND}">',
@@ -17957,7 +17959,8 @@ def _web_head_tags() -> str:
         f'<meta property="og:image" content="{esc(image)}">',
         '<meta property="og:image:width" content="1200">',
         '<meta property="og:image:height" content="630">',
-        f'<meta property="og:image:alt" content="{_WEB_BRAND}: official medical subscriptions, delivered fast">',
+        f'<meta property="og:image:alt" content="{_WEB_BRAND}: official medical subscriptions for doctors and students worldwide">',
+        '<meta property="og:image:type" content="image/jpeg">',
         '<meta name="twitter:card" content="summary_large_image">',
         f'<meta name="twitter:title" content="{_WEB_BRAND}">',
         f'<meta name="twitter:description" content="{esc(_WEB_DESCRIPTION)}">',
@@ -18060,6 +18063,18 @@ async def http_site_index(request):
         return web.Response(status=304, headers={**_WEB_PAGE_HEADERS, "ETag": etag})
     return web.Response(text=html, content_type="text/html", charset="utf-8",
                         headers={**_WEB_PAGE_HEADERS, "ETag": etag})
+
+
+async def http_site_favicon(request):
+    """/favicon.ico on the website (design D's icon); an unknown path's 404 while the website is off."""
+    from aiohttp import web
+    if not _web_enabled():
+        raise web.HTTPNotFound()
+    if request.method not in ("GET", "HEAD"):
+        raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+    return web.FileResponse(os.path.join(_WEB_DIR, "img", "favicon.ico"),
+                            headers={"Cache-Control": "public, max-age=86400", "Content-Type": "image/x-icon",
+                                     "X-Content-Type-Options": "nosniff"})
 
 
 async def http_site_img(request):
@@ -23374,6 +23389,7 @@ def build_api_app(application):
     # 🌐 the website: any method, so with WEB_SHOP_ENABLED off every request is an unknown path's 404 as before
     api_app.router.add_route("*", "/", http_site_index)
     api_app.router.add_route("*", "/img/{name}", http_site_img)
+    api_app.router.add_route("*", "/favicon.ico", http_site_favicon)   # browsers ask for it by themselves (6 Dec 2026)
     return api_app
 
 
@@ -25710,7 +25726,7 @@ async def _send_reask_message(application, fulfilment_id: int, user_id: int, ord
     if note:
         text += f"\n\n{note}"
     if is_web_user(user_id):   # 🌐 answered with the website's form, not in a chat; emailed "We need your details"
-        text += "\n\nLog in to the website and open My Orders to send them."
+        text += "\n\nLog in to the website and open My subscriptions → Pending subscriptions to send them."
         try:
             with web_event("details_needed", order_id):
                 await application.bot.send_message(chat_id=user_id, text=text)
