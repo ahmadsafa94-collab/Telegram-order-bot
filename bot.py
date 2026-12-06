@@ -14158,10 +14158,11 @@ _WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
 # together with the chat log's _SECRET_VALUE_RE
 _WEB_LOGIN_LIKE_RE = re.compile(
     r"(?i)(?:"
-    r"(?<!\w)(?:password|passcode|passwd|pass|pwd|pin|otp|serial(?:\s*(?:code|number|no\.?|key))?"
+    r"(?<!\w)(?:password|passcode|passwd|pass|pwd|pw|pin|otp|username|user\s*name|login|serial(?:\s*(?:code|number|no\.?|key))?"
     r"|(?:activation|redeem|access|license|licence|gift|voucher|promo|discount)?\s*(?:code|key))"
     r"[\s*_`~]*(?:[:：=]|\s[-–—])\s*\S"
     r"|(?<!\w)pass(?:word)?\s+(?:is|was)\s+\S"
+    r"|(?<!\w)(?:user(?:name)?|login)\s+\S+\s+(?:pw|pwd|pass(?:word)?)\s+\S"   # "user ann pw Hunter-2" (6 Dec 2026)
     r"|/redeem\b"
     r"|كلمة\s*(?:المرور|السر)|اسم\s*المستخدم|رمز\s*(?:التفعيل|الدخول)"
     r")")
