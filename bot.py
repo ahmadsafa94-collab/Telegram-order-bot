@@ -16757,7 +16757,6 @@ _WEB_CRED_PASS_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?password\s*:\s*(.*?)\s*
 #    website login of an app + browser UpToDate plan; "buttons_first" puts them above the notes (MKSAP);
 #  - "after" are notes shown under the buttons (iMD).
 WEB_UTD_SITE_URL = "https://" + UTD_WEBSITE_HOST
-WEB_IMD_MAC_APP_URL = "https://en.imedicaldoctor.net/dl"         # the owner's MacOS app link (6 Dec 2026)
 WEB_IMD_ANDROID_URL = "https://" + IMD_APK_URL                     # https://sg.imedicaldoctor.net/imd200.apk
 WEB_IMD_WEB_URL = "https://" + IMD_WEB_URL                         # https://www.imdweb.org
 WEB_MKSAP_LOGIN_URL = "https://idrqbank.com/login"
@@ -16787,7 +16786,7 @@ WEB_DELIVERY_NOTES = {
                   ("♦️", "This account is designated for exclusive use by one individual. Please ensure your password "
                          "is not shared with others. Unauthorized sharing or misuse may result in account suspension.")],
         "buttons_title": "🛑 Installation guide",
-        "buttons": [("MacOS app", WEB_IMD_MAC_APP_URL, "button"), ("📱 Android app", WEB_IMD_ANDROID_URL, "button")],
+        "buttons": [("MacOS app", WEB_IMD_MAC_URL, "button"), ("📱 Android app", WEB_IMD_ANDROID_URL, "button")],
         "after": [("🌐", "Web version for all platforms, including iOS and Windows: www.imdweb.org",
                    ("www.imdweb.org", WEB_IMD_WEB_URL)),
                   ("", "There is no app for Windows or iOS: use the web app instead.")]},
