@@ -16906,6 +16906,8 @@ def _utd_problem_db_init(conn) -> None:
     """tickets.delivery_id and tickets.utd_username (additive): which subscription a 🆘 report is about, so a second
     report on the same one is refused while the first is open."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+    if not cols:   # no tickets table yet (db_init makes it; a partial DB in a test): nothing to add to
+        return
     if "delivery_id" not in cols:
         conn.execute("ALTER TABLE tickets ADD COLUMN delivery_id INTEGER")
     if "utd_username" not in cols:
