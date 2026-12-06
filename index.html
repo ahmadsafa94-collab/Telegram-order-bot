@@ -1284,6 +1284,24 @@ if (WEB_MODE) {
   }
 }
 if (BOOT) SUBS_DATA = BOOT.subs || null;
+// 🌐 B1 (6 Dec 2026): the website never puts its session in an address. Every call to this site's own /api/ carries it
+// in the Authorization header instead (withAuth() leaves tok= out on the website); the Mini App is unchanged.
+if (WEB_MODE && window.fetch) {
+  const _webFetch = window.fetch.bind(window);
+  window.fetch = function(input, init) {
+    try {
+      const tok = WEB_SESSION && WEB_SESSION.tok;
+      const u = new URL(typeof input === 'string' ? input : (input && input.url) || '', location.href);
+      if (tok && u.origin === location.origin && u.pathname.indexOf('/api/') === 0) {
+        init = Object.assign({}, init || {});
+        const h = new Headers(init.headers || (typeof input !== 'string' && input.headers) || {});
+        if (!h.has('Authorization')) h.set('Authorization', 'Bearer ' + tok);
+        init.headers = h;
+      }
+    } catch(e) {}
+    return _webFetch(input, init);
+  };
+}
 const AUTH_UID = _qs.get('uid') || (BOOT && String(BOOT.uid)) || (SUBS_DATA && SUBS_DATA.uid) || '';
 const AUTH_TOK = _qs.get('tok') || (BOOT && BOOT.tok) || (SUBS_DATA && SUBS_DATA.tok) || '';
 // An api= in the link (or in the subs= blob) is used only when it is this shop's own API: a link pointing the page
@@ -4123,7 +4141,7 @@ function apiBase(){ return API_BASE; }
 function withAuth(pathAndQuery){
   const sep = pathAndQuery.includes('?') ? '&' : '?';
   let url = apiBase()+pathAndQuery+sep+'uid='+encodeURIComponent(AUTH_UID)+
-    '&tok='+encodeURIComponent(AUTH_TOK);
+    (WEB_MODE ? '' : '&tok='+encodeURIComponent(AUTH_TOK));   // 🌐 the website: the session goes in a header (B1)
   if (PREVIEW_CW) url += '&previewcw='+encodeURIComponent(PREVIEW_CW);
   return url;
 }

@@ -1086,8 +1086,10 @@ function wtAuditInit(){
     if(!webVerified()) return 'Please confirm your email address first.';
     return null;
   };
+  // B1: never the session in an address: index.html's fetch wrapper sends the CURRENT session (WEB_SESSION.tok, also after an
+  // in-place re-login) in the Authorization header
   window.withAuth=function(p){ const sep=p.includes('?')?'&':'?';
-    return apiBase()+p+sep+'uid='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.uid)||AUTH_UID)+'&tok='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.tok)||AUTH_TOK); };
+    return apiBase()+p+sep+'uid='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.uid)||AUTH_UID); };
   window.apiGet=async function(path){
     const reason=ordersUnavailableReason();
     // logged out: the login sheet with a note for what was asked (web_help.js's My tickets comes here too)

@@ -14221,6 +14221,14 @@ _WEB_ORDER_EMAILS = {
 }
 # bodies that carry a login: never put in the email (owner, 6 Dec 2026; WEB_EMAIL_LOGINS is gone)
 _WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
+# B2 (owner, 6 Dec 2026): texts typed by hand (an admin's message, a ticket answer, a chat reply) are never put in the
+# email at all: a keyword net can be talked past ("ann@mail.com / Hunter-22x"). The email only says there is something
+# to read and links to it; the full text stays on the logged-in website (Messages / the chat panel).
+_WEB_TEXTLESS_KINDS = {
+    "message": "You have a new message from Medic Accounts. Log in to read it: {site}",
+    "ticket_answer": "We answered your ticket. Log in to read it: {site}",
+    "chat_reply": "You have a reply in the chat. Log in to read it: {site}",
+}
 # a message that looks like a login, a code or a serial isn't put in the email (owner, 6 Dec 2026; widened in the final
 # review): anywhere in the text, markdown around the label, ":", "=", " - ", "is"/"was", /Redeem, and the Arabic labels;
 # together with the chat log's _SECRET_VALUE_RE
@@ -14268,10 +14276,13 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     site = _web_site_url()
     if kind in _WEB_LOGIN_KINDS:
         bodies = []                          # the details stay on the website (owner, 6 Dec 2026)
+    elif kind in _WEB_TEXTLESS_KINDS:
+        bodies, intro = [], _WEB_TEXTLESS_KINDS[kind].format(site=site)   # B2: never the text itself
     elif _web_mail_masked(kind, bodies):
         bodies = ["You have a new message about your account. For your security it is not included in this email: "
                   "log in to the website to read it."]
     link = (f"{site}/#chat" if kind == "chat_reply" else
+            f"{site}/#messages" if kind in _WEB_TEXTLESS_KINDS else
             f"{site}/#delivered" if kind in _WEB_LOGIN_KINDS else f"{site}/#orders")   # web chat: back to the chat
     hello = f"Hello {name}," if name else "Hello,"
     reply = " If you have a question, just reply to this email." if _web_email_reply_to() else ""
@@ -14279,6 +14290,7 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     bodies = [b.strip() for b in bodies if b and b.strip()]
     text = (hello + "\n\n" + "\n\n".join(p for p in (intro, "\n\n————————\n\n".join(bodies)) if p)
             + ("\n\nOpen the chat to answer: " if kind == "chat_reply" else
+               "\n\nOpen Messages: " if kind in _WEB_TEXTLESS_KINDS else
                "\n\nSee your subscriptions: " if kind in _WEB_LOGIN_KINDS else "\n\nSee your orders and messages any time: ")
             + f"{link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
     e = lambda s: _html.escape(s, quote=True)
@@ -14295,6 +14307,7 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     rows.append(f'<tr><td style="padding:14px 24px 20px"><a href="{e(link)}" style="display:inline-block;'
                 f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
                 'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else
+                                                         "Open Messages" if kind in _WEB_TEXTLESS_KINDS else
                                                          "Open My subscriptions" if kind in _WEB_LOGIN_KINDS
                                                          else "Open My subscriptions")
                 + '</a></td></tr>')
@@ -14435,8 +14448,9 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             # Messages on the website shows a copy of the email (its subject and text, no login in it), instead of the
             # rows it was made of (owner, 6 Dec 2026). Security emails (links, codes) never come here.
             # Not for a masked email (its messages stay readable on the site as they are) nor a chat reply (it is in
-            # the website chat; Messages doesn't show that kind) (final review, 6 Dec 2026).
-            if kind != "chat_reply" and not _web_mail_masked(kind, [r["body"] or "" for r in items]):
+            # the website chat; Messages doesn't show that kind) (final review, 6 Dec 2026), nor for the kinds whose
+            # email carries no text at all (B2): their messages stay in Messages in full, never replaced by the copy.
+            if kind not in _WEB_TEXTLESS_KINDS and not _web_mail_masked(kind, [r["body"] or "" for r in items]):
                 seen = all(_web_row_get(r, "read_at") for r in items)
                 copy_id = conn.execute(
                     "INSERT INTO web_outbox (user_id, kind, order_id, method, body, subject, created_at, read_at, "
@@ -14519,11 +14533,17 @@ def _web_client_ip(request) -> str:
         hops = int(os.environ.get("WEB_TRUSTED_PROXY_HOPS", "1"))
     except ValueError:
         hops = 1
+    # B3 (6 Dec 2026): every value of a header is read and the RIGHT-most one taken. A client can send its own
+    # X-Real-IP / X-Forwarded-For; a proxy that keeps it adds its own value after it (a second header line, or ", ip"
+    # appended), so the left-most / first value is the client's choice and the right-most the proxy's.
+    def _values(name):
+        return [p.strip() for h in request.headers.getall(name, []) for p in h.split(",") if p.strip()]
     ip, used = "", ""
     if wanted.lower() not in ("peer", "x-forwarded-for"):
-        ip, used = (request.headers.get(wanted) or "").split(",")[0].strip(), wanted
+        vals = _values(wanted)
+        ip, used = (vals[-1] if vals else ""), wanted
     if not ip and wanted.lower() != "peer":
-        parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        parts = _values("X-Forwarded-For")
         if hops > 0 and len(parts) >= hops:
             ip, used = parts[-hops], f"X-Forwarded-For[-{hops}] of {len(parts)}"
     if not ip:
@@ -14531,7 +14551,7 @@ def _web_client_ip(request) -> str:
     ip = ip[:64]
     if not _WEB_IP_LOGGED:
         _WEB_IP_LOGGED["done"] = True
-        xff = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        xff = _values("X-Forwarded-For")
         logger.info("web: client IP %s taken from %s (WEB_CLIENT_IP_HEADER=%s; X-Real-IP %s, X-Forwarded-For has %d "
                     "entr%s, right-most %s, peer %s)", ip, used, wanted,
                     (request.headers.get("X-Real-IP") or "absent")[:64], len(xff), "y" if len(xff) == 1 else "ies",
@@ -14750,31 +14770,37 @@ async def web_resend_verification(request):
 
 
 def _web_login_give_back(email: str, ip: str) -> None:
-    """A correct password: the attempt it was counted as is given back (per IP and per email)."""
+    """A correct password: this address's wrong attempts for the email are forgotten, and the email's count of wrong
+    attempts from all addresses is reset (B3: it never stood in the way of the correct password)."""
     _WEB_RATE.pop(f"loginfail:{email}:{ip}", None)
-    hits = _WEB_RATE.get(f"loginfail:{email}")
-    if hits:
-        hits.pop()
+    _WEB_RATE.pop(f"loginfail:{email}", None)
+
+
+WEB_LOGIN_IP_PER_HOUR = 30            # login attempts per client address per hour (checked before any hashing)
+WEB_LOGIN_EMAIL_IP_FAILS = 5          # wrong passwords per email from one address per 15 minutes (before hashing)
+WEB_LOGIN_EMAIL_FAILS = 20            # wrong passwords per email from all addresses per 15 minutes (wrong ones only)
 
 
 async def web_login(request):
-    """Limits (2 Dec 2026, no stored lock): 30 attempts an hour per IP; per email 5 wrong ones in 15 minutes from one
-    IP and 20 from all IPs together, then 429 for the rest of those 15 minutes at most. Unknown emails are counted
-    exactly the same way, so the limits say nothing about whether an account exists. An attempt is counted before
-    its hash runs (a burst can't slip past), a correct password gives it back."""
+    """Limits (2 Dec 2026, no stored lock; B3, 6 Dec 2026): before any hashing, 30 attempts an hour per client address
+    and 5 wrong ones per email from one address in 15 minutes (these bound the scrypt work and stop guessing from
+    one address). Per email from all addresses together, 20 wrong ones in 15 minutes make further WRONG passwords
+    answer 429; the password is still checked, so a correct one always logs in (and clears that count): someone who
+    knows only the email can't lock its owner out. Unknown emails are counted and hashed exactly the same way, so
+    nothing says whether an account exists. An attempt is counted before its hash runs (a burst can't slip past), a
+    correct password gives it back."""
     data = await _web_body(request)
     ip = _web_client_ip(request)
-    if not _web_rate(f"login:ip:{ip}", 30, 3600):
+    if not _web_rate(f"login:ip:{ip}", WEB_LOGIN_IP_PER_HOUR, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
     email = _web_norm_email(data.get("email"))
     password = data.get("password")
     if not email or not isinstance(password, str) or not password or len(password) > 200:
         raise _WebError(401, _WEB_BAD_LOGIN)
-    if not _web_rate(f"loginfail:{email}:{ip}", 5, 900, record=False) or \
-            not _web_rate(f"loginfail:{email}", 20, 900, record=False):
+    if not _web_rate(f"loginfail:{email}:{ip}", WEB_LOGIN_EMAIL_IP_FAILS, 900):
         raise _WebError(429, _WEB_TOO_MANY)
-    _web_rate(f"loginfail:{email}:{ip}", 5, 900)
-    _web_rate(f"loginfail:{email}", 20, 900)
+    # Whether this email is already under many wrong attempts is read now, but only decides the answer to a WRONG one
+    locked = not _web_rate(f"loginfail:{email}", WEB_LOGIN_EMAIL_FAILS, 900)
     account = db_web_account(email=email)
     if account and account["pw_hash"]:
         ok = await _web_run_hash(_web_check_password, password, account["pw_hash"])
@@ -14784,6 +14810,8 @@ async def web_login(request):
     if not ok:
         if account:
             db_web_login_failed(account["id"])
+        if locked:
+            raise _WebError(429, _WEB_TOO_MANY)
         raise _WebError(401, _WEB_BAD_LOGIN)
     if (account["status"] or "active") != "active":
         raise _WebError(403, "This account is blocked. Please contact us on WhatsApp.")
@@ -15513,8 +15541,8 @@ async def web_oauth_finish(request):
     elif not taken or not isinstance(cookie, str) or not cookie or \
             not hmac.compare_digest(_web_hash_token(cookie).encode(), str(taken["payload"].get("s", "")).encode()):
         raise _WebError(400, expired)
-    if not taken:
-        raise _WebError(400, expired)
+    if not taken:   # B1: an old, used or unknown "Open the website" link (no cookie) says where to get a new one
+        raise _WebError(400, _TG_HANDOFF_EXPIRED if kind == "tg_handoff" and not cookie else expired)
     st = taken["payload"]
     provider = st.get("p") or "google"
     if kind == "tg_handoff" and (provider != "telegram" or st.get("a") != "login"):
@@ -15550,13 +15578,13 @@ async def web_oauth_finish(request):
                                         "error": "You already have an account with this email. Enter its password "
                                                  "to connect Google."}, 409)
         if not _web_rate(f"oauthpw:{_web_hash_token(code)}", 5, 3600) or \
-                not _web_rate(f"loginfail:{email}:{ip}", 5, 900, record=False) or \
-                not _web_rate(f"loginfail:{email}", 20, 900, record=False):
+                not _web_rate(f"loginfail:{email}:{ip}", WEB_LOGIN_EMAIL_IP_FAILS, 900):
             raise _WebError(429, _WEB_TOO_MANY)
-        _web_rate(f"loginfail:{email}:{ip}", 5, 900)
-        _web_rate(f"loginfail:{email}", 20, 900)
+        locked = not _web_rate(f"loginfail:{email}", WEB_LOGIN_EMAIL_FAILS, 900)   # B3: wrong passwords only
         if not await _web_run_hash(_web_check_password, password, account["pw_hash"]):
             db_web_login_failed(account["id"])
+            if locked:
+                raise _WebError(429, _WEB_TOO_MANY)
             raise _WebError(403, "That isn't this account's password.")
         _web_login_give_back(email, ip)
     if db_web_token_take(code, kind, use=True) is None:
@@ -15634,6 +15662,7 @@ _TG_ISSUERS = ("https://oauth.telegram.org",)
 _TG_ID_CONFIRMED_META = "web_tg_oidc_id_confirmed"
 _TG_CLAIMS_LOGGED_META = "web_tg_oidc_claims_logged"
 _TG_HANDOFF_TTL = 60
+_TG_HANDOFF_EXPIRED = "This link has expired — open the website from the shop again."
 _TG_HANDOFF_CONFIRM_TTL = 300      # once the link was opened: this long (from when it was made) to press "Continue"
 _TG_ALERTED: dict = {}
 
@@ -15975,7 +16004,7 @@ async def http_web_handoff(request):
         raise web.HTTPMethodNotAllowed(request.method, ["POST", "OPTIONS"])
     if _is_web_session_request(request):
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id or is_web_user(user_id):
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if not _web_rate(f"handoff:{user_id}", 10, 3600):
@@ -17414,6 +17443,12 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
 WEB_CHAT_MAX_CHARS = 1000
 WEB_CHAT_PER_DAY_DEFAULT = 30          # customer messages per account per rolling 24 h (WEB_CHAT_PER_DAY)
 WEB_CHAT_DAILY_TOTAL_DEFAULT = 300     # customer messages on the whole website per rolling 24 h (WEB_CHAT_DAILY_TOTAL)
+# New accounts (B4, 6 Dec 2026): no paid or delivered order AND made under WEB_CHAT_NEW_ACCOUNT_HOURS ago. They get a
+# smaller daily cap and draw from their own site-wide pool, so throwaway accounts can never use up the main pool that
+# established customers (a paid/delivered order, or an account older than that) draw from.
+WEB_CHAT_NEW_ACCOUNT_HOURS = 24
+WEB_CHAT_NEW_PER_DAY = 10              # customer messages per new account per rolling 24 h
+WEB_CHAT_NEW_DAILY_TOTAL = 100         # customer messages of all new accounts together per rolling 24 h (own pool)
 WEB_CHAT_LEASE_SECONDS = 90            # a turn handed to the chatbot and not answered in this long is handed out again
 WEB_CHAT_DEBOUNCE_SECONDS = 1.5        # a burst of messages is one turn: the newest must be this old
 WEB_CHAT_MAX_AGE_SECONDS = 2 * 3600    # older unanswered messages are left to the owner (the watchdog told them)
@@ -17427,7 +17462,7 @@ _WEB_CHAT_LATE_TEXT = ("Our assistant can't answer right now. We've told our tea
 _WEB_CHAT_LATE_TEXT_NO_EMAIL = ("Our assistant can't answer right now. We've told our team; you'll get a reply here. "
                                 "You can also reach us on WhatsApp.")   # an account we can't email (owner, 6 Dec 2026)
 _WEB_CHAT_DAY_LIMIT_TEXT = "You've reached today's limit for the assistant. Contact us on WhatsApp."
-_WEB_CHAT_BUSY_TEXT = "The assistant is busy today. Please contact us on WhatsApp."
+_WEB_CHAT_BUSY_TEXT = "The assistant is busy today. Please contact us on WhatsApp or Telegram."
 _WEB_CHAT_ROUTES = {"chat", "chat_send"}
 _WEB_CHAT_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _WEB_CHAT_WAKE: dict = {}
@@ -17466,6 +17501,8 @@ def _web_chat_db_init(conn) -> None:
         "role TEXT NOT NULL, body TEXT, client_id TEXT, reply_to INTEGER, created_at TEXT, claimed_at TEXT, "
         "answered_at TEXT, read_at TEXT)")
     conn.execute("CREATE INDEX IF NOT EXISTS web_chat_user ON web_chat_messages (user_id, id)")
+    if "pool" not in {r[1] for r in conn.execute("PRAGMA table_info(web_chat_messages)")}:
+        conn.execute("ALTER TABLE web_chat_messages ADD COLUMN pool TEXT")   # B4: 'new' or NULL (the main pool)
     conn.execute("CREATE INDEX IF NOT EXISTS web_chat_open ON web_chat_messages (role, answered_at)")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_chat_client ON web_chat_messages (user_id, client_id) "
                  "WHERE client_id IS NOT NULL")
@@ -17522,15 +17559,43 @@ def _web_chat_clean(value):
     return value or None
 
 
-def _web_chat_counts(conn, user_id: int) -> tuple:
-    """(this account's customer messages, the whole website's) in the last 24 hours: from the table, so a deploy
-    doesn't reset them."""
+def _web_chat_counts(conn, user_id: int, new: bool = False) -> tuple:
+    """(this account's customer messages, those of its pool: new accounts' or the main one) in the last 24 hours:
+    from the table, so a deploy doesn't reset them."""
     since = _wc_at(-86400)
     mine = conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE user_id = ? AND role = 'customer' AND "
                         "created_at > ?", (int(user_id), since)).fetchone()[0]
-    total = conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE role = 'customer' AND created_at > ?",
-                         (since,)).fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM web_chat_messages WHERE role = 'customer' AND created_at > ? AND "
+                         + ("pool = 'new'" if new else "pool IS NULL"), (since,)).fetchone()[0]
     return mine, total
+
+
+def _web_chat_is_new(account) -> bool:
+    """B4: a new account for the chat's limits: no paid or delivered order and made under WEB_CHAT_NEW_ACCOUNT_HOURS
+    ago. A Telegram login with orders in the bot is established however new its website account is."""
+    try:
+        created = datetime.fromisoformat(str(account.get("created_at") or ""))
+    except ValueError:
+        created = None
+    if created is not None and created <= datetime.utcnow() - timedelta(hours=WEB_CHAT_NEW_ACCOUNT_HOURS):
+        return False
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        paid = conn.execute("SELECT 1 FROM orders WHERE user_id = ? AND status IN ('paid', 'delivered') LIMIT 1",
+                            (int(account["user_id"]),)).fetchone()
+    finally:
+        conn.close()
+    return paid is None
+
+
+def _web_chat_limits(account) -> tuple:
+    """(new account?, messages a day for this account, its pool's daily total). A new account never gets more than an
+    established one (WEB_CHAT_PER_DAY / WEB_CHAT_DAILY_TOTAL set lower win)."""
+    per_day = _web_chat_int("WEB_CHAT_PER_DAY", WEB_CHAT_PER_DAY_DEFAULT)
+    total = _web_chat_int("WEB_CHAT_DAILY_TOTAL", WEB_CHAT_DAILY_TOTAL_DEFAULT)
+    if _web_chat_is_new(account):
+        return True, min(WEB_CHAT_NEW_PER_DAY, per_day), min(WEB_CHAT_NEW_DAILY_TOTAL, total)
+    return False, per_day, total
 
 
 def _web_chat_unread(user_id: int) -> int:
@@ -17609,8 +17674,7 @@ async def web_chat_send(request):
     client_id = data.get("client_id")
     if client_id is not None and (not isinstance(client_id, str) or not _WEB_CHAT_CLIENT_ID_RE.fullmatch(client_id)):
         raise _WebError(400, "Invalid request.")
-    per_day = _web_chat_int("WEB_CHAT_PER_DAY", WEB_CHAT_PER_DAY_DEFAULT)
-    total_cap = _web_chat_int("WEB_CHAT_DAILY_TOTAL", WEB_CHAT_DAILY_TOTAL_DEFAULT)
+    new, per_day, total_cap = _web_chat_limits(account)
     conn = _web_db()
     try:
         if client_id:   # a retry of a send that did arrive: the same message, not a second one
@@ -17624,7 +17688,7 @@ async def web_chat_send(request):
             raise _WebError(403, "The chat isn't available for your account. Please contact us on WhatsApp.")
         if not _web_rate(f"chat:3s:{user_id}", 1, 3) or not _web_rate(f"chat:1m:{user_id}", 6, 60):
             raise _WebError(429, "You're sending messages too quickly. Please wait a moment.")
-        mine, total = _web_chat_counts(conn, user_id)
+        mine, total = _web_chat_counts(conn, user_id, new)
         if mine >= per_day:
             if _web_chat_once(f"webchat_cap:{user_id}:{_web_now()[:10]}"):
                 logger.info("web chat: account %s reached the daily limit (%d)", user_id, per_day)
@@ -17633,14 +17697,21 @@ async def web_chat_send(request):
             raise _WebError(429, _WEB_CHAT_DAY_LIMIT_TEXT)
         handed_over = bool(state["owner_since"] or state["waiting_since"])   # open hand-overs keep working
         if total >= total_cap and not handed_over:
-            if _web_chat_once(f"webchat_total:100:{_web_now()[:10]}"):
+            if new:
+                if _web_chat_once(f"webchat_total_new:100:{_web_now()[:10]}"):
+                    _web_chat_admin_alert(f"⚠️ Website chat: new accounts (no paid order, made in the last "
+                                          f"{WEB_CHAT_NEW_ACCOUNT_HOURS} h) used their daily pool of {total_cap} "
+                                          "messages. Other new accounts are told to use WhatsApp or Telegram; "
+                                          "established customers still chat.")
+            elif _web_chat_once(f"webchat_total:100:{_web_now()[:10]}"):
                 _web_chat_admin_alert(f"⚠️ Website chat: the daily limit of {total_cap} customer messages "
                                       "(WEB_CHAT_DAILY_TOTAL) is reached. New messages are told to use WhatsApp; open "
                                       "hand-overs keep working.")
             raise _WebError(429, _WEB_CHAT_BUSY_TEXT)
         try:
-            cur = conn.execute("INSERT INTO web_chat_messages (user_id, role, body, client_id, created_at) "
-                               "VALUES (?, 'customer', ?, ?, ?)", (user_id, text, client_id or None, _wc_now()))
+            cur = conn.execute("INSERT INTO web_chat_messages (user_id, role, body, client_id, created_at, pool) "
+                               "VALUES (?, 'customer', ?, ?, ?, ?)",
+                               (user_id, text, client_id or None, _wc_now(), "new" if new else None))
         except sqlite3.IntegrityError:   # the same client_id at the same moment: the first one counts
             row = conn.execute("SELECT id FROM web_chat_messages WHERE user_id = ? AND client_id = ?",
                                (user_id, client_id)).fetchone()
@@ -17650,7 +17721,7 @@ async def web_chat_send(request):
         new_id = cur.lastrowid
     finally:
         conn.close()
-    if total + 1 >= total_cap * 0.8 and _web_chat_once(f"webchat_total:80:{_web_now()[:10]}"):
+    if not new and total + 1 >= total_cap * 0.8 and _web_chat_once(f"webchat_total:80:{_web_now()[:10]}"):
         _web_chat_admin_alert(f"⚠️ Website chat: 80% of the daily limit of {total_cap} customer messages "
                               "(WEB_CHAT_DAILY_TOTAL) is used.")
     logger.info("web chat: message #%s from account %s", new_id, user_id)
@@ -17692,7 +17763,7 @@ async def web_chat(request):
         mine, _ = _web_chat_counts(conn, user_id)
     finally:
         conn.close()
-    per_day = _web_chat_int("WEB_CHAT_PER_DAY", WEB_CHAT_PER_DAY_DEFAULT)
+    per_day = _web_chat_limits(account)[1]
     return _web_reply(request, {
         "ok": True, "messages": [_web_chat_row(r) for r in rows], "pending": pending and not state["owner_since"],
         "state": _web_chat_state_name(state), "unread": _web_chat_unread(user_id),
@@ -19798,6 +19869,31 @@ def _verify_mini_app_token(uid_str: str, token: str):
     return user_id
 
 
+_LEGACY_QUERY_SESSION_WARNED: dict = {}
+
+
+def _request_token(request) -> str:
+    """The token of a legacy /api/* call: the Authorization: Bearer header (the website sends its ws_ session there,
+    B1, 6 Dec 2026), else ?tok= (the Telegram Mini App's HMAC token, which its links need). A ws_ session still
+    arriving in the query (a page cached before B1) works for now, with a one-line warning (never the token)."""
+    auth = request.headers.get("Authorization", "") or ""
+    if auth[:7].lower() == "bearer " and auth[7:].strip():
+        return auth[7:].strip()
+    tok = request.query.get("tok", "") or ""
+    if tok.startswith("ws_"):
+        now = time.monotonic()
+        if now - _LEGACY_QUERY_SESSION_WARNED.get(request.path, -1e9) > 60:
+            _LEGACY_QUERY_SESSION_WARNED[request.path] = now
+            logger.warning("web: a website session arrived in the query string of %s (a page from before B1?); "
+                           "accepted for now", request.path[:80])
+    return tok
+
+
+def _verify_request_user(request):
+    """_verify_mini_app_token for a legacy /api/* request: ?uid= with the token from _request_token."""
+    return _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
+
+
 def _effective_preview_coworker_id(request, user_id: int):
     """The coworker_id 'My Orders'/purchase-history/order-detail should use
     for this request: normally whichever coworker this verified user_id is
@@ -19828,7 +19924,7 @@ async def http_set_item_price(request):
     item's regular price for everyone. Admin's own verified account only."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID or _is_web_session_request(request):
@@ -19861,7 +19957,7 @@ async def http_shop_edits(request):
     edited a minute ago would look unedited again. Admin's own account only."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID or _is_web_session_request(request):
@@ -19882,7 +19978,7 @@ def _admin_shop_request(request):
     headers = _post_cors_headers()
     if _is_web_session_request(request):   # 🌐 a web session is never the admin, whoever it belongs to
         return None, web.json_response({"ok": False, "error": "Admin only"}, status=403, headers=headers)
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return None, web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID:
@@ -19966,7 +20062,7 @@ async def http_set_item_cost(request):
     💲 Edit Cost. Applies to sales from now on. Admin's own verified account only."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID or _is_web_session_request(request):
@@ -20047,8 +20143,11 @@ async def http_bootstrap(request):
     admin's editing mode."""
     from aiohttp import web
     headers = _post_cors_headers()
-    try:
-        init_data = (await request.json()).get("initData")
+    try:   # B1: read at most WEB_MAX_BODY (16 KB) before anything is checked (aiohttp alone would allow 70 MB)
+        init_data = (await _web_body(request, WEB_MAX_BODY)).get("initData")
+    except _WebError as e:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=413 if e.status == 413 else 400,
+                                 headers=headers)
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
     user = _verify_init_data(init_data)
@@ -20074,7 +20173,7 @@ def db_user_tickets(user_id: int, limit: int = 50) -> list:
 async def http_my_tickets(request):
     """Support tab → My tickets: this customer's tickets and whether each is resolved."""
     from aiohttp import web
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=_imd_search_cors_headers())
     out = []
@@ -20097,7 +20196,7 @@ async def http_announcements(request):
     so the red mark goes away; each item says whether it was new."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=headers)
     conn = sqlite3.connect(DB_PATH)
@@ -20127,7 +20226,7 @@ async def http_referral(request):
     personal link, and how both work."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=headers)
     if db_get_user_coworker(user_id):
@@ -20166,7 +20265,7 @@ async def http_bot_action(request):
     sendData used to carry). The app closes afterwards so the customer sees it."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if is_web_user(user_id):   # 🌐 web ordering comes with slice 2 of the web shop
@@ -20191,7 +20290,7 @@ async def http_clear_unpaid(request):
     """Pending Orders → Clear unpaid pending orders."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if is_web_user(user_id):   # 🌐 never an order whose receipt is being checked (slice 3, same rule as ✖️ Cancel)
@@ -22933,7 +23032,7 @@ async def http_request_book(request):
     and the admin gets it with the Set Price / Reply / Cancel buttons."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if is_web_user(user_id):   # 🌐 web ordering comes with slice 2 of the web shop
@@ -22969,7 +23068,7 @@ async def http_set_item_title(request):
     only. title=null puts the original back."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID or _is_web_session_request(request):
@@ -22998,7 +23097,7 @@ async def http_my_prices(request):
     additionally gets the percentage itself."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     is_admin = user_id == ADMIN_CHAT_ID and not _is_web_session_request(request)
@@ -23029,7 +23128,7 @@ async def http_set_coworker_price(request):
     own — and only for the coworker the preview link was built for."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     if user_id != ADMIN_CHAT_ID or _is_web_session_request(request):
@@ -23072,7 +23171,7 @@ async def http_my_orders(request):
     password) for a match — matched server-side so the credentials text
     itself never has to be sent to the client just to search it."""
     from aiohttp import web
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=_imd_search_cors_headers())
 
@@ -23197,7 +23296,7 @@ async def http_my_order_detail(request):
     authenticated customer — ownership-checked, so a fulfilment_id that
     belongs to someone else's order returns 404, never their data."""
     from aiohttp import web
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=_imd_search_cors_headers())
 
@@ -23295,7 +23394,7 @@ async def http_delivery(request):
     deliveries (the Mini App's "Tap to view credentials"). Ownership-checked."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=headers)
     try:
@@ -23325,7 +23424,7 @@ async def http_check_discount(request):
     customer's Mini App. Replaces shipping every active code in the launch URL."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=headers)
     now = datetime.utcnow().timestamp()
@@ -23350,7 +23449,7 @@ async def http_my_purchase_history(request):
     """Day/month/year/lifetime order count + spend for the authenticated
     customer — the data behind the Orders tab's history icon."""
     from aiohttp import web
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"error": "Unauthorized"}, status=401, headers=_imd_search_cors_headers())
 
@@ -23375,13 +23474,56 @@ async def http_my_purchase_history(request):
     return web.json_response(history, headers=_imd_search_cors_headers())
 
 
+def _legacy_api_headers(request, resp) -> None:
+    """B1 (6 Dec 2026): the headers every legacy /api/* answer gets (not /api/web/*, which has _web_headers): never
+    cached, no content sniffing. A request made with a website session (ws_…) gets no "Access-Control-Allow-Origin: *":
+    only the website's own origins (WEB_ALLOWED_ORIGINS, or the same host) may read it, as for /api/web/*. The Telegram
+    Mini App (its own HMAC token, served from GitHub Pages) keeps the open CORS it needs."""
+    path = request.path or ""
+    if resp is None or not path.startswith("/api/") or path.startswith("/api/web/"):
+        return
+    if getattr(resp, "prepared", False):
+        return
+    h = resp.headers
+    if "Cache-Control" not in h:
+        h["Cache-Control"] = "no-store"
+    h["X-Content-Type-Options"] = "nosniff"
+    if _is_web_session_request(request):
+        for name in ("Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers"):
+            h.popall(name, None)
+        origin = (request.headers.get("Origin") or "").rstrip("/")
+        if origin and (origin in _web_allowed_origins() or _web_same_origin(request, origin)):
+            h["Access-Control-Allow-Origin"] = origin
+            h["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+            h["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+        vary = h.get("Vary", "")
+        if "origin" not in vary.lower():
+            h["Vary"] = (vary + ", Origin") if vary else "Origin"
+
+
+def _legacy_api_middleware():
+    from aiohttp import web
+
+    @web.middleware
+    async def legacy_api_headers(request, handler):
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:   # raised answers (404, 405, …) are responses too
+            _legacy_api_headers(request, exc)
+            raise
+        _legacy_api_headers(request, resp)
+        return resp
+    return legacy_api_headers
+
+
 def build_api_app(application):
     """The aiohttp app with every /api route (start_api_server serves it; tests sweep its routes)."""
     from aiohttp import web
 
     # Larger body limit than aiohttp's 1 MB default: /api/submit_receipt
     # carries up to 5 base64 receipts of 10 MB each.
-    api_app = web.Application(client_max_size=70 * 1024 * 1024, middlewares=[_web_404_middleware()])
+    api_app = web.Application(client_max_size=70 * 1024 * 1024,
+                              middlewares=[_web_404_middleware(), _legacy_api_middleware()])
     # The reply-bot endpoints need the bot itself (to post receipts and run
     # the approval flow).
     api_app["application"] = application
@@ -26163,7 +26305,7 @@ async def http_unit_details(request):
     whose order it is, or the admin)."""
     from aiohttp import web
     headers = _imd_search_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     try:
@@ -26200,7 +26342,7 @@ async def http_edit_unit_details(request):
     400 {error, field} for a value to fix; 409 {error, busy?, needs_force?} when it can't be changed now."""
     from aiohttp import web
     headers = _post_cors_headers()
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
     try:
@@ -31680,7 +31822,7 @@ async def http_submit_order(request):
     from aiohttp import web
     from telegram.ext import CallbackContext
 
-    user_id = _verify_mini_app_token(request.query.get("uid", ""), request.query.get("tok", ""))
+    user_id = _verify_request_user(request)
     if not user_id:
         return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=_post_cors_headers())
     try:
