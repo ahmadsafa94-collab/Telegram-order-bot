@@ -16210,7 +16210,7 @@ def _web_config() -> dict:
 # "I can't log in to iMD" on Help (owner, 6 Dec 2026): the links it shows, from the bot's own iMD constants (the ticket's
 # self-help and the delivery message), plus BlueStacks for Windows. The page's texts are in web_help.js (WEB_HELP_IMD).
 # "mac" is empty: the code has no Mac download link yet (the page then shows the installation guide); the owner fills it.
-WEB_IMD_MAC_URL = os.environ.get("WEB_IMD_MAC_URL", "").strip()
+WEB_IMD_MAC_URL = os.environ.get("WEB_IMD_MAC_URL", "").strip() or "https://en.imedicaldoctor.net/dl?type=3"   # owner, 6 Dec 2026
 WEB_BLUESTACKS_URL = "https://www.bluestacks.com"
 
 

@@ -25,10 +25,10 @@ const WEB_HELP_IMD={
                   'Inside BlueStacks, download the iMD Android app from the link below and install (or update) it.',
                   'Open iMD inside BlueStacks and log in.'], link:['bluestacks','Download BlueStacks (official site)'],
            link2:['android','iMD app for Android (open it inside BlueStacks)']},
-  macos:{steps:['There is no iMD app on the App Store.','It can be installed on a Mac outside the App Store (sideloaded): follow iMD’s installation guide.'],
+  macos:{steps:['There is no iMD app on the App Store.','It can be installed on a Mac outside the App Store (sideloaded): download it with the button below and follow the steps on that page.'],
          link:['mac','Download / update the iMD app for Mac']},
   ios:{steps:['There is no iMD app on the App Store, and no app can be used on iPhone or iPad.',
-              'Use the web version instead, in Safari or any browser:'], link:['web','Open imdweb.org']},
+              'Use the web version instead, in Safari or any browser:'], link:['web','imdweb.org'], plain:true},   // shown as it is (owner, 6 Dec 2026)
   webTip:'You can also use iMD in your browser: ',
   still:'Still not working?',
   ticket:'Open a ticket',
@@ -193,7 +193,7 @@ function whImdDevice(dev){
     pane.textContent=''; pane.dataset.dev=k;
     const c=T[k], ol=whEl('ol','wh-steps');
     c.steps.forEach(s=>ol.appendChild(whEl('li',null,s))); pane.appendChild(ol);
-    let main=whLink(u[c.link[0]],c.link[1],'btn wh-dl');
+    let main=whLink(u[c.link[0]],c.link[1],c.plain?'wh-link wh-web':'btn wh-dl');
     if(!main&&k==='macos') main=whLink(u.guide,'iMD installation guide','btn wh-dl');   // no Mac download link in the code yet
     if(main) pane.appendChild(main);
     if(c.link2){ const l2=whLink(u[c.link2[0]],c.link2[1],'wh-link wh-dl2'); if(l2) pane.appendChild(l2); }
