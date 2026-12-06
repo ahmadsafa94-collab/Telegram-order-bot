@@ -18107,7 +18107,9 @@ async def http_site_index(request):
     gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
     etag = _WEB_PAGE_CACHE["etag"][:-1] + ('-gz"' if gz else '"')   # one ETag per encoding
     headers = {**_WEB_PAGE_HEADERS, "ETag": etag, "Vary": "Accept-Encoding"}
-    if request.headers.get("If-None-Match") == etag:
+    # weak validators (W/"…", as proxies and CDNs send them back) and comma-separated lists match too (final review)
+    tags = [t.strip() for t in request.headers.get("If-None-Match", "").split(",") if t.strip()]
+    if "*" in tags or any((t[2:] if t.startswith("W/") else t) == etag for t in tags):
         return web.Response(status=304, headers=headers)
     if gz:
         return web.Response(body=_WEB_PAGE_CACHE["gz"], content_type="text/html", charset="utf-8",
