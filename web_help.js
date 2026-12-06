@@ -221,7 +221,27 @@ function whBuildRows(){
   if(tk){ tk.parentNode.insertBefore(utd,tk); tk.parentNode.insertBefore(imd,tk); }
   else{ const h=pc.querySelector('.wt-acct'); pc.insertBefore(imd,h?h.nextSibling:pc.firstChild); pc.insertBefore(utd,imd); }
 }
+// My tickets on the website: an open 🆘 ticket can already carry our message (the admin writes without resolving it).
+// index.html's openTickets shows an answer only on a resolved ticket, so the website draws the list itself; the same
+// look and texts (the Mini App keeps its own: the server gives an open ticket an answer only for these reports).
+function whOpenTickets(){
+  document.getElementById('ticketsOverlay').classList.add('on');
+  const el=document.getElementById('ticketsContent'); el.innerHTML=loadingHtml;
+  apiGet('/api/my_tickets').then(data=>{
+    const list=data.tickets||[];
+    if(!list.length){ el.innerHTML='<div class="empty-sheet"><div class="eico">🎫</div>You have no tickets.<div style="font-size:12px;margin-top:6px">To open one, use the 🎫 button on a subscription or on an order in Pending Orders.</div></div>'; return; }
+    const open=list.filter(t=>!t.resolved).length;
+    el.innerHTML='<div class="t-meta" style="margin:0 0 10px">'+open+' open · '+(list.length-open)+' resolved</div>'+list.map(t=>
+      '<div class="t-card"><div class="t-top"><div class="t-title">'+escHtml(t.title)+' <span style="color:var(--hint);font-weight:400">#'+t.id+'</span></div>'+
+      '<span class="t-pill '+(t.resolved?'ok':'open')+'">'+(t.resolved?'✅ Resolved':'🟡 Open')+'</span></div>'+
+      '<div class="t-meta">Opened '+escHtml(t.date)+(t.resolved&&t.resolved_date?' · Resolved '+escHtml(t.resolved_date):'')+'</div>'+
+      (t.message?'<div class="t-body">'+escHtml(t.message)+'</div>':'')+
+      (t.answer?'<div class="t-answer"><b>'+(t.resolved?'Our answer':'Our message')+'</b><br>'+escHtml(t.answer)+'</div>':'')+
+      '</div>').join('');
+  }).catch(e=>{ el.innerHTML=failHtml(e); });
+}
 function webHelpInit(){
+  if(typeof ADMIN_EDIT==='undefined'||!ADMIN_EDIT) window.openTickets=whOpenTickets;
   whBuildRows();
   let next=''; try{ next=sessionStorage.getItem(WH_NEXT_KEY)||''; sessionStorage.removeItem(WH_NEXT_KEY); }catch(e){}
   if(next==='utd'&&typeof WEB_SESSION!=='undefined'&&WEB_SESSION){ try{ switchTab('contact'); }catch(e){} whUtdStart(); }

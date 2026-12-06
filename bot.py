@@ -16898,6 +16898,7 @@ UTD_PROBLEM_ITEMS = UTD_AUTOMATION_ITEMS   # the UpToDate accounts we renew (pla
 UTD_PROBLEM_TEXT_MAX = 2000
 UTD_PROBLEM_USERNAME_MAX = 100
 _UTD_PROBLEM_BUSY: set = set()   # user ids with a report being made (one at a time: no duplicate from a double tap)
+_UTD_PROBLEM_REPLIED: dict = {}  # (ticket, text, resolve) -> (when, sent, status): @Utdreg_bot's answer taken once a minute
 
 
 def _utd_problem_db_init(conn) -> None:
@@ -16948,17 +16949,15 @@ def _utd_problem_match(user_id: int, username: str):
 
 
 def _utd_problem_open(user_id: int, delivery_id=None, username: str = "") -> bool:
-    """An open 🆘 report of this customer about this subscription (by delivery, or by the typed username)."""
+    """An open 🆘 report of this customer about this subscription: the same delivery, or the same UpToDate username
+    however it was given (picked from the list or typed; case and the _web suffix ignored)."""
+    want = _utd_login_key(username)
     conn = sqlite3.connect(DB_PATH)
-    if delivery_id:
-        row = conn.execute("SELECT 1 FROM tickets WHERE user_id = ? AND category = ? AND status = 'unresolved' AND "
-                           "delivery_id = ?", (int(user_id), UTD_PROBLEM_CATEGORY, int(delivery_id))).fetchone()
-    else:
-        row = conn.execute("SELECT 1 FROM tickets WHERE user_id = ? AND category = ? AND status = 'unresolved' AND "
-                           "delivery_id IS NULL AND LOWER(utd_username) = LOWER(?)",
-                           (int(user_id), UTD_PROBLEM_CATEGORY, username)).fetchone()
+    rows = conn.execute("SELECT delivery_id, utd_username FROM tickets WHERE user_id = ? AND category = ? AND "
+                        "status = 'unresolved'", (int(user_id), UTD_PROBLEM_CATEGORY)).fetchall()
     conn.close()
-    return bool(row)
+    return any((delivery_id and did == int(delivery_id)) or (want and _utd_login_key(user or "") == want)
+               for did, user in rows)
 
 
 async def web_utd_problem_options(request):
@@ -16967,7 +16966,7 @@ async def web_utd_problem_options(request):
     account = _web_verified_account(request)
     user_id = account["user_id"]
     subs = [{"delivery_id": s["delivery_id"], "order_id": s["order_id"], "item_id": s["item_id"], "title": s["title"],
-             "date": s["date"], "username": s["username"], "open": _utd_problem_open(user_id, s["delivery_id"])}
+             "date": s["date"], "username": s["username"], "open": _utd_problem_open(user_id, s["delivery_id"], s["username"])}
             for s in _utd_problem_subs(user_id)]
     return _web_reply(request, {"ok": True, "subscriptions": subs, "telegram": not is_web_user(user_id)})
 
@@ -17024,7 +17023,7 @@ async def web_utd_problem(request):
         raise _WebError(409, "Your report is being sent. Please wait a moment.")
     _UTD_PROBLEM_BUSY.add(user_id)
     try:
-        if _utd_problem_open(user_id, sub and sub["delivery_id"], typed):
+        if _utd_problem_open(user_id, sub and sub["delivery_id"], sub["username"] if sub else typed):
             raise _WebError(409, "We're already looking at this one. You'll be notified as soon as it's checked.")
         if not _web_rate(f"webticket:{user_id}", WEB_TICKETS_PER_HOUR, 3600):
             raise _WebError(429, _WEB_TOO_MANY)
@@ -17046,55 +17045,113 @@ async def web_utd_problem(request):
         conn.close()
     finally:
         _UTD_PROBLEM_BUSY.discard(user_id)
-    if not sub:
-        match = _utd_problem_match(user_id, typed)   # for the admin only
-    ref = sub or match or {}
-    fid = _fulfilment_for_delivery(ref["delivery_id"]) if ref else None
-    gone = db_deleted_subs(utd_user, fid, ref.get("order_id")) if utd_user or fid else {"deleted": [], "active": 0}
-    payload = {"ticket_id": ticket_id, "user_id": user_id, "source": source, "order_id": ref.get("order_id"),
-               "fulfilment_id": fid, "delivery_id": ref.get("delivery_id"), "item_id": ref.get("item_id") or "",
-               "item_name": ref.get("title") or "", "utd_username": utd_user,
-               # bought here: the password we delivered; bought in Telegram: only one the customer changed themselves
-               "utd_password": sub["password"] if sub else "", "changed_password": typed_pass if not sub else "",
-               "customer_label": customer_label(user_id, tg_name), "telegram": not is_web_user(user_id),
-               "no_subscription": sub is None and match is None,
-               "match": None if sub or not match else {"mine": match["user_id"] == user_id, "deleted": match["deleted"],
-                                                        "owner": customer_label(match["user_id"]) if match["user_id"] != user_id else ""},
-               "deleted": gone["deleted"], "deleted_active": gone["active"], "is_deleted": bool(gone["deleted"]),
-               "note": note, "screenshot": _b64.b64encode(photo).decode(), "screenshot_type": "photo"}
+    # the match and the 🗑 lookup (a scan of deliveries) run in the background hand-over, not in the request
+    report = {"ticket_id": ticket_id, "user_id": user_id, "source": source, "sub": sub, "typed": typed,
+              "typed_pass": typed_pass, "utd_user": utd_user, "tg_name": tg_name, "note": note}
     logger.info("web: 🆘 UpToDate problem ticket #%s (%s) opened on the website", ticket_id,
-                f"delivery #{sub['delivery_id']}" if sub else ("bought in Telegram, " +
-                                                               ("matched" if match else "no matching subscription")))
-    request.app["application"].create_task(_utd_problem_handoff(request.app["application"], ticket_id, payload, photo))
+                f"delivery #{sub['delivery_id']}" if sub else "bought in Telegram")
+    request.app["application"].create_task(_utd_problem_handoff(request.app["application"], ticket_id, report, photo))
     told = "in Telegram" if not is_web_user(user_id) else "here and by email"
     return _web_reply(request, {"ok": True, "ticket_id": ticket_id,
                                 "text": f"Thanks — our admins will review it and you will be notified {told}."})
 
 
-async def _utd_problem_handoff(application, ticket_id: int, payload: dict, photo: bytes):
-    """Sends a 🆘 report to @Utdreg_bot; when it can't take it (not connected, down, older: 404), the shop's own 🎫 New
-    ticket notice with the screenshot goes to the admin instead. Never retried (logged)."""
+def _utd_problem_payload(r: dict, photo: bytes) -> dict:
+    """What @Utdreg_bot gets for a 🆘 report. A typed username (bought in Telegram) is matched to a delivery for the admin
+    only, said NOT VERIFIED when it is another customer's (final review, 6 Dec 2026)."""
+    import base64 as _b64
+    sub, user_id, utd_user = r["sub"], r["user_id"], r["utd_user"]
+    match = None if sub else _utd_problem_match(user_id, r["typed"])
+    ref = sub or match or {}
+    fid = _fulfilment_for_delivery(ref["delivery_id"]) if ref else None
+    gone = db_deleted_subs(utd_user, fid, ref.get("order_id")) if utd_user or fid else {"deleted": [], "active": 0}
+    return {"ticket_id": r["ticket_id"], "user_id": user_id, "source": r["source"], "order_id": ref.get("order_id"),
+            "fulfilment_id": fid, "delivery_id": ref.get("delivery_id"), "item_id": ref.get("item_id") or "",
+            "item_name": ref.get("title") or "", "utd_username": utd_user,
+            # bought here: the password we delivered; bought in Telegram: only one the customer changed themselves
+            "utd_password": sub["password"] if sub else "", "changed_password": r["typed_pass"] if not sub else "",
+            "customer_label": customer_label(user_id, r["tg_name"]), "telegram": not is_web_user(user_id),
+            "no_subscription": sub is None and match is None,
+            "match": None if sub or not match else {
+                "mine": match["user_id"] == user_id, "deleted": match["deleted"], "order_id": match["order_id"],
+                "owner": _utd_problem_owner(match["user_id"]) if match["user_id"] != user_id else ""},
+            "deleted": gone["deleted"], "deleted_active": gone["active"], "is_deleted": bool(gone["deleted"]),
+            "note": r["note"], "screenshot": _b64.b64encode(photo).decode(), "screenshot_type": "photo"}
+
+
+def _utd_problem_owner(uid: int) -> str:
+    """'@name (ID: n)' or '🌐 email (web #n)': whose delivery a typed username matched (for the admin)."""
+    conn = sqlite3.connect(DB_PATH)
+    got = conn.execute("SELECT username FROM users WHERE user_id = ?", (uid,)).fetchone()
+    conn.close()
+    return _who_id(uid, got[0] if got else None)
+
+
+def _utd_problem_verify_line(payload: dict) -> str:
+    """How sure the admin can be of the account (the same words in @Utdreg_bot's report and the shop's fallback)."""
+    if payload.get("source") != "telegram":
+        return ""
+    m = payload.get("match")
+    if not m:
+        return "⚠️ Bought in Telegram: no matching subscription found — check the username."
+    if m.get("mine"):
+        return f"Typed by the customer; matches their own order #{m.get('order_id')}."
+    return (f"⚠️ NOT VERIFIED: the username was typed by the reporter. It matches order #{m.get('order_id')} of ANOTHER "
+            f"customer: {m.get('owner')}. This account ({payload.get('customer_label')}) has no such subscription. Check it is "
+            "the same person (and the renewal due date) before 🔄 Renew now.")
+
+
+async def _utd_problem_handoff(application, ticket_id: int, report: dict, photo: bytes):
+    """Sends a 🆘 report to @Utdreg_bot; when it can't take it (not connected, down, older: 404) or couldn't tell the
+    admin (notified: false), the shop's own 🎫 New ticket notice with the screenshot goes to the admin instead. Never
+    retried (logged)."""
     from telegram.ext import CallbackContext
-    status, body = await _automation_post("/api/problem_report", payload)
-    if status == 200 and isinstance(body, dict) and body.get("ok"):
+    try:
+        payload = _utd_problem_payload(report, photo)
+    except Exception:
+        logger.exception("🆘 ticket #%s: the report couldn't be prepared", ticket_id)
+        payload = {"ticket_id": ticket_id, "user_id": report["user_id"], "source": report["source"],
+                   "utd_username": report["utd_user"], "changed_password": report["typed_pass"]}
+        status, body = 0, {"error": "the report couldn't be prepared"}
+    else:
+        status, body = await _automation_post("/api/problem_report", payload)
+    if status == 200 and isinstance(body, dict) and body.get("ok") and body.get("notified") is not False:
         logger.info("🆘 ticket #%s handed to @Utdreg_bot (report %s)", ticket_id, body.get("number") or body.get("report_id"))
         return
-    why = (body.get("error") if isinstance(body, dict) else "") or f"answered {status}"
+    why = ("it couldn't message you" if status == 200 and isinstance(body, dict) and body.get("ok")
+           else (body.get("error") if isinstance(body, dict) else "") or f"answered {status}")
     logger.warning("🆘 ticket #%s: @Utdreg_bot didn't take it (%s); the admin gets the ticket notice here", ticket_id, why)
     if not ADMIN_CHAT_ID:
         return
     oid, user_id = payload.get("order_id"), payload.get("user_id")
+    if payload.get("source") == "telegram":
+        oid = None   # a typed username: the matched order is said below, never as this customer's
     where = (f" · 🌐 website, order #{oid}" if oid else " · 🌐 website") + \
         (f" · 🆘 UpToDate not working: {payload.get('utd_username')}" if payload.get("utd_username") else "") + \
         f" · ⚠️ @Utdreg_bot didn't take it ({str(why)[:120]})"
     if payload.get("source") == "telegram":   # the typed password is never put here (chat_log keeps admin messages)
         where += " · bought in Telegram" + (" (the customer typed a changed password: ask them for it)"
                                             if payload.get("changed_password") else "")
+        where += "\n" + _utd_problem_verify_line(payload)
     try:
         await ticket_admin_notice(CallbackContext(application, chat_id=user_id, user_id=user_id), ticket_id,
                                   photo_bytes=photo, where=where)
     except Exception:
         logger.exception("🆘 ticket #%s: the fallback notice failed too", ticket_id)
+
+
+def _utd_problem_closed_later(context, ticket_ids: list):
+    """Tells @Utdreg_bot that these 🆘 tickets were closed in the shop (✅ Mark Resolved, Mark all), in the background:
+    POST /api/problem_closed {ticket_ids}. An older or unreachable @Utdreg_bot: logged, nothing else."""
+    async def tell():
+        status, body = await _automation_post("/api/problem_closed", {"ticket_ids": [int(t) for t in ticket_ids]})
+        if status != 200:
+            logger.info("🆘 tickets %s closed here; @Utdreg_bot not told (%s)", ticket_ids, status)
+    try:
+        app = getattr(context, "application", None)
+        (app.create_task if app is not None else asyncio.ensure_future)(tell())
+    except Exception:
+        logger.exception("🆘 couldn't tell @Utdreg_bot about closed tickets %s", ticket_ids)
 
 
 async def http_problem_reply(request):
@@ -17108,7 +17165,7 @@ async def http_problem_reply(request):
     try:
         body = await request.json()
         tid = body["ticket_id"]
-        if isinstance(tid, bool) or not isinstance(tid, int):
+        if isinstance(tid, bool) or not isinstance(tid, int) or not 0 < tid < 2 ** 31:
             raise ValueError
         text = body.get("text")
         text = "" if text is None else str(text).strip()
@@ -17125,6 +17182,15 @@ async def http_problem_reply(request):
     user_id, status = ticket[1], ticket[9]
     if resolve and status == "resolved" and not text:
         return web.json_response({"ok": True, "status": "resolved", "already": True, "sent": False})
+    if text:   # a retried or double-tapped send of the same text: once (final review, 6 Dec 2026)
+        key = (tid, text, resolve)
+        now = time.monotonic()
+        for k in [k for k, v in _UTD_PROBLEM_REPLIED.items() if now - v[0] > 60]:
+            _UTD_PROBLEM_REPLIED.pop(k, None)
+        if key in _UTD_PROBLEM_REPLIED:
+            return web.json_response({"ok": True, "status": _UTD_PROBLEM_REPLIED[key][2], "sent": _UTD_PROBLEM_REPLIED[key][1],
+                                      "duplicate": True})
+        _UTD_PROBLEM_REPLIED[key] = (now, False, "resolved" if resolve or status == "resolved" else "unresolved")
     bot = request.app["application"].bot
     sent_ok = False
     message_id = None
@@ -17152,6 +17218,8 @@ async def http_problem_reply(request):
     conn.commit()
     conn.close()
     new_status = "resolved" if resolve or status == "resolved" else "unresolved"
+    if text:
+        _UTD_PROBLEM_REPLIED[(tid, text, resolve)] = (time.monotonic(), sent_ok, new_status)
     logger.info("🆘 ticket #%s: @Utdreg_bot's answer (%s%s)", tid, "text " if text else "",
                 "resolved" if resolve else "kept open")
     if resolve and status != "resolved":
@@ -23666,6 +23734,8 @@ async def _close_ticket(context: ContextTypes.DEFAULT_TYPE, ticket_id: int, reso
     if ticket[9] == "resolved":
         return f"Ticket #{ticket_id} was already resolved."
     db_resolve_ticket(ticket_id, resolution_text)
+    if ticket[3] == UTD_PROBLEM_CATEGORY:   # 🆘 closed here: @Utdreg_bot closes its report too (6 Dec 2026)
+        _utd_problem_closed_later(context, [ticket_id])
     try:
         with web_event("ticket_answer"):   # 🌐 a website customer: emailed "Reply to your support ticket"
             sent = await context.bot.send_message(
@@ -23728,7 +23798,13 @@ async def tickets_resolve_all_do(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer("Not authorized.", show_alert=True)
         return
     await query.answer()
+    conn = sqlite3.connect(DB_PATH)
+    utd_open = [r[0] for r in conn.execute("SELECT id FROM tickets WHERE status = 'unresolved' AND category = ?",
+                                           (UTD_PROBLEM_CATEGORY,))]
+    conn.close()
     count = db_resolve_all_tickets()
+    if utd_open:
+        _utd_problem_closed_later(context, utd_open)
     await query.edit_message_text(
         f"✅ {count} tickets marked resolved.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="tickets_back")]]),
