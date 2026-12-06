@@ -214,11 +214,35 @@ html.web .up-cfg .up-add .add-btn{width:52px;height:52px;font-size:26px}
 html.web .up-cfg .up-saved{border-color:var(--d-line);padding:8px 18px 14px}
 html.web .search-empty{color:var(--d-mid);padding:24px 4px}
 
-/* the banner (MKSAP …) */
+/* the banner (owner, 6 Dec 2026): first on the home page, at the top of the hero, as a card (web_theme.js wtBuildAd) */
 html.web #adBannerWrap{margin:28px 0 0}
 html.web #adBannerWrap:empty{display:none}
 html.web .ad-banner,html.web .ad-slide{border-radius:24px}
 html.web .ad-dots{margin-top:8px}
+html.web .wt-ad-top{position:relative;z-index:1}
+html.web #adBannerWrap.wt-ad{margin:0 0 26px}
+html.web .wt-ad .ad-banner{border-radius:22px;box-shadow:0 22px 48px -26px rgba(0,0,0,.6)}
+html.web .wt-ad .ad-slide.wt-ad-slide{flex-direction:column;align-items:stretch;aspect-ratio:auto!important;height:auto!important;border-radius:22px;
+  background:var(--d-card)!important;background-image:none!important;color:var(--d-ink);text-align:left}
+html.web .wt-ad .ad-slide.wt-ad-slide::before{display:none}
+html.web .wt-ad-img{position:relative;display:block;aspect-ratio:900/391;overflow:hidden;background:#fff}
+html.web .wt-ad-img img{display:block;width:100%;height:100%;object-fit:cover}
+html.web .wt-ad-img::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(4,36,29,0) 58%,rgba(4,36,29,.12) 100%)}
+html.web .wt-ad-body{display:flex;align-items:center;gap:12px;padding:12px 14px 14px;border-top:1px solid var(--d-line);
+  background:linear-gradient(180deg,#fffdf8,#f7f1e4)}
+html.web .wt-ad-title{flex:1;min-width:0;font-size:15px;font-weight:750;line-height:1.3;color:var(--d-ink);letter-spacing:-.01em;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+html.web .wt-ad-cta{flex:none;display:inline-flex;align-items:center;gap:2px;min-height:36px;padding:0 10px 0 14px;border-radius:999px;
+  background:var(--d-gold-grad);color:var(--d-on-gold);font-size:13px;font-weight:750;white-space:nowrap;box-shadow:0 6px 16px -8px rgba(160,120,20,.8)}
+html.web .wt-ad-cta .wt-ic{width:16px;height:16px}
+html.web .wt-ad .ad-dots{margin-top:12px;gap:6px}
+html.web .wt-ad .ad-dot{width:8px;height:8px;border-radius:999px;background:rgba(255,255,255,.32);transition:width .25s,background .25s}
+html.web .wt-ad .ad-dot.active{width:24px;background:var(--d-gold)}
+/* the hero's payment line (owner, 6 Dec 2026) */
+html.web .wt-paybar{display:flex;align-items:center;gap:10px;margin:12px 0 0;padding:12px 16px;border-radius:16px;background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.14);color:#c3d6cc;font-size:14px;line-height:1.4;max-width:580px}
+html.web .wt-paybar b{color:#fff;font-weight:750}
+html.web .wt-paybar .wt-ic{color:var(--d-gold);flex:none}
 
 /* ── trust strip ── */
 html.web .wt-trust{margin:40px 0 0;padding:22px 20px;border-radius:24px;background:var(--d-soft);display:flex;flex-direction:column;gap:20px}
@@ -484,8 +508,13 @@ html.web .wc-row textarea{border-color:var(--d-line2)}
   html.web .wt-prod-logo{width:88px;height:88px;border-radius:22px}
   html.web .wt-prod-logo img{width:60px;height:60px}
   html.web .wt-prod-title h2{font-size:40px}
-  html.web .ad-slide{aspect-ratio:auto;height:220px;background-size:auto 100%!important;background-position:right center!important;background-color:#04241d}
-  html.web .ad-slide::before{background:linear-gradient(90deg,#04241d 0%,#0b5a4b 40%,rgba(11,90,75,0) 58%)!important}
+  html.web .wt-ad .ad-slide.wt-ad-slide{flex-direction:row}
+  html.web .wt-ad-img{flex:0 0 54%;aspect-ratio:900/391}
+  html.web .wt-ad-body{flex:1;flex-direction:column;align-items:flex-start;justify-content:center;gap:16px;padding:28px 32px;border-top:0;border-left:1px solid var(--d-line)}
+  html.web .wt-ad-title{flex:none;font-size:22px;line-height:1.25;-webkit-line-clamp:3}
+  html.web .wt-ad-cta{min-height:44px;padding:0 14px 0 20px;font-size:15px}
+  html.web .ad-slide:not(.wt-ad-slide){aspect-ratio:auto;height:220px;background-size:auto 100%!important;background-position:right center!important;background-color:#04241d}
+  html.web .ad-slide:not(.wt-ad-slide)::before{background:linear-gradient(90deg,#04241d 0%,#0b5a4b 40%,rgba(11,90,75,0) 58%)!important}
   html.web .ad-overlay{position:relative;max-width:46%;padding:28px 32px!important;background:none!important;align-self:center}
   html.web .ad-slide .ad-title{font-size:22px!important;line-height:1.25;color:#fff}
   html.web .ad-slide .ad-desc{font-size:15px!important;color:#cfe0d7}
@@ -658,14 +687,34 @@ html.web .wt-empty-bag{width:84px;height:84px;margin-bottom:6px}
 html.web .wt-empty-cart b{font-size:17px;color:var(--d-ink)}
 html.web .wt-empty-cart span{font-size:14px;color:var(--d-mid)}
 html.web .wt-empty-cart .wt-empty-go{margin-top:12px;max-width:260px}
-/* no Mini App flash while the page loads (owner, 6 Dec 2026): until webThemeInit has built design D (html.wt), the
-   Mini App's header contents (title, 💳 My credits, 🛒) and pages stay hidden behind a plain design-D header with the
-   brand; _web_page_html's timer adds .wt-show after 4 s, so nothing stays hidden if the theme ever fails. My credits is
-   Telegram-only: never on the website. */
+/* no Mini App flash while the page loads (owner, 6 Dec 2026): the rules that hide the Mini App until design D is built
+   (html.wt) and the branded loading header are inline at the top of <head> (bot.py _WEB_BOOT_CSS / _WEB_BOOT_HTML), so
+   they apply from the first paint. My credits is Telegram-only: never on the website. */
 html.web .credits-btn{display:none!important}
-html.web:not(.wt):not(.wt-show) .hdr-top>*,html.web:not(.wt):not(.wt-show) .page,html.web:not(.wt):not(.wt-show) .tabbar,
-html.web:not(.wt):not(.wt-show) .floating-checkout,html.web:not(.wt):not(.wt-show) #catLanding{visibility:hidden!important}
-html.web:not(.wt):not(.wt-show) .hdr{background:var(--d-dark)}
-html.web:not(.wt):not(.wt-show) .hdr-top::before{content:"";flex:none;width:40px;height:40px;border-radius:12px;background:var(--d-gold)}
-html.web:not(.wt):not(.wt-show) .hdr-top::after{content:"Medic Accounts";position:absolute;left:68px;color:#fbf7ef;font:800 20px/1 var(--d-font);letter-spacing:-.02em}
-html.web:not(.wt):not(.wt-show) .hdr-top{position:relative}
+/* "Open a ticket" on a delivered subscription (owner, 6 Dec 2026): on its row (beside the card's button, not inside it)
+   and at the bottom of its card; the ticket sheet */
+html.web .wt-sub-delrow{position:relative}
+html.web .wt-sub-delrow .wt-sub-del{padding-bottom:56px}
+html.web .wt-tk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border-radius:999px;
+  border:1px solid var(--d-line2);background:var(--d-card);color:var(--d-em);font:inherit;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+html.web .wt-tk-btn:hover{border-color:var(--d-em);background:var(--d-em-soft)}
+html.web .wt-tk-btn .wt-ic{width:16px;height:16px}
+html.web .wt-tk-row{position:absolute;left:72px;bottom:12px}
+html.web .wt-tk-card{display:flex;width:100%;min-height:44px;margin-top:18px;font-size:14px}
+html.web .wt-tk-opts{display:flex;flex-direction:column;gap:8px}
+html.web .wt-tk-opt{text-align:left;padding:12px 14px;min-height:48px;border-radius:14px;border:1.5px solid var(--d-line);background:var(--d-card);font:inherit;font-size:15px;
+  font-weight:600;color:var(--d-ink);cursor:pointer}
+html.web .wt-tk-opt[aria-checked="true"]{border-color:var(--d-em);background:var(--d-em-soft)}
+html.web .wt-tk-help{margin-top:10px;padding:12px 14px;border-radius:14px;background:#fff7e0;border:1px solid #f0dca0;font-size:14px;line-height:1.5;
+  color:var(--d-ink);white-space:pre-line;overflow-wrap:anywhere}
+html.web .wt-tk-help b{display:block;margin-bottom:4px}
+html.web label.wt-card-sec{display:block}
+html.web .wt-tk-msg{display:block;width:100%;box-sizing:border-box;border:1.5px solid var(--d-line2);border-radius:14px;padding:12px;font:inherit;font-size:16px;
+  resize:vertical;background:#fff;color:var(--d-ink)}
+html.web .wt-tk-msg:focus{border-color:var(--d-em);outline:0;box-shadow:0 0 0 3px var(--d-ring)}
+html.web .wt-tk-file{display:flex;flex-direction:column;gap:6px;margin-top:12px;font-size:14px;color:var(--d-mid);min-width:0}
+html.web .wt-tk-file input{max-width:100%;font:inherit;font-size:14px}
+html.web .wt-tk-err{color:var(--d-badge);font-size:14px;margin:10px 0 0}
+html.web .wt-tk-err:empty{display:none}
+html.web .wt-tk-send{margin-top:14px}
+html.web .wt-tk-done{padding:16px;border-radius:16px;background:var(--d-em-soft);color:var(--d-ink);font-weight:650;margin:4px 0 14px;line-height:1.45}

@@ -1595,6 +1595,7 @@ const LOGOS = {
   paysend: 'img/pay-paysend.jpg',
   revolut: 'img/pay-revolut.jpg',
   taptap: 'img/pay-taptap.png',
+  remitly: 'img/pay-remitly.jpg',   // website only (6 Dec 2026)
   adAmboss2026: 'img/ad-amboss-2026.jpg',
   adMksap: 'img/ad-mksap.jpg',
   adMedicToolkit: 'img/ad-medic-toolkit.jpg',
@@ -4930,6 +4931,7 @@ function buildPaymentPage(){
    {id:'app:Paysend',ico:'📨',img:LOGOS.paysend,lbl:'Paysend',sub:'Money transfer'},
    {id:'app:Revolut',ico:'🔄',img:LOGOS.revolut,lbl:'Revolut',sub:'Card transfer'},
    {id:'app:TapTap Send',ico:'📲',img:LOGOS.taptap,lbl:'TapTap Send',sub:'Money transfer'},
+   ...(WEB_MODE?[{id:'app:Remitly',ico:'📲',img:LOGOS.remitly,lbl:'Remitly',sub:'Money transfer'}]:[]),   // 🌐 website only (owner, 6 Dec 2026)
    ...((appliedCreditsFlag||IS_COWORKER)?[]:[{id:'credits',ico:'🎁',lbl:'My Credits',sub:'Use earned credits'}]),
   ].filter(m=>!WEB_MODE||(m.id!=='stars'&&m.id!=='credits')).forEach(m=>{   // 🌐 no Stars, no credits on the website
     const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;

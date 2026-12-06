@@ -27,8 +27,9 @@ const WT_PATHS={
   copy:'<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>'
 };
 const WT_FILLED={
-  wa:'<path fill="currentColor" d="M12 2.2A9.8 9.8 0 0 0 3.6 17l-1.4 5 5.1-1.3A9.8 9.8 0 1 0 12 2.2zm0 17.9a8.1 8.1 0 0 1-4.1-1.1l-.3-.2-3 .8.8-3-.2-.3A8.1 8.1 0 1 1 12 20.1zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.6 6.6 0 0 1-3.3-2.9c-.2-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.9c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.8 11.9 11.9 0 0 0 4.6 4c1.7.7 2.4.8 3.2.7.5-.1 1.5-.6 1.8-1.2.2-.6.2-1.1.1-1.2l-.5-.4z"/>',
-  tg:'<path fill="currentColor" d="M21.4 4.1 2.9 11.2c-1.3.5-1.2 1.2-.2 1.5l4.7 1.5 1.8 5.6c.2.7.4.9.9.9.4 0 .6-.2.9-.4l2.3-2.2 4.7 3.5c.9.5 1.5.2 1.7-.8l3.1-14.5c.3-1.3-.5-1.8-1.4-1.4zM9.7 14.6l-.4 4-1.5-4.8L18.9 7z"/>'
+  // the official glyphs (owner, 6 Dec 2026), web_chat.js's WEB_WA_PATH / WEB_TG_PATH
+  wa:'<path fill="currentColor" d="'+WEB_WA_PATH+'"/>',
+  tg:'<path fill="currentColor" d="'+WEB_TG_PATH+'"/>'
 };
 function wtIc(n,cls){
   const c=' class="wt-ic'+(cls?' '+cls:'')+'" viewBox="0 0 24 24" aria-hidden="true" focusable="false"';
@@ -174,11 +175,15 @@ function wtPays(){
   const M=new Set((WEB&&WEB.methods)||[]), pays=[];
   if(M.has('card')) pays.push(['Visa / Mastercard',LOGOS.card]);
   if(M.has('crypto')||M.has('Cryptocurrency')) pays.push(['Crypto (USDT, BTC)','']);
-  [['Revolut',LOGOS.revolut],['Ria',LOGOS.ria],['Paysend',LOGOS.paysend],['TapTap Send',LOGOS.taptap]].forEach(x=>{ if(M.has(x[0])) pays.push(x); });
-  const nLocal=Object.keys(typeof FLAGS==='object'?FLAGS:{}).filter(c=>M.has(c)).length;
-  if(nLocal) pays.push(['Local transfer in '+nLocal+' countries','']);
+  [['Revolut',LOGOS.revolut],['Ria',LOGOS.ria],['Paysend',LOGOS.paysend],['TapTap Send',LOGOS.taptap],['Remitly',LOGOS.remitly||'img/pay-remitly.jpg']]
+    .forEach(x=>{ if(M.has(x[0])) pays.push(x); });   // Remitly (owner, 6 Dec 2026)
+  // "Local transfer in all countries" (owner's words, 6 Dec 2026): the listed countries, and any other one by asking us
+  if(Object.keys(typeof FLAGS==='object'?FLAGS:{}).some(c=>M.has(c))) pays.push(['Local transfer in all countries','','local']);
   return pays;
 }
+// how many international ways to pay (everything but local transfers): card, crypto, Revolut, Ria, Paysend, TapTap Send,
+// Remitly = 7; the hero says "7+ international payment methods in addition to local payment methods" (owner, 6 Dec 2026)
+function wtIntlCount(){ return wtPays().filter(p=>p[2]!=='local').length; }
 function wtPayWords(){
   const n=wtPays().map(p=>p[0].replace(/ \(.*\)$/,'').replace(/^Visa \/ Mastercard$/,'card').replace(/^Crypto$/,'crypto').replace(/^Local transfer in .*/,'a local transfer'));
   return n.length>1?n.slice(0,-1).join(', ')+' or '+n[n.length-1]:(n[0]||'');
@@ -222,7 +227,7 @@ function wtBuildHeader(){
 }
 function wtBuildHero(){
   if(document.getElementById('wtHero')) return;
-  const pays=wtPays().length;
+  const intl=wtIntlCount();
   const chips=[['UpToDate',"wtPickCat('uptodate')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP 20',"wtPickCat('mksap')"],['iMD',"wtPickCat('imd')"],['BoardVitals',"wtPickCat('boardvitals')"]]
     .filter(c=>!!document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(c[1])[1]+'"]'))
     .map(c=>'<button type="button" class="wt-qchip" onclick="'+c[1]+'">'+c[0]+'</button>').join('');
@@ -234,11 +239,34 @@ function wtBuildHero(){
     +'<form class="wt-search" role="search" onsubmit="return wtSearchSubmit(event)"><label class="wt-sr" for="wtSearch">Search subscriptions</label>'+wtIc('search','wt-search-ic')
     +'<input id="wtSearch" type="search" placeholder="Search 25+ tools…" autocomplete="off" oninput="wtFind(this.value,false)"><button class="wt-btn wt-btn-gold" type="submit">Search</button></form>'
     +(chips?'<div class="wt-qchips"><span>Popular:</span>'+chips+'</div>':'')
-    +'<div class="wt-stats"><div><b>Minutes</b><span>iMD delivery</span></div><div><b>24–48 h</b><span>other tools</span></div>'
-    +(pays?'<div><b>'+pays+'</b><span>ways to pay</span></div>':'')+'</div></div>'
+    +'<div class="wt-stats"><div><b>Minutes</b><span>iMD delivery</span></div><div><b>24–48 h</b><span>other tools</span></div></div>'
+    +(intl?'<p class="wt-paybar">'+wtIc('card')+'<span><b>'+intl+'+ international payment methods</b> in addition to local payment methods</span></p>':'')+'</div>'
     +'<div class="wt-art" aria-hidden="true">'+art('wt-art-1','uptodate','UpToDate')+art('wt-art-2','imd','iMD VIP')+art('wt-art-3','amboss','AMBOSS')
     +'<div class="wt-art-note">'+wtIc('mail')+'<div><b>Your login is ready</b><span>iMD VIP · just now</span></div></div></div></div></section>');
   const p1=document.getElementById('p1'); p1.parentNode.insertBefore(hero,p1);
+  wtBuildAd();
+}
+// The banner (owner, 6 Dec 2026): first on the home page, at the top of the hero, as a card: the picture whole (no text
+// on it) with a light gradient, then the title and a small "Order now" / "See plans" button; the Mini App's own slides,
+// swipe and auto-advance (index.html buildAdBanner) keep working, only redrawn here. The Mini App's banner is unchanged.
+function wtBuildAd(){
+  const hero=document.getElementById('wtHero'), wrap=document.getElementById('adBannerWrap'), track=document.getElementById('adBanner');
+  if(!hero||!wrap||!track||wrap.closest('#wtHero')) return;
+  const top=wtEl('<div class="wt-wrap wt-ad-top"></div>'); top.appendChild(wrap); hero.insertBefore(top,hero.querySelector('.wt-hero-grid'));
+  wrap.classList.add('wt-ad'); wrap.setAttribute('role','region'); wrap.setAttribute('aria-label','What’s new');
+  const ads=typeof ADS!=='undefined'?ADS:[];
+  [...track.children].forEach((sl,i)=>{
+    const ad=ads[i]; if(!ad||ad.promo||!ad.img||sl.dataset.wt) return;
+    const cta=ad.goToItem?'Order now':(ad.goToCategory?'See plans':'Learn more');
+    sl.dataset.wt='1'; sl.classList.add('wt-ad-slide'); sl.textContent='';
+    const fig=document.createElement('span'); fig.className='wt-ad-img';
+    const im=document.createElement('img'); im.src=ad.img; im.alt=''; im.width=900; im.height=391; im.decoding='async'; if(i) im.loading='lazy';
+    fig.appendChild(im); sl.appendChild(fig);
+    const body=document.createElement('span'); body.className='wt-ad-body';
+    const t=document.createElement('span'); t.className='wt-ad-title'; t.textContent=String(ad.title||''); body.appendChild(t);
+    const c=document.createElement('span'); c.className='wt-ad-cta'; c.textContent=cta; c.insertAdjacentHTML('beforeend',wtIc('chev')); body.appendChild(c);
+    sl.appendChild(body); sl.setAttribute('aria-label',String(ad.title||'')+'. '+cta);
+  });
 }
 function wtBuildHome(){
   const p1=document.getElementById('p1'); if(!p1||document.getElementById('webCatalog')) return;
@@ -247,9 +275,7 @@ function wtBuildHome(){
   // "Other subscriptions" (owner, 6 Dec 2026): under the five cards, opens the Shop tab with everything else
   const tm=document.getElementById('tabsMore');
   (tm||tabs).after(wtEl('<div class="wt-other-wrap"><button type="button" id="wtOtherBtn" class="wt-btn wt-btn-line" onclick="wtGo(\'shop\')">Other subscriptions'+wtIc('chev')+'</button></div>'));
-  // the banner (MKSAP …) after the catalogue, then the trust strip, How it works and the FAQ
-  const ad=document.getElementById('adBannerWrap'), res=document.getElementById('searchResults');
-  if(ad&&res) res.after(ad);
+  // the banner is at the top of the hero (wtBuildAd, 6 Dec 2026); after the catalogue: the trust strip, How it works, the FAQ
   // each category's page gets a head: logo, name, what it is, official, delivery time, guarantee
   wtCats().forEach(c=>{
     const sec=document.getElementById('cat-'+c.id); if(!sec||sec.querySelector('.wt-prod-head')) return;
@@ -267,7 +293,7 @@ function wtBuildHome(){
     if(sl&&sl.textContent.trim().toLowerCase()===String(c.name||'').toLowerCase()) sl.classList.add('wt-sl-dup');
   });
   const pays=wtPays();
-  const chip=x=>'<li class="wt-pchip">'+(x[1]?'<img src="'+wtEsc(x[1])+'" alt="" width="40" height="20" loading="lazy">':'')+wtEsc(x[0])+'</li>';
+  const chip=x=>'<li class="wt-pchip'+(x[2]==='local'?' wt-pchip-local':'')+'">'+(x[1]?'<img src="'+wtEsc(x[1])+'" alt="" width="40" height="20" loading="lazy">':'')+wtEsc(x[0])+'</li>';
   p1.appendChild(wtEl('<section id="webPays" class="wt-trust" aria-label="Ways to pay and guarantees">'
     +(pays.length?'<div class="wt-trust-pays"><span class="wt-trust-label">Pay with</span><ul class="wt-pchips">'+pays.map(chip).join('')+'</ul></div>':'')
     +'<ul class="wt-trust-points"><li>'+wtIc('clock')+'<span><b>Fast delivery</b>iMD in minutes · others in 24–48 h</span></li>'
@@ -491,7 +517,9 @@ function wtSubsDraw(){
       b.querySelector('.wt-sub-name').textContent=String(x.name||'');
       b.querySelector('.wt-sub-meta').textContent=(o.order_id?'Order #'+(+o.order_id):'Delivered')+(wtDay(x.delivered_at)?' · '+wtDay(x.delivered_at):'');
       b.onclick=()=>wtOpenDelivery(+x.delivery_id);
-      list.appendChild(b);
+      // "Open a ticket" on the row itself, beside the card's button (owner, 6 Dec 2026)
+      const row=document.createElement('div'); row.className='wt-sub-delrow'; row.appendChild(b);
+      row.appendChild(wtTicketBtn(+x.delivery_id,'wt-tk-row')); list.appendChild(row);
     });
     return;
   }
@@ -537,8 +565,9 @@ function wtBuildDelSheet(){
     +'<div class="sheet-handle"></div><div class="sheet-title" id="wtDelTitle">Subscription details</div><div id="wtDelBody" class="wt-del-body"></div></div></div>'));
 }
 function wtCloseDelivery(){ const o=document.getElementById('wtDelOverlay'); if(o) o.classList.remove('on'); }
+let wtDelCur=0;
 async function wtOpenDelivery(did){
-  wtBuildDelSheet();
+  wtBuildDelSheet(); wtDelCur=+did;
   const ov=document.getElementById('wtDelOverlay'), body=document.getElementById('wtDelBody');
   body.innerHTML='<div class="t-meta" style="padding:12px 0">Loading…</div>'; ov.classList.add('on');
   const d=await webApi('GET','delivery?id='+(+did));
@@ -592,7 +621,72 @@ function wtDrawCard(body,c){
     det.querySelector('.wt-raw-t').textContent=String(c.raw); const b=det.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw),'Message');
     body.appendChild(det);
   }
+  if(wtDelCur) body.appendChild(wtTicketBtn(wtDelCur,'wt-tk-card'));   // the same button at the bottom of the card
   const close=document.createElement('button'); close.type='button'; close.className='btn sec wt-card-close'; close.textContent='Close'; close.onclick=wtCloseDelivery; body.appendChild(close);
+}
+// ── "Open a ticket" (owner, 6 Dec 2026): on every delivered subscription (its row and its card). The bot's own ticket
+// flow for that delivery (the Mini App's "🎫 Send a ticket" continues it in the Telegram chat): the server gives the
+// same choices (Uptodate, iMD with its self-help steps, or the generic ones, ticket_choices_for_item), the customer adds
+// a message and an optional screenshot, and the ticket is made and sent to the admin exactly as there; it then shows
+// under Help → My tickets.
+function wtTicketBtn(did,cls){
+  const b=document.createElement('button'); b.type='button'; b.className='wt-tk-btn '+(cls||''); b.dataset.did=String(did);
+  b.innerHTML=wtIc('chat')+'<span>Open a ticket</span>';
+  b.onclick=e=>{ e.stopPropagation(); wtOpenTicket(did); };
+  return b;
+}
+let wtTk=null;
+function wtBuildTkSheet(){
+  if(document.getElementById('wtTkOverlay')) return;
+  document.body.appendChild(wtEl('<div class="overlay" id="wtTkOverlay" onclick="if(event.target===this)wtCloseTicket()"><div class="sheet" role="dialog" aria-labelledby="wtTkTitle">'
+    +'<div class="sheet-handle"></div><div class="sheet-title" id="wtTkTitle">Open a ticket</div><div id="wtTkBody" class="wt-del-body"></div></div></div>'));
+}
+function wtCloseTicket(){ const o=document.getElementById('wtTkOverlay'); if(o) o.classList.remove('on'); }
+async function wtOpenTicket(did){
+  wtBuildTkSheet(); wtCloseDelivery();
+  const ov=document.getElementById('wtTkOverlay'), body=document.getElementById('wtTkBody');
+  body.innerHTML='<div class="t-meta" style="padding:12px 0">Loading…</div>'; ov.classList.add('on');
+  const d=await webApi('GET','ticket?delivery_id='+(+did));
+  if(!d.ok){ body.textContent=d.error||'Could not open a ticket for this subscription.'; return; }
+  wtTk={did:+d.delivery_id,choice:'',photo:''};
+  body.textContent='';
+  const head=wtEl('<div class="wt-card-head">'+wtLogo('',d.title,44)+'<span class="wt-o-main"><b></b><span></span></span></div>');
+  head.querySelector('b').textContent=String(d.title||''); head.querySelector('.wt-o-main span').textContent=d.order_id?'Order #'+(+d.order_id):'Delivered';
+  body.appendChild(head);
+  const q=document.createElement('div'); q.className='wt-card-sec'; q.textContent='What’s the issue?'; body.appendChild(q);
+  const opts=document.createElement('div'); opts.className='wt-tk-opts'; opts.setAttribute('role','radiogroup'); body.appendChild(opts);
+  const help=document.createElement('div'); help.className='wt-tk-help'; help.hidden=true; body.appendChild(help);
+  (d.choices||[]).forEach(c=>{
+    const o=document.createElement('button'); o.type='button'; o.className='wt-tk-opt'; o.dataset.choice=String(c.id); o.setAttribute('role','radio'); o.setAttribute('aria-checked','false');
+    o.textContent=String(c.label||'');
+    o.onclick=()=>{ wtTk.choice=String(c.id); opts.querySelectorAll('.wt-tk-opt').forEach(x=>x.setAttribute('aria-checked',String(x===o)));
+      help.hidden=!c.help; help.textContent=''; if(c.help){ const h=document.createElement('b'); h.textContent='Try this first'; const t=document.createElement('div'); t.textContent=String(c.help); help.appendChild(h); help.appendChild(t); } };
+    opts.appendChild(o);
+  });
+  const ml=wtEl('<label class="wt-card-sec" for="wtTkMsg">Describe the problem</label>'); body.appendChild(ml);
+  const ta=document.createElement('textarea'); ta.id='wtTkMsg'; ta.className='wt-tk-msg'; ta.maxLength=2000; ta.rows=4; ta.placeholder='What happens, and what you have tried'; body.appendChild(ta);
+  const pl=wtEl('<label class="wt-tk-file"><input type="file" accept="image/jpeg,image/png,image/webp" id="wtTkFile"><span>Add a screenshot (optional)</span></label>'); body.appendChild(pl);
+  const fi=pl.querySelector('input');
+  fi.onchange=()=>{ const f=fi.files&&fi.files[0]; wtTk.photo=''; pl.querySelector('span').textContent=f?f.name:'Add a screenshot (optional)';
+    if(!f){ wtTk.reading=null; return; }
+    wtTk.reading=new Promise(res=>{ const r=new FileReader(); r.onload=()=>{ wtTk.photo=String(r.result||'').split(',')[1]||''; res(); }; r.onerror=()=>res(); r.readAsDataURL(f); }); };
+  const err=document.createElement('p'); err.className='wt-tk-err'; err.setAttribute('role','alert'); body.appendChild(err);
+  const send=document.createElement('button'); send.type='button'; send.className='btn wt-tk-send'; send.textContent='Send ticket'; body.appendChild(send);
+  send.onclick=async()=>{
+    err.textContent='';
+    if(wtTk.reading) await wtTk.reading;
+    if(!wtTk.choice){ err.textContent='Choose what the problem is.'; return; }
+    if(!ta.value.trim()&&!wtTk.photo){ err.textContent='Describe the problem, or add a screenshot.'; return; }
+    send.disabled=true; send.textContent='Sending…';
+    const r=await webApi('POST','ticket',{delivery_id:wtTk.did,choice:wtTk.choice,message:ta.value.trim(),photo:wtTk.photo||undefined});
+    send.disabled=false; send.textContent='Send ticket';
+    if(!r.ok){ err.textContent=r.error||'Could not send the ticket. Please try again.'; return; }
+    body.textContent='';
+    const ok=document.createElement('div'); ok.className='wt-tk-done'; ok.textContent=String(r.text||'✅ Ticket submitted.'); body.appendChild(ok);
+    const my=document.createElement('button'); my.type='button'; my.className='btn'; my.textContent='My tickets'; my.onclick=()=>{ wtCloseTicket(); openTickets(); }; body.appendChild(my);
+    const cl=document.createElement('button'); cl.type='button'; cl.className='btn sec wt-card-close'; cl.textContent='Close'; cl.onclick=wtCloseTicket; body.appendChild(cl);
+  };
+  const cancel=document.createElement('button'); cancel.type='button'; cancel.className='btn sec wt-card-close'; cancel.textContent='Cancel'; cancel.onclick=wtCloseTicket; body.appendChild(cancel);
 }
 // ── Announcements & messages (owner, 6 Dec 2026): the header's speech bubble opens one sheet with two tabs. Messages
 // are what we sent this customer on the website, with a copy of every email (no logins in them); one red dot on the

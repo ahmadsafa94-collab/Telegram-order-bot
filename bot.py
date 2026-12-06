@@ -7326,6 +7326,37 @@ async def ticket_other_choice(update: Update, context: ContextTypes.DEFAULT_TYPE
     await start_ticket_message_collection(context, query.from_user.id, ticket_id, query.message.chat_id)
 
 
+def _imd_ticket_self_help(choice: str) -> str:
+    """The self-help steps an iMD ticket shows first (the bot's ticket flow and the website's, 6 Dec 2026)."""
+    if choice == "login":
+        return (
+            "Retrieve your password from here\n"
+            f"{IMD_FORGOT_PASSWORD_URL}\n\n"
+            "Then if you like, change it from here\n"
+            f"{IMD_CHANGE_PASSWORD_URL}"
+        )
+    return (
+        "Make sure you have the latest version of the app.\n\n"
+        f"Android: {IMD_APK_URL}\n\n"
+        "If you're using iOS/macOS (no app available), use the web version instead: "
+        f"{IMD_WEB_URL}"
+    )
+
+
+def ticket_choices_for_item(item_id) -> list:
+    """The "what's the issue?" choices of a ticket about one delivered subscription, as the bot's ticket flow offers
+    them (ticket_subscription_selected): (choice, label, category, self_help). The website uses the same list."""
+    if item_id in IMD_TRIGGER_ITEMS:
+        return [("login", "🔑 I can't login (username/password error)", "imd_login", _imd_ticket_self_help("login")),
+                ("download", "⬇️ I can't download resources inside the app", "imd_download",
+                 _imd_ticket_self_help("download"))]
+    if item_id in UPTODATE_TICKET_ITEMS:
+        return [("renewal", "🔄 My Account needs Renewal", "uptodate_renewal", None),
+                ("login", "🔑 I can't login", "uptodate_login", None),
+                ("other", "❓ Other", "uptodate_other", None)]
+    return [("login", "🔑 I can't login", "generic_login", None), ("other", "❓ Other", "generic_other", None)]
+
+
 async def ticket_imd_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """iMD sub-choice — shows the relevant self-help steps, then asks if
     that resolved it."""
@@ -7337,22 +7368,8 @@ async def ticket_imd_choice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     label = context.user_data.pop("ticket_sub_label", None)
     context.user_data.pop("ticket_sub_delivery_id", None)
 
-    if choice == "login":
-        category = "imd_login"
-        self_help = (
-            "Retrieve your password from here\n"
-            f"{IMD_FORGOT_PASSWORD_URL}\n\n"
-            "Then if you like, change it from here\n"
-            f"{IMD_CHANGE_PASSWORD_URL}"
-        )
-    else:
-        category = "imd_download"
-        self_help = (
-            "Make sure you have the latest version of the app.\n\n"
-            f"Android: {IMD_APK_URL}\n\n"
-            "If you're using iOS/macOS (no app available), use the web version instead: "
-            f"{IMD_WEB_URL}"
-        )
+    category = "imd_login" if choice == "login" else "imd_download"
+    self_help = _imd_ticket_self_help(choice)
 
     ticket_id = db_create_ticket(
         query.from_user.id, query.from_user.username, category,
@@ -7669,30 +7686,39 @@ async def _submit_ticket(context: ContextTypes.DEFAULT_TYPE, chat_id: int, photo
     )
 
     if ADMIN_CHAT_ID:
-        ticket = db_get_ticket(ticket_id)
-        (_, user_id, username, category, sub_item_id, sub_label, self_help,
-         message, photo, status, resolution, created_at, resolved_at,
-         _resolution_message_id) = ticket
-        who = _who(user_id, username)
-        caption = (
-            f"🎫 New ticket #{ticket_id} — {who}\n"
-            f"Category: {category}\n"
-            + (f"Subscription: {sub_label}\n" if sub_label else "")
-            + (f"\nSelf-help shown:\n{self_help}\n" if self_help else "")
-            + (f"\nMessage:\n{message}" if message else "\n(no message provided)")
-            + ("" if photo else "\n(no screenshot)")
-        )
-        buttons = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")]]
-        )
-        if photo:
-            await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=photo, caption=caption, reply_markup=buttons)
-        else:
-            await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption, reply_markup=buttons)
-        # Push updated keyboard so the Tickets badge appears immediately.
-        await refresh_admin_keyboard(context)
+        await ticket_admin_notice(context, ticket_id)
 
     await restore_collection_state(context, context.user_data, chat_id)
+
+
+async def ticket_admin_notice(context, ticket_id: int, photo_bytes: bytes = None, where: str = ""):
+    """🎫 New ticket #N to the admin, with ✅ Mark Resolved (the bot's ticket flow, and the website's since 6 Dec 2026,
+    where `photo_bytes` is the screenshot uploaded there: its Telegram file id is kept on the ticket)."""
+    ticket = db_get_ticket(ticket_id)
+    (_, user_id, username, category, sub_item_id, sub_label, self_help,
+     message, photo, status, resolution, created_at, resolved_at,
+     _resolution_message_id) = ticket
+    who = _who(user_id, username)
+    caption = (
+        f"🎫 New ticket #{ticket_id} — {who}{where}\n"
+        f"Category: {category}\n"
+        + (f"Subscription: {sub_label}\n" if sub_label else "")
+        + (f"\nSelf-help shown:\n{self_help}\n" if self_help else "")
+        + (f"\nMessage:\n{message}" if message else "\n(no message provided)")
+        + ("" if (photo or photo_bytes) else "\n(no screenshot)")
+    )
+    buttons = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")]]
+    )
+    if photo or photo_bytes:
+        sent = await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=photo or photo_bytes,
+                                            caption=caption[:1024], reply_markup=buttons)
+        if photo_bytes is not None and getattr(sent, "photo", None):
+            db_set_ticket_message(ticket_id, photo_file_id=sent.photo[-1].file_id)
+    else:
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption, reply_markup=buttons)
+    # Push updated keyboard so the Tickets badge appears immediately.
+    await refresh_admin_keyboard(context)
 
 
 async def subs_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -16044,6 +16070,9 @@ _WEB_ROUTES = {
     # My subscriptions (owner, 6 Dec 2026): the delivered card, and the light check for the red dots
     ("GET", "delivery"): lambda request: web_delivery(request),
     ("GET", "pulse"): lambda request: web_pulse(request),
+    # "Open a ticket" on a delivered subscription (owner, 6 Dec 2026): the bot's ticket flow, on the website
+    ("GET", "ticket"): lambda request: web_ticket_options(request),
+    ("POST", "ticket"): lambda request: web_ticket(request),
     # web chat (1–2 Dec 2026): only with WEB_CHAT_ENABLED too
     ("GET", "chat"): lambda request: web_chat(request),
     ("POST", "chat_send"): lambda request: web_chat_send(request),
@@ -16103,7 +16132,9 @@ WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_a
                               "mtk_3m", "mtk_6m", "mtk_1y"})   # Medical Toolkit: Telegram only for now
 # Every manual method of the Mini App except Telegram Stars (and credits / pay-later, which aren't for web customers):
 # card, crypto, the money-transfer apps and every local transfer.
-WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Paysend", "Revolut", "TapTap Send",
+# Remitly too (owner, 6 Dec 2026): a shop method (USA_PAYMENT_APPS) that the website had left out; on the website only,
+# the Mini App's grid is unchanged.
+WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Paysend", "Remitly", "Revolut", "TapTap Send",
                                  "USA"} | set(LOCAL_PAYMENT_INSTRUCTIONS))
 WEB_MAX_UNPAID_ORDERS = 3          # open web orders not paid yet (awaiting payment / receipt) per account
 WEB_ORDERS_PER_DAY = 10
@@ -16708,6 +16739,93 @@ async def web_delivery(request):
     if not row or web_item_hidden(row[2] or ""):   # not sold on the website: not shown there, like the list
         raise _WebError(404, "Not found.")
     return _web_reply(request, {"ok": True, "card": web_delivery_card(row, info)})
+
+
+WEB_TICKETS_PER_HOUR = 6
+
+
+def _web_ticket_delivery(account: dict, delivery_id) -> tuple:
+    """(delivery id, order id, item id, title) of one of the customer's own deliveries for a ticket: theirs now (one
+    transferred to them too, never one they gave away), not deleted 🗑, sold on the website. Otherwise 404."""
+    try:
+        did = int(delivery_id)
+    except (TypeError, ValueError):
+        did = 0
+    if did <= 0:
+        raise _WebError(400, "Invalid request.")
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT id, order_id, item_id FROM deliveries WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+                       (did, account["user_id"])).fetchone()
+    conn.close()
+    if not row or web_item_hidden(row[2] or ""):
+        raise _WebError(404, "Not found.")
+    return row[0], row[1], row[2], (delivery_title(row[0], row[2]) if row[2] else f"Delivery #{row[0]}")
+
+
+async def web_ticket_options(request):
+    """GET ?delivery_id=N: what the ticket form for one delivered subscription offers, the bot's own choices for it
+    (ticket_choices_for_item: Uptodate, iMD with its self-help steps, or the generic ones)."""
+    account = _web_verified_account(request)
+    did, order_id, item_id, title = _web_ticket_delivery(account, request.query.get("delivery_id"))
+    return _web_reply(request, {"ok": True, "delivery_id": did, "order_id": order_id, "title": title,
+                                "choices": [{"id": c, "label": lbl, "help": hlp or ""}
+                                            for c, lbl, _cat, hlp in ticket_choices_for_item(item_id)]})
+
+
+async def web_ticket(request):
+    """POST {delivery_id, choice, message, photo?}: a ticket about one of the customer's delivered subscriptions,
+    exactly as the bot's 🎫 flow makes it (the same categories, subscription label and iMD self-help), then the same
+    🎫 New ticket notice to the admin; the answer reaches the customer as any ticket answer does, and the ticket is in
+    Help → My tickets. The screenshot is optional: one photo (JPG, PNG, WebP), posted to the admin's chat, not kept here."""
+    import base64 as _b64
+    from telegram.ext import CallbackContext
+    account = _web_verified_account(request)
+    user_id = account["user_id"]
+    if not _web_rate(f"webticket:try:{user_id}", 30, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    data = await _web_body(request, limit=RECEIPT_MAX_BYTES * 4 // 3 + 64 * 1024)   # one screenshot, as base64 JSON
+    did, order_id, item_id, title = _web_ticket_delivery(account, data.get("delivery_id"))
+    choice = next((c for c in ticket_choices_for_item(item_id) if c[0] == data.get("choice")), None)
+    if choice is None:
+        raise _WebError(400, "Choose what the problem is.")
+    message = str(data.get("message") or "").strip()
+    if len(message) > 2000:
+        raise _WebError(400, "Please keep the message under 2000 characters.")
+    photo = None
+    if data.get("photo"):
+        try:
+            photo = _b64.b64decode(str(data.get("photo")), validate=True)
+        except (ValueError, TypeError):
+            raise _WebError(400, "The screenshot couldn't be read. Please choose it again.")
+        if _web_receipt_type(photo) in (None, "pdf"):
+            raise _WebError(400, "The screenshot must be a photo (JPG, PNG, WebP).")
+        if len(photo) > RECEIPT_MAX_BYTES:
+            raise _WebError(400, f"The screenshot can be at most {RECEIPT_MAX_BYTES // (1024 * 1024)} MB.")
+    if not message and photo is None:
+        raise _WebError(400, "Describe the problem, or add a screenshot.")
+    if not _web_rate(f"webticket:{user_id}", WEB_TICKETS_PER_HOUR, 3600):
+        raise _WebError(429, _WEB_TOO_MANY)
+    username = None
+    if not is_web_user(user_id):   # a Telegram login: the customer's @username, as the bot's flow records it
+        conn = sqlite3.connect(DB_PATH)
+        got = conn.execute("SELECT username FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        conn.close()
+        username = got[0] if got else None
+    _choice, _label, category, self_help = choice
+    ticket_id = db_create_ticket(user_id, username, category, subscription_item_id=item_id,
+                                 subscription_label=title, self_help=self_help)
+    if message:
+        db_set_ticket_message(ticket_id, message=message)
+    logger.info("web: ticket #%s (%s) about delivery #%s opened on the website", ticket_id, category, did)
+    if ADMIN_CHAT_ID:
+        application = request.app["application"]
+        try:
+            await ticket_admin_notice(CallbackContext(application, chat_id=user_id, user_id=user_id), ticket_id,
+                                      photo_bytes=photo, where=f" · 🌐 website, order #{order_id}" if order_id else " · 🌐 website")
+        except Exception:
+            logger.exception("web: couldn't tell the admin about ticket #%s", ticket_id)
+    return _web_reply(request, {"ok": True, "ticket_id": ticket_id,
+                                "text": f"✅ Ticket #{ticket_id} submitted. We'll get back to you as soon as possible."})
 
 
 async def web_pulse(request):
@@ -17453,6 +17571,26 @@ _WEB_PAGE_EXTRAS = ("web_chat.css", "web_chat.js", "web_login.css", "web_login.j
                     "web_theme.css", "web_theme.js")   # design D (2 Dec 2026), last so its styles win
 
 
+# The website's loading header (owner, 6 Dec 2026): design D's brand (the gold square and "Medic Accounts") drawn by
+# plain HTML/CSS from the very first paint, before any script has run; gone once design D is built (html.wt).
+_WEB_BOOT_HTML = ('<div id="wtBoot" class="wt-boot" aria-hidden="true"><div class="wt-boot-in">'
+                  '<svg class="wt-boot-mark" viewBox="0 0 32 32" width="34" height="34" focusable="false">'
+                  '<rect width="32" height="32" rx="9" fill="#E8C46A"/>'
+                  '<path d="M13 8.5h6v4.5h4.5v6H19v4.5h-6V19H8.5v-6H13z" fill="#073b2f"/></svg>'
+                  '<span class="wt-boot-name">Medic<b>Accounts</b></span></div></div>\n')
+_WEB_BOOT_CSS = (
+    "html.web:not(.wt) .hdr,html.web:not(.wt) .tabbar,html.web:not(.wt) .floating-checkout,html.web:not(.wt) #catLanding,"
+    "html.web:not(.wt) #wcBtn,html.web:not(.wt) .credits-btn{display:none!important}"
+    "html.web:not(.wt):not(.wt-show) .page{visibility:hidden!important}"
+    ".wt-boot{display:none}html.web:not(.wt) .wt-boot{display:block;position:sticky;top:0;z-index:200;background:#05241d;"
+    "border-bottom:1px solid rgba(255,255,255,.08)}"
+    ".wt-boot-in{max-width:1200px;margin:0 auto;padding:0 16px;height:64px;display:flex;align-items:center;gap:10px}"
+    ".wt-boot-mark{width:34px;height:34px;flex:none;display:block}"
+    ".wt-boot-name{color:#fff;font:500 19px/1 'Inter Display',Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;"
+    "letter-spacing:-.02em;white-space:nowrap}.wt-boot-name b{font-weight:800;margin-left:3px}"
+    "@media (min-width:641px){.wt-boot-in{padding:0 24px;height:68px}}")
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
@@ -17471,11 +17609,15 @@ def _web_page_html() -> str:
         # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
         # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
         # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
-        # no Mini App flash (owner, 6 Dec 2026): web_theme.css hides the Mini App's header and pages until design D is
-        # built (html.wt); this timer shows the page anyway after 4 s if it ever isn't
+        # no Mini App flash (owner, 6 Dec 2026): until design D is built (html.wt) the Mini App's header, tab bar and
+        # pages are never drawn; a static branded header (_WEB_BOOT_HTML, right after <body>) shows from the first paint.
+        # If design D ever fails, the pages (only the content, never the Mini App's header) show 1.5 s after the
+        # document is parsed. The old 4 s timer from navigation start fired while a slow phone was still downloading
+        # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
         block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
-                 "setTimeout(function(){document.documentElement.classList.add('wt-show')},4000);</script>\n"
-                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}</style>\n" + _web_head_tags())
+                 "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
+                 "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
+                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
         # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
         # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
         # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
@@ -17488,6 +17630,7 @@ def _web_page_html() -> str:
                 block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
 
         page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+        page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
         page = re.sub(r"<title>[^<]*</title>", "<title>" + _WEB_BRAND + "</title>", page, count=1)
         page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(page.encode()).hexdigest()[:32] + '"')
