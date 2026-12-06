@@ -18026,9 +18026,8 @@ _WEB_LIGHT_THEME = ("--tg-theme-bg-color:#ffffff;--tg-theme-secondary-bg-color:#
 
 
 _WEB_BRAND = "Medic Accounts"
-_WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and many more): iMD delivered within minutes, "
-                    "other subscriptions within 24–48 hours, guaranteed for the full duration, with support on WhatsApp "
-                    "and Telegram. Trusted by doctors worldwide.")
+_WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and many more): delivered within 48 hours, "
+                    "guaranteed for the full duration, with support on WhatsApp and Telegram. Trusted by doctors worldwide.")
 
 
 def _web_head_tags() -> str:

@@ -1,7 +1,7 @@
 // 🌐 The website's design D "Bold & warm" (owner, 2 Dec 2026). Served only by the website (_web_page_html puts it in
 // <head> with web_theme.css); the Telegram Mini App never loads it. index.html's webInit() calls webThemeInit() once the
 // page is drawn. Everything here only adds or decorates: the shop's own functions (catalogue, basket, checkout, My
-// Orders, login, chat) keep doing the work. Wording (owner): iMD within minutes, other subscriptions within 24–48 hours.
+// Orders, login, chat) keep doing the work. Wording (owner, 7 Dec 2026): every subscription is delivered within 48 hours.
 const WT_PATHS={
   search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   cart:'<path d="M3 4h2l2.4 11.2a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.5L21 8H6.2"/><circle cx="10" cy="20.5" r="1.3"/><circle cx="17" cy="20.5" r="1.3"/>',
@@ -117,7 +117,22 @@ function wtDecorateTabs(){
       +(desc?'<span class="wt-cat-desc">'+wtEsc(desc)+'</span>':'')+'</span>'
       +'<span class="wt-cat-foot"><span class="w-from"></span><span class="wt-cat-count"></span></span>';
     t.setAttribute('aria-label',info.t);
+    if(id==='imd'){   // the iMD reseller line on the iMD card (owner, 7 Dec 2026); plain text: the card is a button
+      const bd=document.createElement('span'); bd.className='wt-cat-badge'; bd.innerHTML=wtIc('shield');
+      const tx=document.createElement('span'); tx.textContent=WT_IMD_RESELLER; bd.appendChild(tx);
+      t.querySelector('.wt-cat-body').appendChild(bd); }
   });
+}
+// "We are official resellers of iMD - licensed for the telegram id @imd_arabia" (owner, 7 Dec 2026): on the iMD card and
+// under the trust strip; @imd_arabia links to WEB.telegram only when that is exactly t.me/imd_arabia.
+const WT_IMD_RESELLER='Official iMD reseller — licensed for Telegram ID @imd_arabia';
+function wtImdResellerLine(){
+  const p=document.createElement('p'); p.className='wt-trust-imd'; p.id='wtImdReseller'; p.innerHTML=wtIc('shield');
+  const sp=document.createElement('span'), tg=(typeof WEB!=='undefined'&&WEB&&WEB.telegram)||'';
+  sp.appendChild(document.createTextNode('Official iMD reseller — licensed for Telegram ID '));
+  if(/^https:\/\/t\.me\/imd_arabia\/?$/i.test(tg)){ const a=document.createElement('a'); a.href=tg; a.target='_blank'; a.rel='noopener'; a.textContent='@imd_arabia'; sp.appendChild(a); }
+  else sp.appendChild(document.createTextNode('@imd_arabia'));
+  p.appendChild(sp); return p;
 }
 function webPaintFromPrices(){
   wtDecorateTabs();
@@ -196,7 +211,7 @@ function wtContactLinks(cls){
     +(t?'<a class="wt-btn wt-btn-tg'+(cls||'')+'" href="'+wtEsc(t)+'" target="_blank" rel="noopener">'+wtIc('tg')+'Telegram</a>':'');
 }
 const WT_FAQ=()=>[
-  ['How fast will I receive my login?','iMD is delivered within minutes of your payment being confirmed. All other subscriptions are delivered within 24–48 hours. We email you, and the login is under My subscriptions on the website.'],
+  ['How fast will I receive my login?','Within 48 hours of your payment being confirmed. We email you, and the login is under My subscriptions on the website.'],
   ['Which payment methods can I use?','You can pay by '+wtPayWords()+'. Need another way to pay? Message us on WhatsApp or Telegram.'],
   ['Is my subscription guaranteed?','Yes. Every subscription is guaranteed for the full duration of your subscription.'],
   ['What if I lose access?','Contact us on WhatsApp or Telegram and we will fix it for you.'],
@@ -241,7 +256,7 @@ function wtBuildHero(){
     +'<form class="wt-search" role="search" onsubmit="return wtSearchSubmit(event)"><label class="wt-sr" for="wtSearch">Search subscriptions</label>'+wtIc('search','wt-search-ic')
     +'<input id="wtSearch" type="search" placeholder="Search subscriptions" autocomplete="off" oninput="wtFind(this.value,false)"><button class="wt-btn wt-btn-gold" type="submit">Search</button></form>'
     +(chips?'<div class="wt-qchips"><span>Popular:</span>'+chips+'</div>':'')
-    +'<div class="wt-stats"><div><b>Minutes</b><span>iMD delivery</span></div><div><b>24–48 h</b><span>other tools</span></div></div>'
+    +'<div class="wt-stats"><div><b>48 h</b><span>delivery</span></div><div><b>Full-duration</b><span>guarantee</span></div></div>'
     +(intl?'<p class="wt-paybar">'+wtIc('card')+'<span><b>'+intl+'+ international payment methods</b> in addition to local payment methods</span></p>':'')+'</div>'
     +'<div class="wt-art" aria-hidden="true">'+art('wt-art-1','uptodate','UpToDate')+art('wt-art-2','imd','iMD VIP')+art('wt-art-3','amboss','AMBOSS')
     +'<div class="wt-art-note">'+wtIc('mail')+'<div><b>Your login is ready</b><span>iMD VIP · just now</span></div></div></div></div></section>');
@@ -282,12 +297,11 @@ function wtBuildHome(){
   wtCats().forEach(c=>{
     const sec=document.getElementById('cat-'+c.id); if(!sec||sec.querySelector('.wt-prod-head')) return;
     const info=WT_CAT[c.id]||{t:c.name,d:''}, logo=LOGOS[c.id];
-    const fast=c.id==='imd';
     const desc=c.id==='other'?'One-year subscriptions to '+wtOtherDesc(c).replace(/\.$/,'')+'.':info.d;
     sec.insertBefore(wtEl('<div class="wt-prod-head">'+(logo?'<span class="wt-prod-logo"><img src="'+wtEsc(logo)+'" alt="" width="60" height="60"></span>'
       :'<span class="wt-prod-logo wt-cat-logo-ic">'+wtIc(c.id==='panel'?'list':'books')+'</span>')
       +'<div class="wt-prod-title"><h2>'+wtEsc(info.t)+'</h2>'+(desc?'<p>'+wtEsc(desc)+'</p>':'')
-      +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+(fast?'Delivered within minutes':(c.id==='panel'?'iMD in minutes · others in 24–48 h':'Delivered within 24–48 hours'))+'</li>'
+      +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+'Delivered within 48 hours</li>'
       +'<li>'+wtIc('check')+'Guaranteed for the full duration</li></ul></div></div>'),sec.firstChild);
   });
   wtCats().forEach(c=>{   // a group label that only repeats the category's name (Uptodate) under its head
@@ -298,12 +312,13 @@ function wtBuildHome(){
   const chip=x=>'<li class="wt-pchip'+(x[2]==='local'?' wt-pchip-local':'')+'">'+(x[1]?'<img src="'+wtEsc(x[1])+'" alt="" width="40" height="20" loading="lazy">':'')+wtEsc(x[0])+'</li>';
   p1.appendChild(wtEl('<section id="webPays" class="wt-trust" aria-label="Ways to pay and guarantees">'
     +(pays.length?'<div class="wt-trust-pays"><span class="wt-trust-label">Pay with</span><ul class="wt-pchips">'+pays.map(chip).join('')+'</ul></div>':'')
-    +'<ul class="wt-trust-points"><li>'+wtIc('clock')+'<span><b>Fast delivery</b>iMD in minutes · others in 24–48 h</span></li>'
+    +'<ul class="wt-trust-points"><li>'+wtIc('clock')+'<span><b>Fast delivery</b>Delivered within 48 hours</span></li>'
     +'<li>'+wtIc('shield')+'<span><b>Full-duration guarantee</b>for the whole of your subscription</span></li>'
     +'<li>'+wtIc('chat')+'<span><b>Real people</b>support on WhatsApp &amp; Telegram</span></li></ul></section>'));
+  document.getElementById('webPays').appendChild(wtImdResellerLine());
   const steps=[['grid','Pick your subscription','Choose the tool and plan that fits you, then add it to your cart.'],
     ['card','Pay your way',(pays.length?wtPayWords().replace(/^./,c=>c.toUpperCase())+'. ':'')+'Upload the receipt in one tap.'],
-    ['mail','Get your login by email','iMD within minutes, other subscriptions within 24–48 hours. It is under My subscriptions.']];
+    ['mail','Get your login by email','Delivered within 48 hours. It is under My subscriptions.']];
   p1.appendChild(wtEl('<section id="webHow" class="wt-sec" aria-labelledby="webHowTitle"><div class="wt-sec-head"><h2 id="webHowTitle">How it works</h2></div><ol class="wt-steps">'
     +steps.map((s,i)=>'<li class="wt-step"><span class="wt-step-n" aria-hidden="true">'+(i+1)+'</span><span class="wt-step-ic">'+wtIc(s[0])+'</span><h3>'+s[1]+'</h3><p>'+wtEsc(s[2])+'</p></li>').join('')
     +'</ol></section>'));
@@ -473,8 +488,7 @@ function wtPendReason(o,units,need){
     return ['run','Payment being checked',o.payment_method==='Discount Code (Full)'?'Free with your discount code: waiting for our confirmation.':'We received your receipt and are checking it.'];
   if(st==='rejected') return ['need','Payment not accepted','Please contact us on WhatsApp or Telegram.'];
   if(need.some(n=>!n.imd_retry)) return ['need','We need your account details','Fill them in below, so we can deliver it.'];
-  const imd=units.length&&units.every(u=>/^imd_/.test(u.item_id));
-  return ['run','Will be delivered once ready',imd?'iMD is delivered within minutes.':'iMD within minutes, other subscriptions within 24–48 hours.'];
+  return ['run','Will be delivered within 48 hours','We email you when it’s ready.'];
 }
 let wtSubs={pend:[],dels:[]};
 async function wtRenderSubs(){
@@ -1168,9 +1182,9 @@ function wtLocalTime(at){   // the visitor's own time (the server's are UTC)
   if(isNaN(d)) return raw.replace('T',' ').slice(0,16);
   try{ return d.toLocaleString(undefined,{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){ return d.toString().slice(0,21); }
 }
-// C2. Terms, Privacy, Refunds (texts in web_legal.js): one sheet, deep links #terms, #privacy, #refunds.
-// WEB_LEGAL.published (web_legal.js): until the owner approves the texts, no footer column and no #terms/#privacy/#refunds
-// (web_login.js's own privacy note stays for #privacy).
+// C2. Terms of Service and Refund & Guarantee Policy (texts in web_legal.js): one sheet, deep links #terms, #refunds.
+// WEB_LEGAL.published (web_legal.js) switches the footer's Legal column and #terms/#refunds on. No Privacy Policy (owner,
+// 7 Dec 2026): #privacy always opens web_login.js's own privacy note, whatever the switch says.
 function wtLegalOn(){ return typeof WEB_LEGAL!=='undefined'&&WEB_LEGAL.published===true; }
 function wtOpenLegal(kind){
   const L=wtLegalOn()&&WEB_LEGAL[kind]; if(!L) return;
@@ -1185,7 +1199,7 @@ function wtOpenLegal(kind){
     sec.slice(1).forEach(t=>{ const p=document.createElement('p'); p.textContent=t; b.appendChild(p); }); });
   const c=wtEl('<div class="wt-legal-contact">'+wtContactLinks()+'</div>'); b.appendChild(c);
   const nav=document.createElement('p'); nav.className='wt-legal-nav';
-  [['terms','Terms of Service'],['privacy','Privacy Policy'],['refunds','Refund & Guarantee Policy']].filter(x=>x[0]!==kind).forEach(x=>{
+  [['terms','Terms of Service'],['refunds','Refund & Guarantee Policy']].filter(x=>x[0]!==kind).forEach(x=>{
     const a=document.createElement('button'); a.type='button'; a.textContent=x[1]; a.onclick=()=>wtOpenLegal(x[0]); nav.appendChild(a); });
   b.appendChild(nav);
   b.scrollTop=0; o.classList.add('on');
@@ -1291,13 +1305,13 @@ function wtAuditCInit(){
   { const ps=window.performSearch; window.performSearch=function(q){ const m=wtSynonym(q); const r=ps.call(this,m||q);
       try{ wtNameDom(document.getElementById('searchResults')); if(String(q||'').trim()) wtNoResults(q); }catch(e){ console.error(e); } return r; }; }
   wtFindDock(); window.addEventListener('resize',wtFindDock);
-  // C2: the footer's Legal column; #terms, #privacy, #refunds; #shop (C6); malformed #verify= / #reset= links (C6)
+  // C2: the footer's Legal column; #terms, #refunds; #shop (C6); malformed #verify= / #reset= links (C6)
   const foot=document.querySelector('#webFoot .wt-foot-grid');
   if(wtLegalOn()&&foot&&!document.getElementById('wtFootLegal')) foot.appendChild(wtEl('<nav class="wt-foot-col" id="wtFootLegal" aria-label="Legal"><b>Legal</b>'
-    +'<button type="button" onclick="wtOpenLegal(\'terms\')">Terms of Service</button><button type="button" onclick="wtOpenLegal(\'privacy\')">Privacy Policy</button>'
+    +'<button type="button" onclick="wtOpenLegal(\'terms\')">Terms of Service</button>'
     +'<button type="button" onclick="wtOpenLegal(\'refunds\')">Refund &amp; Guarantee Policy</button></nav>'));
   { const wr=window.wlRoute; window.wlRoute=function(h){
-      const m=/^#(terms|privacy|refunds)$/.exec(h||''); if(m&&wtLegalOn()){ wtOpenLegal(m[1]); return true; }
+      const m=/^#(terms|refunds)$/.exec(h||''); if(m&&wtLegalOn()){ wtOpenLegal(m[1]); return true; }
       if(h==='#shop'){ wtGo('shop'); return true; }
       const bad=/^#(verify|reset)=/.exec(h||'');
       if(bad){ webAuthToken='';
@@ -1305,7 +1319,6 @@ function wtAuditCInit(){
         else webOpenAuth(WEB_SESSION?'account':'login',WEB_SESSION?'This link is invalid or has expired. You can send a new confirmation link below.':'This link is invalid or has expired. Log in and we’ll offer to send you a new confirmation link.');
         return true; }
       return typeof wr==='function'?wr.apply(this,arguments):false; }; }
-  { const oa=window.webOpenAuth; window.webOpenAuth=function(view){ if(view==='privacy'&&wtLegalOn()){ wtOpenLegal('privacy'); return; } return oa.apply(this,arguments); }; }
   // C6
   document.addEventListener('keydown',wtA11yKeys,true);
   new MutationObserver(ms=>{ if(ms.some(m=>m.target.classList&&m.target.classList.contains('overlay'))) wtA11ySync(); })
