@@ -601,17 +601,27 @@ function wtDrawCard(body,c){
   facts.querySelector('.wt-f-date').textContent=(c.date||'—')+(c.duration?' ('+c.duration+')':'');
   body.appendChild(facts);
   const sec=(t,cls)=>{ const h=document.createElement('div'); h.className='wt-card-sec'+(cls?' '+cls:''); h.textContent=t; body.appendChild(h); };
+  const okUrl=u=>/^https:\/\/[a-z0-9.-]+(\/[^\s"'<>]*)?$/i.test(String(u||''));   // https only
+  const links=(c.links||[]).filter(l=>okUrl(l.url));
+  // a button that opens its https address in a new tab: the label, the address under it
+  const linkBtn=(l,cls)=>{ const a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-lbtn'+(cls?' '+cls:'');
+    a.appendChild(document.createTextNode(String(l.label||''))); const u=document.createElement('span'); u.textContent=String(l.url).replace(/^https:\/\//,''); a.appendChild(u); return a; };
+  const linkList=(ls,cls)=>{ const ul=document.createElement('ul'); ul.className='wt-links'+(cls?' '+cls:'');
+    ls.forEach(l=>{ const li=document.createElement('li'); li.appendChild(linkBtn(l)); ul.appendChild(li); }); body.appendChild(ul); };
   if(c.structured){
-    sec(c.kind==='uptodate_web'?'App login (use it on the mobile app, not on the website)':'Your login');
-    const box=document.createElement('div'); box.className='wt-fields'; body.appendChild(box);
+    const web=c.kind==='uptodate_web';
+    sec(web?(c.app_title||'App credentials'):'Your login',web?'wt-cred-h':'');
+    const box=document.createElement('div'); box.className='wt-fields'+(web?' wt-fields-app':''); body.appendChild(box);
     const lbl=c.username_label||'Username';
     if(c.username) box.appendChild(wtField(lbl,c.username,lbl));
     if(c.password) box.appendChild(wtField('Password',c.password,'Password'));
     if(c.web_username){
-      sec('Website login'+(c.web_host?' ('+c.web_host+')':''));
-      const wb=document.createElement('div'); wb.className='wt-fields'; body.appendChild(wb);
+      sec(c.web_title||('Website credentials'+(c.web_host?' ('+c.web_host+')':'')),'wt-cred-h');
+      const wb=document.createElement('div'); wb.className='wt-fields wt-fields-web'; body.appendChild(wb);
       wb.appendChild(wtField('Username',c.web_username,'Website username'));
       if(c.password) wb.appendChild(wtField('Password',c.password,'Website password'));
+      const site=links.filter(l=>l.style==='site');
+      if(site.length) linkList(site,'wt-links-site');
     }
   } else {
     sec('Your delivery');
@@ -619,19 +629,31 @@ function wtDrawCard(body,c){
     raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
     const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
   }
-  if((c.remarks||[]).length){
-    sec('Remarks');
-    const ul=document.createElement('ul'); ul.className='wt-remarks';
-    c.remarks.forEach(r=>{ const li=document.createElement('li'); li.className=r.warn?'wt-warn':''; li.textContent=String(r.text||''); ul.appendChild(li); });
+  // the notes (✏️ WEB_DELIVERY_NOTES in bot.py): the emoji marker, the text, and its link words as a link — an https
+  // address in a new tab, or "utd_problem": the "My UpToDate is not working" form (web_help.js) for this subscription
+  const did=wtDelCur;
+  const notes=(rs,cls)=>{
+    const ul=document.createElement('ul'); ul.className='wt-remarks'+(cls?' '+cls:'');
+    rs.forEach(r=>{ const li=document.createElement('li'); li.className=(r.warn?'wt-warn':'')+(r.icon?'':' wt-noicon');
+      if(r.icon){ const i=document.createElement('span'); i.className='wt-rem-ic'; i.setAttribute('aria-hidden','true'); i.textContent=String(r.icon); li.appendChild(i); }
+      const t=document.createElement('span'); t.className='wt-rem-t'; const text=String(r.text||''), lk=r.link||null, at=lk?text.indexOf(String(lk.text||'')):-1;
+      if(lk&&lk.text&&at>=0){
+        let a=null;
+        if(lk.action==='utd_problem'&&typeof whUtdStart==='function'){
+          a=document.createElement('button'); a.type='button'; a.className='wt-rem-link wt-utd-report';
+          a.onclick=()=>{ wtCloseDelivery(); whUtdStart(did); };
+        } else if(okUrl(lk.url)){ a=document.createElement('a'); a.href=lk.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-rem-link'; }
+        if(a){ a.textContent=String(lk.text); t.appendChild(document.createTextNode(text.slice(0,at))); t.appendChild(a); t.appendChild(document.createTextNode(text.slice(at+String(lk.text).length))); }
+        else t.textContent=text;
+      } else t.textContent=text;
+      li.appendChild(t); ul.appendChild(li); });
     body.appendChild(ul);
-  }
-  const links=(c.links||[]).filter(l=>/^https:\/\/[a-z0-9.-]+(\/|$)/i.test(String(l.url||'')))   // https only;
-  if(links.length){
-    const ul=document.createElement('ul'); ul.className='wt-links';
-    links.forEach(l=>{ const li=document.createElement('li'), a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer';
-      a.textContent=String(l.label||''); const u=document.createElement('span'); u.textContent=String(l.url).replace(/^https?:\/\//,''); a.appendChild(u); li.appendChild(a); ul.appendChild(li); });
-    body.appendChild(ul);
-  }
+  };
+  const btns=links.filter(l=>l.style!=='site');
+  if(btns.length&&c.links_first) linkList(btns,'wt-links-first');
+  if((c.remarks||[]).length){ sec('Remarks'); notes(c.remarks); }
+  if(btns.length&&!c.links_first){ if(c.links_title) sec(c.links_title,'wt-cred-h'); linkList(btns); }
+  if((c.remarks_after||[]).length) notes(c.remarks_after,'wt-remarks-after');
   if(c.structured&&c.raw){
     const det=wtEl('<details class="wt-raw"><summary>The full delivery message</summary><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></details>');
     det.querySelector('.wt-raw-t').textContent=String(c.raw); const b=det.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw),'Message');

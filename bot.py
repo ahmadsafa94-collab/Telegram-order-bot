@@ -16738,25 +16738,111 @@ def _web_order_units(user_id: int, order_ids) -> dict:
 # (deliveryTemplate in index.html; uptodate_delivery_form, build_imd_delivery_message here): the subscription and date,
 # the username and password in their own fields, the website login of an app + website UpToDate plan, and the remarks
 # as tidy lines. The raw text always comes too (codes, serials and links that aren't a login show as it).
-AMBOSS_REMARKS = ("♦️Though the account is personal, You cant change the username or password to keep the license active.",
-                  "♦️If you face any problems, kindly contact us to fix it.")
-IMD_REMARKS = ("⭕️ This account is restricted to simultaneous use on a single device. Device changes are permitted; "
-               "however, logging in on a new device will automatically terminate the session on the previous one.",
-               "♦️ This account is designated for exclusive use by one individual. Please ensure your password is not "
-               "shared with others. Unauthorized sharing or misuse may result in account suspension.")
-IMD_LINKS = (("Installation guide", "https://en.imedicaldoctor.net/dl"),
+IMD_LINKS = (("Installation guide", "https://en.imedicaldoctor.net/dl"),   # Help → "I can't log in to iMD" (_web_imd_help)
              ("Web version for all platforms", "https://www.imdweb.org"),
              ("App for Android", "https://sg.imedicaldoctor.net/imd200.apk"))
-UTD_WEBSITE_HOST = "utd.libook.xyz"
+UTD_WEBSITE_HOST = "utd.libook.xyz"   # the website login of an app + browser plan (uptodate_delivery_form's template)
 _WEB_CRED_USER_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?(username|user\s*name|login|e-?mail)\s*:\s*(.*?)\s*$", re.I)
 _WEB_CRED_PASS_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?password\s*:\s*(.*?)\s*$", re.I)
 
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# ✏️ THE NOTES UNDER THE CREDENTIALS ON THE WEBSITE'S DELIVERED CARD, per product (owner, 6 Dec 2026). Change wording here.
+# Website only: the Telegram delivery messages (uptodate_delivery_form, build_imd_delivery_message), the Mini App's
+# deliveryTemplate and the admin's 📤 Send form keep their own texts.
+#  - a note is (emoji marker, text) or (emoji marker, text, (words of the text that become a link, where it goes)); where
+#    it goes is an https address, or "#utd_problem" = the "My UpToDate is not working" form on Help & support;
+#  - {duration} is the subscription's duration from the item ("6 months", "1 year", "2 years"); when the item has none,
+#    the whole "for the whole duration of {duration}" becomes "for its whole duration";
+#  - "buttons" are (label, https address, style): "button" = a button (opens in a new tab), "site" = the button under the
+#    website login of an app + browser UpToDate plan; "buttons_first" puts them above the notes (MKSAP);
+#  - "after" are notes shown under the buttons (iMD).
+WEB_UTD_SITE_URL = "https://" + UTD_WEBSITE_HOST
+WEB_IMD_MAC_APP_URL = "https://en.imedicaldoctor.net/dl"         # the owner's MacOS app link (6 Dec 2026)
+WEB_IMD_ANDROID_URL = "https://" + IMD_APK_URL                     # https://sg.imedicaldoctor.net/imd200.apk
+WEB_IMD_WEB_URL = "https://" + IMD_WEB_URL                         # https://www.imdweb.org
+WEB_MKSAP_LOGIN_URL = "https://idrqbank.com/login"
 
-def _web_remark(text: str) -> dict:
-    """A remark without its leading emoji (❌🛑, ♦️, ⭕️): {text, warn}."""
-    warn = "🛑" in text[:6] or "❌" in text[:6]
-    clean = re.sub(r"^[^\w(]+", "", text).strip()
-    return {"text": clean, "warn": warn}
+_WN_GUARANTEE = ("♦️", "Your subscription is guaranteed for the whole duration of {duration}.")
+_WN_LOSE = ("♦️", "If you lose access to the account you bought, just contact us and we'll renew or fix it.")
+_WN_UTD_RENEW = ("♦️", "UpToDate disables the account we gave you every 3 months. If it wasn't renewed automatically and "
+                       "you see a message that your account is invalid or has lapsed, please report it here on the "
+                       "website: Help & support → My UpToDate is not working.",
+                 ("My UpToDate is not working", "#utd_problem"))
+WEB_DELIVERY_NOTES = {
+    "uptodate_app": {
+        "notes": [("❌🛑", "STRICTLY DO NOT use this account in a browser (web) or try to change its password: this gets "
+                          "the account blocked by UpToDate and it can't be restored. Use it on the mobile app only."),
+                  _WN_UTD_RENEW, _WN_GUARANTEE, _WN_LOSE]},
+    "uptodate_web": {
+        "app_title": "✅ App credentials (don't use them on the website)",
+        "web_title": "✅ Website credentials (through utd.libook.xyz)",
+        "buttons": [("Open utd.libook.xyz", WEB_UTD_SITE_URL, "site")],
+        "notes": [("♦️", "Use the app credentials only in the UpToDate app, and the website credentials only on the "
+                         "website. Don't change either password: this gets the account blocked by UpToDate."),
+                  _WN_UTD_RENEW, _WN_GUARANTEE, _WN_LOSE]},
+    "imd": {
+        "notes": [("⭕️", "This account is restricted to simultaneous use on a single device. Device changes are "
+                         "permitted; however, logging in on a new device will automatically terminate the session on "
+                         "the previous one."),
+                  ("♦️", "This account is designated for exclusive use by one individual. Please ensure your password "
+                         "is not shared with others. Unauthorized sharing or misuse may result in account suspension.")],
+        "buttons_title": "🛑 Installation guide",
+        "buttons": [("MacOS app", WEB_IMD_MAC_APP_URL, "button"), ("📱 Android app", WEB_IMD_ANDROID_URL, "button")],
+        "after": [("🌐", "Web version for all platforms, including iOS and Windows: www.imdweb.org",
+                   ("www.imdweb.org", WEB_IMD_WEB_URL)),
+                  ("", "There is no app for Windows or iOS: use the web app instead.")]},
+    "amboss": {
+        "notes": [("♦️", "Although the account is personal, you can't change its username or password: that keeps the "
+                         "license active."),
+                  ("♦️", "If you face any problem, please contact us and we'll fix it."),
+                  _WN_GUARANTEE]},
+    "mksap": {
+        "buttons": [("Log in at idrqbank.com", WEB_MKSAP_LOGIN_URL, "button")], "buttons_first": True,
+        "notes": [_WN_GUARANTEE, _WN_LOSE]},
+    "other": {   # everything else, BoardVitals included
+        "notes": [_WN_GUARANTEE, _WN_LOSE]},
+}
+# ════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+
+
+def web_notes_kind(item_id: str, kind: str) -> str:
+    """Which WEB_DELIVERY_NOTES entry a delivered card uses (delivery_template_kind plus MKSAP; website only)."""
+    if kind in ("uptodate", "uptodate_app"):
+        return "uptodate_app"
+    if kind.startswith("amboss"):
+        return "amboss"
+    if (item_id or "").startswith("mksap"):
+        return "mksap"
+    return kind if kind in WEB_DELIVERY_NOTES else "other"
+
+
+def _web_note(note: tuple, duration: str) -> dict:
+    """{icon, text, warn, link?} of one note, {duration} filled in (lower case) or 'for its whole duration'."""
+    icon, text = note[0], note[1]
+    if "{duration}" in text:
+        text = (text.replace("{duration}", duration.lower()) if duration
+                else text.replace("for the whole duration of {duration}", "for its whole duration").replace("{duration}", ""))
+    out = {"icon": icon, "text": text, "warn": "🛑" in icon or "❌" in icon}
+    if len(note) > 2 and note[2] and note[2][0] in text:
+        words, target = note[2]
+        if target.startswith("#"):
+            out["link"] = {"text": words, "action": target[1:]}
+        elif target.startswith("https://"):
+            out["link"] = {"text": words, "url": target}
+    return out
+
+
+def web_delivery_notes(item_id: str, kind: str, duration: str) -> dict:
+    """The card's notes from WEB_DELIVERY_NOTES: {notes_kind, remarks, remarks_after, links, links_title, links_first,
+    app_title, web_title}; links are https only."""
+    nk = web_notes_kind(item_id, kind)
+    spec = WEB_DELIVERY_NOTES[nk]
+    return {"notes_kind": nk,
+            "remarks": [_web_note(n, duration) for n in spec.get("notes", ())],
+            "remarks_after": [_web_note(n, duration) for n in spec.get("after", ())],
+            "links": [{"label": a, "url": b, "style": s} for a, b, s in spec.get("buttons", ()) if b.startswith("https://")],
+            "links_title": spec.get("buttons_title", ""), "links_first": bool(spec.get("buttons_first")),
+            "app_title": spec.get("app_title", ""), "web_title": spec.get("web_title", "")}
 
 
 def web_parse_credentials(text: str) -> dict:
@@ -16797,17 +16883,7 @@ def web_delivery_card(row: tuple, info_json=None) -> dict:
     web_username = ""
     if kind == "uptodate_web" and creds["username"]:
         web_username = creds["web_username"] or creds["username"] + UTD_WEB_SUFFIX
-    guarantee = (f"♦️Your subscription is guaranteed the whole duration of {duration.lower()}." if duration else "")
-    if kind in ("uptodate", "uptodate_app"):
-        remarks = [UTD_WARN_APP, UTD_RENEW_NOTE, guarantee, UTD_LOSE_NOTE]
-    elif kind == "uptodate_web":
-        remarks = [UTD_WARN_WEB, UTD_RENEW_NOTE, guarantee, UTD_LOSE_NOTE]
-    elif kind.startswith("amboss"):
-        remarks = list(AMBOSS_REMARKS)
-    elif kind == "imd":
-        remarks = list(IMD_REMARKS)
-    else:
-        remarks = [guarantee, UTD_LOSE_NOTE]
+    notes = web_delivery_notes(item_id, kind, duration)   # ✏️ WEB_DELIVERY_NOTES
     try:
         day = datetime.strptime((at or "")[:10], "%Y-%m-%d")
         date = f"{day.day} {day.strftime('%b %Y')}"
@@ -16818,9 +16894,7 @@ def web_delivery_card(row: tuple, info_json=None) -> dict:
             "username": creds["username"], "username_label": creds["label"], "password": creds["password"],
             "web_username": web_username, "web_host": UTD_WEBSITE_HOST if kind == "uptodate_web" else "",
             "structured": bool(creds["username"] or creds["password"]),
-            "remarks": [_web_remark(r) for r in remarks if r],
-            "links": [{"label": a, "url": b} for a, b in IMD_LINKS] if kind == "imd" else [],
-            "raw": message or ""}
+            **notes, "raw": message or ""}
 
 
 async def web_delivery(request):

@@ -70,18 +70,20 @@ function whBtn(text,cls,fn){ const b=whEl('button',cls||'btn',text); b.type='but
 
 // ── 1. 🆘 My UpToDate is not working ──
 const WH_NEXT_KEY='medic_help_next';
-function whUtdStart(){
+// did: from a delivered card's "My UpToDate is not working" link (web_theme.js): that subscription comes chosen
+function whUtdStart(did){
+  did=(typeof did==='number'&&did>0)?did:0;
   if(typeof WEB_SESSION==='undefined'||!WEB_SESSION){
     try{ sessionStorage.setItem(WH_NEXT_KEY,'utd'); }catch(e){}
     webOpenAuth('login','Log in to tell us about your UpToDate. We’ll continue right after.'); return;
   }
   if(!webVerified()){ webOpenAuth('account','Confirm your email address first: open the link we emailed you.'); return; }
-  whUtdForm();
+  whUtdForm(did);
 }
 let whUtd=null;
 // Step 1 is always the choice (owner, 6 Dec 2026): bought on this website → pick it from the list; bought in Telegram →
 // the UpToDate username, and the password only if the customer changed it. Then the screenshot (required) and a note.
-async function whUtdForm(){
+async function whUtdForm(did){
   const body=whOpen('My UpToDate is not working');
   body.appendChild(whEl('div','t-meta wh-loading','Loading…'));
   const d=await webApi('GET','ticket?mode=utd');
@@ -118,6 +120,7 @@ async function whUtdForm(){
     const none=whEl('p','wt-tk-help wh-none','We couldn’t find an UpToDate subscription bought on this website with this account. If you bought it on Telegram, choose “I bought it on Telegram”.');
     webPane.appendChild(none);
   }
+  if(did){ const o=webPane.querySelector('.wh-sub[data-did="'+(+did)+'"]'); if(o){ pick('web'); o.click(); } }
   // bought on Telegram: username (required), password only if they changed it
   tgPane.appendChild(wtEl('<label class="wt-card-sec" for="whUser">Your UpToDate username</label>'));
   const userIn=whEl('input','wt-tk-msg wh-user'); userIn.id='whUser'; userIn.maxLength=100; userIn.autocomplete='off'; userIn.autocapitalize='none'; userIn.spellcheck=false;
