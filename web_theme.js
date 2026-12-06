@@ -656,11 +656,7 @@ function wtDrawCard(body,c){
   if((c.remarks||[]).length){ sec('Remarks'); notes(c.remarks); }
   if(btns.length&&!c.links_first){ if(c.links_title) sec(c.links_title,'wt-cred-h'); linkList(btns); }
   if((c.remarks_after||[]).length) notes(c.remarks_after,'wt-remarks-after');
-  if(c.structured&&c.raw){
-    const det=wtEl('<details class="wt-raw"><summary>The full delivery message</summary><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></details>');
-    det.querySelector('.wt-raw-t').textContent=String(c.raw); const b=det.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw),'Message');
-    body.appendChild(det);
-  }
+  // no "full delivery message" under a structured card (owner, 7 Dec 2026); codes/serials keep their raw box above
   if(wtDelCur) body.appendChild(wtTicketBtn(wtDelCur,'wt-tk-card'));   // the same button at the bottom of the card
   const close=document.createElement('button'); close.type='button'; close.className='btn sec wt-card-close'; close.textContent='Close'; close.onclick=wtCloseDelivery; body.appendChild(close);
 }
