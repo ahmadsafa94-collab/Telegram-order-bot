@@ -7710,15 +7710,43 @@ async def ticket_admin_notice(context, ticket_id: int, photo_bytes: bytes = None
     buttons = InlineKeyboardMarkup(
         [[InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")]]
     )
-    if photo or photo_bytes:
-        sent = await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=photo or photo_bytes,
-                                            caption=caption[:1024], reply_markup=buttons)
-        if photo_bytes is not None and getattr(sent, "photo", None):
-            db_set_ticket_message(ticket_id, photo_file_id=sent.photo[-1].file_id)
-    else:
-        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption, reply_markup=buttons)
-    # Push updated keyboard so the Tickets badge appears immediately.
-    await refresh_admin_keyboard(context)
+    try:
+        if photo or photo_bytes:
+            # A caption over Telegram's 1024 limit (final review, 6 Dec 2026): the screenshot goes with the ticket's first
+            # line, then the whole text with ✅ Mark Resolved as a second message. A short caption is sent as before.
+            long = len(caption) > 1024
+            head = f"🎫 New ticket #{ticket_id} — {who}{where} (screenshot; the ticket follows)"[:1024] if long else caption
+            markup = None if long else buttons
+            posted = True
+            try:
+                sent = await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=photo or photo_bytes, caption=head,
+                                                    reply_markup=markup)
+                file_id = sent.photo[-1].file_id if getattr(sent, "photo", None) else None
+            except Exception:
+                # the photo wasn't accepted: as a file, else the text alone; the admin always gets the notice (review)
+                logger.exception("ticket #%s: the screenshot couldn't be sent as a photo", ticket_id)
+                try:
+                    from telegram import InputFile
+                    import io
+                    doc = InputFile(io.BytesIO(photo_bytes), filename=f"ticket_{ticket_id}.jpg") if photo_bytes is not None else photo
+                    sent = await context.bot.send_document(chat_id=ADMIN_CHAT_ID, document=doc, caption=head, reply_markup=markup)
+                    file_id = sent.document.file_id if getattr(sent, "document", None) else None
+                except Exception:
+                    logger.exception("ticket #%s: the screenshot couldn't be sent as a file either", ticket_id)
+                    posted, file_id = False, None
+            if not posted:
+                await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(caption + "\n(screenshot couldn't be attached)")[:4096],
+                                               reply_markup=buttons)
+            else:
+                if photo_bytes is not None and file_id:
+                    db_set_ticket_message(ticket_id, photo_file_id=file_id)
+                if long:
+                    await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption[:4096], reply_markup=buttons)
+        else:
+            await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption, reply_markup=buttons)
+    finally:
+        # Push updated keyboard so the Tickets badge appears immediately (whatever happened above).
+        await refresh_admin_keyboard(context)
 
 
 async def subs_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -17579,10 +17607,12 @@ _WEB_BOOT_HTML = ('<div id="wtBoot" class="wt-boot" aria-hidden="true"><div clas
                   '<path d="M13 8.5h6v4.5h4.5v6H19v4.5h-6V19H8.5v-6H13z" fill="#073b2f"/></svg>'
                   '<span class="wt-boot-name">Medic<b>Accounts</b></span></div></div>\n')
 _WEB_BOOT_CSS = (
-    "html.web:not(.wt) .hdr,html.web:not(.wt) .tabbar,html.web:not(.wt) .floating-checkout,html.web:not(.wt) #catLanding,"
-    "html.web:not(.wt) #wcBtn,html.web:not(.wt) .credits-btn{display:none!important}"
+    # the fallback (.wt-show) gives the navigation back if webInit failed before design D (final review, 6 Dec 2026)
+    "html.web:not(.wt):not(.wt-show) .hdr,html.web:not(.wt):not(.wt-show) .tabbar,"
+    "html.web:not(.wt):not(.wt-show) .floating-checkout,html.web:not(.wt):not(.wt-show) #wcBtn,"
+    "html.web:not(.wt) #catLanding,html.web .credits-btn{display:none!important}"
     "html.web:not(.wt):not(.wt-show) .page{visibility:hidden!important}"
-    ".wt-boot{display:none}html.web:not(.wt) .wt-boot{display:block;position:sticky;top:0;z-index:200;background:#05241d;"
+    ".wt-boot{display:none}html.web:not(.wt):not(.wt-show) .wt-boot{display:block;position:sticky;top:0;z-index:200;background:#05241d;"
     "border-bottom:1px solid rgba(255,255,255,.08)}"
     ".wt-boot-in{max-width:1200px;margin:0 auto;padding:0 16px;height:64px;display:flex;align-items:center;gap:10px}"
     ".wt-boot-mark{width:34px;height:34px;flex:none;display:block}"
@@ -17747,7 +17777,8 @@ LOCAL_PAYMENT_METHOD_LABELS = {
 }
 
 # Keep in sync with the international buttons in the checkout keyboard
-# (the "Pay using international methods" section).
+# (the "Pay using international methods" section). Remitly is the one exception: the bot offers it under USA, the
+# website's checkout as its own tile (6 Dec 2026).
 INTERNATIONAL_PAYMENT_METHODS = [
     "Telegram Stars",
     "Visa/Mastercard (card payment link)",
@@ -17756,6 +17787,7 @@ INTERNATIONAL_PAYMENT_METHODS = [
     "Paysend",
     "Revolut",
     "TapTap Send",
+    "Remitly",   # owner, 6 Dec 2026: a USA app in the bot, on the website's checkout too; the support chatbot mentions it
 ]
 
 # How a customer uses this bot, for the Medic-ChatBot reply bot to explain it
