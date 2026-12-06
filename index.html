@@ -2978,8 +2978,9 @@ async function openAdminOrder(opts){
     +'<input id="aoCwName" class="cw-input" type="text" maxlength="60" autocomplete="off" placeholder="Type the name" aria-label="Other name" style="display:none;margin-top:6px">'
     +lbl('Sale date (counts in the sales on this day)')
     +'<input id="aoDate" class="cw-input" type="date" aria-label="Sale date">'
-    +lbl('Starting date (column D of your delivered sheet; the expiry counts from it)')
-    +'<input id="aoStart" class="cw-input" type="date" aria-label="Starting date">'
+    +'<div id="aoStartRow">'+lbl('Starting date (column D of your delivered sheet; the expiry counts from it)')
+    +'<input id="aoStart" class="cw-input" type="date" aria-label="Starting date"></div>'
+    +'<div id="aoStartNew" class="t-meta" style="display:none;margin:6px 0">📅 Starts the day it\'s registered</div>'
     +lbl('Customer name / note (optional, only in your lists)')
     +'<input id="aoLabel" class="cw-input" type="text" maxlength="100" autocomplete="off" placeholder="e.g. Ahmad (WhatsApp)" aria-label="Customer name or note">'
     +lbl('Customer (optional: Telegram ID or @username; the order becomes theirs)')
@@ -3053,7 +3054,11 @@ function aoItemChanged(newPrice){
   const rm=block.querySelector('.rm'); if(rm) rm.style.display='none';
   if(p.addon){ const n=document.createElement('div'); n.style.cssText='font-size:12px;color:#dc2626;padding:0 2px 8px'; n.textContent='An Uptodate AI add-on comes with an Uptodate plan: it can\'t be ordered alone.'; block.appendChild(n); }
   box.appendChild(block);
+  aoStartSync();
 }
+// 🧾 a new account starts the day it's registered, not on a date picked here (owner, 6 Dec 2026)
+function aoIsNew(){ const p=(aoForm.products||[]).find(x=>x.id===document.getElementById('aoItem').value), b=document.querySelector('#aoDetails .dblock'); return !!(p&&p.details&&b&&b.dataset.type!=='renew'); }
+function aoStartSync(){ const r=document.getElementById('aoStartRow'); if(!r) return; const n=aoIsNew(); r.style.display=n?'none':''; document.getElementById('aoStartNew').style.display=n?'':'none'; }
 function drawReplaceForm(box,lbl){
   const r=aoForm.replace||{};
   aoForm.products=(aoForm.products||[]).map(p=>Object.assign({},p,{price:0}));   // never a sale
@@ -3119,10 +3124,12 @@ async function saveAdminOrder(){
   if(!day) return bad('Pick the date.');
   if(day>aoForm.today) return bad("The date can't be after today.");
   if(aoForm.earliest&&day<aoForm.earliest) return bad('The date can be at most 365 days back.');
-  const start=document.getElementById('aoStart').value;
-  if(!start) return bad('Pick the starting date.');
-  if(start>aoForm.today) return bad("The starting date can't be after today.");
-  if(aoForm.earliest&&start<aoForm.earliest) return bad('The starting date can be at most 365 days back.');
+  const isNew=aoIsNew(), start=isNew?null:document.getElementById('aoStart').value;
+  if(!isNew){
+    if(!start) return bad('Pick the starting date.');
+    if(start>aoForm.today) return bad("The starting date can't be after today.");
+    if(aoForm.earliest&&start<aoForm.earliest) return bad('The starting date can be at most 365 days back.');
+  }
   const cwId=+document.getElementById('aoCw').value, cwOther=document.getElementById('aoCwName').value.trim();
   if(cwId===-1&&!cwOther){ document.getElementById('aoCwName').focus(); return bad('Type the name it was registered for.'); }
   const custTxt=document.getElementById('aoCustomer').value.trim();
@@ -4678,6 +4685,7 @@ function setType(btn,type,id,idx){
   const isImd=IMD.has(id);
   const builder=isImd?(type==='new'?imdNewFlds:imdRenewFlds):(type==='new'?newFlds:renewFlds);
   document.getElementById(`ff-${id}-${idx}`).innerHTML=builder(id,idx);
+  if(idx==='ao') aoStartSync();
 }
 
 // ── Validation ────────────────────────────────────────────────────────

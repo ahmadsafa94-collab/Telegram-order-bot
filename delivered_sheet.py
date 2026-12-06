@@ -304,7 +304,7 @@ def build_row(name: str, item_id: str, delivered: datetime, message: str, access
     user, password = credentials(message)
     if not is_uptodate(item_id, name):
         renew = "Auto"
-    elif start:
+    elif start and start != delivered.date():   # started on its delivery: like any order (6 Dec 2026)
         renew = next_renewal(delivered.date(), end)
     else:
         renew = (d + timedelta(days=UPTODATE_RENEW_DAYS)).strftime("%d%m%y")
@@ -451,6 +451,43 @@ async def _apply_delete(tab: str, payload: dict) -> str:
         "cell": {"userEnteredFormat": {"backgroundColor": RED if on else PINK}},
         "fields": "userEnteredFormat.backgroundColor"}}]})
     return f"row {n}: marked DELETED" if on else f"row {n}: restored"
+
+
+# ── 🧾 a new account's start = the day it was registered (owner, 6 Dec 2026) ──
+# An admin order's new UpToDate account was dated from the sale's day: its row (found like 🗑, never a guess) gets the
+# registration day in D, the expiry from it in E and C as at that registration; only while D still has the old start.
+
+def enqueue_redate(db_path: str, tab: str, payload: dict) -> int:
+    """payload: {order_id, unit, old_user, single, old_start, new_start (YYYY-MM-DD), old_c, set: {C, D, E}}."""
+    conn = sqlite3.connect(db_path)
+    cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('redate', ?, ?, ?)",
+                       (tab, json.dumps(payload), datetime.utcnow().isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+    return cur.lastrowid
+
+
+async def _apply_redate(tab: str, payload: dict) -> str:
+    """'row n: …' when written (or already right); anything else says why nothing was written."""
+    rows = await read_tab(tab)
+    order = payload.get("order_id")
+    hit, why = _find_order_row(rows, order, payload.get("old_user"), payload.get("old_user") or "",
+                               strict=True, single=bool(payload.get("single")))
+    if hit is None:
+        return why
+    row, n, sets = clean_cells(rows[hit]), hit + 1, dict(payload.get("set") or {})
+    have = parse_sheet_date(row[3])
+    new = datetime.strptime(payload["new_start"], "%Y-%m-%d").date()
+    old = datetime.strptime(payload["old_start"], "%Y-%m-%d").date()
+    if have == new and row[4] == sets.get("E", row[4]):
+        return f"row {n}: already starts {row[3]}"
+    if have != old:
+        return f"order #{order}'s row {n} starts {row[3] or '(empty)'}, not {old.strftime('%d/%m/%y')}"
+    if row[2] != (payload.get("old_c") or ""):
+        sets.pop("C", None)    # C changed since (a renewal): kept
+    data = [{"range": f"'{tab}'!{c}{n}", "values": [[str(v)]]} for c, v in sorted(sets.items()) if c in ("C", "D", "E") and v]
+    await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
+    return f"row {n}: start {row[3]} → {sets.get('D')} ({', '.join(sorted(c for c in sets if sets[c]))})"
 
 
 def _find_order_row(rows: list, order: str, old_user: str, shown_user: str = "", strict: bool = False,
@@ -932,7 +969,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
         header_ok = False
         held_back = False
         for oid, kind, tab, payload, tries in pending:
-            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace", "delete"):
+            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace", "delete", "redate"):
                 break   # it may change a row that is still waiting: keep the order, try again later
             try:
                 if not header_ok:
@@ -943,6 +980,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                         else await _apply_transfer(tab, data) if kind == "transfer"
                         else await _apply_replace(db_path, tab, data) if kind == "replace"
                         else await _apply_delete(tab, data) if kind == "delete"
+                        else await _apply_redate(tab, data) if kind == "redate"
                         else await _insert_below(db_path, oid, tab, data, retry=tries > 0) if kind == "row_below"
                         else await _send_rows(db_path, oid, tab, data, retry=tries > 0) if kind == "rows"
                         else await _send_rows(db_path, oid, tab, [data], retry=tries > 0))
@@ -979,6 +1017,11 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                                  f"{note}, so the row wasn't changed there. "
                                  + ("Mark it red with DELETED in column N yourself." if data.get("on") else
                                     "Make it pink and empty column N yourself."))
+                if kind == "redate" and notify and not note.startswith("row "):
+                    await notify(f"⚠️ 📑 Delivered sheet: 🧾 the start date of order #{data.get('order_id')} "
+                                 f"({data.get('old_user') or 'no username'}): {note}, so nothing was changed there. Set "
+                                 + ", ".join(f"{c} to {v}" for c, v in sorted((data.get("set") or {}).items()) if v)
+                                 + " on its row yourself.")
                 if kind == "transfer" and notify and "isn't in the sheet" in note:
                     await notify(f"📑 Delivered sheet: the transfer of {note}, so its Telegram ID and username (K, L) "
                                  "weren't changed there.")

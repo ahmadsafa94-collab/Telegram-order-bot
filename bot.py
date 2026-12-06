@@ -1877,6 +1877,25 @@ def db_init():
     renewals.init(DB_PATH)
 
 
+def _clear_new_account_start(order_id: int, item_id: str):
+    """🧾 An admin order's new account starts the day it's delivered (owner, 6 Dec 2026): a starting date it still has
+    (saved before that, or details edited to 🆕 New since) is cleared as it's delivered, so it's dated from its delivery."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        start = conn.execute("SELECT start_date FROM orders WHERE id = ? AND source = ? AND start_date IS NOT NULL",
+                             (order_id, ADMIN_ORDER_SOURCE)).fetchone()
+        infos = [r[0] for r in conn.execute("SELECT info_json FROM fulfilment WHERE order_id = ? AND item_id = ?",
+                                            (order_id, item_id)).fetchall()] if start else []
+        if infos and _register_kind(item_id) in ("imd", "generic", "toolkit") \
+                and all(_unit_account_type(i) == "new" for i in infos):
+            conn.execute("UPDATE orders SET start_date = NULL WHERE id = ?", (order_id,))
+            conn.commit()
+            logger.info("Admin order #%s: a new account, starts on its delivery (not %s)", order_id, start[0])
+        conn.close()
+    except sqlite3.Error:
+        logger.exception("Couldn't check the start of admin order #%s", order_id)
+
+
 def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, message_id: int = None,
                     access: str = None, sheet_row: bool = True, sheet_below: str = "",
                     delivered_at: datetime = None, coworker_name: str = None, addons=None) -> int:
@@ -1894,6 +1913,7 @@ def db_add_delivery(order_id: int, user_id: int, item_id: str, message: str, mes
     carrier = db_replacement_for_order(order_id)
     if carrier is not None:
         return apply_replacement(carrier, item_id, message, access)
+    _clear_new_account_start(order_id, item_id)
     when = delivered_at or datetime.utcnow()
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute(
@@ -2247,6 +2267,105 @@ def _queue_sheet_row(order_id: int, user_id: int, item_id: str, message: str, ac
             dsheet.enqueue_row(DB_PATH, tab, sheet_row)
     except Exception:
         logger.exception("Couldn't queue the delivered-sheet row for order #%s (%s)", order_id, item_id)
+
+
+# 🧾 New UpToDate accounts of admin orders were dated from the sale's day (owner, 6 Dec 2026): "Correct all Uptodate
+# accounts that were registered recently but the start date is not the date of registration." Once: each such order's
+# start becomes its delivery (registration) day, its sheet row's C/D/E follow (strictly, 'redate'), the admin is told.
+UTD_START_FIX_KEY = "utd_new_start_fix_2026_12_06"
+UTD_START_FIX_FLOOR = "2026-11-29"   # the starting date came in on 29 Nov 2026 (ab80adc): nothing before can have one
+
+
+def fix_new_utd_start_dates_once(dry_run: bool = False) -> list:
+    """Admin orders of one UpToDate plan unit delivered as a 🆕 new account since UTD_START_FIX_FLOOR, not deleted,
+    whose start_date isn't their delivery's local day. Returns [{order_id, unit, username, old, new, oid, skip}]
+    (skip: why it was left as it is); dry_run changes nothing and sets no flag."""
+    if not dry_run and db_get_meta(UTD_START_FIX_KEY):
+        return []
+    plans = sorted(UTD_AUTOMATION_ITEMS)
+    conn = sqlite3.connect(DB_PATH)
+    orders = conn.execute("SELECT id, start_date FROM orders WHERE source = ? AND start_date IS NOT NULL "
+                          "AND replaces_id IS NULL ORDER BY id", (ADMIN_ORDER_SOURCE,)).fetchall()
+    found = []
+    for oid, start in orders:
+        units = conn.execute(f"SELECT id, item_id, info_json, state FROM fulfilment WHERE order_id = ? AND item_id IN "
+                             f"({','.join('?' * len(plans))}) ORDER BY id", (oid, *plans)).fetchall()
+        if not units or not any(_unit_account_type(u[2]) == "new" for u in units):
+            continue    # an existing account (renewal) or not UpToDate: the admin's date stays
+        e = {"order_id": oid, "unit": units[0][0], "username": "", "old": (start or "")[:10], "new": "", "oid": None,
+             "skip": ""}
+        dels = conn.execute("SELECT id, user_id, item_id, message, delivered_at, access, addons, deleted_at FROM deliveries "
+                            "WHERE order_id = ? AND item_id = ? ORDER BY id", (oid, units[0][1])).fetchall()
+        if len(units) == 1 and units[0][3] != "delivered":
+            continue    # not registered yet: dated from its delivery once it is (start_date stays: told below)
+        if len(units) > 1 or len(dels) != 1:
+            e["skip"] = f"{len(units)} UpToDate units / {len(dels)} deliveries: not one per order, left as it is"
+        elif dels[0][7]:
+            continue    # 🗑 deleted: left alone
+        elif dels[0][4][:10] < UTD_START_FIX_FLOOR:
+            continue
+        if not e["skip"]:
+            d = dels[0]
+            delivered = datetime.fromisoformat(d[4])
+            e["new"] = (delivered + timedelta(hours=REPORT_UTC_OFFSET)).date().isoformat()
+            e["username"] = dsheet.credentials(d[3] or "")[0]
+            if e["new"] == e["old"]:
+                continue
+            e["d"] = d
+            e["single"] = len(conn.execute("SELECT id FROM fulfilment WHERE order_id = ?", (oid,)).fetchall()) <= 1
+        found.append(e)
+    conn.close()
+    for e in found:
+        logger.info("Start-date fix%s: order #%s unit %s (%s): %s → %s%s", " (dry run)" if dry_run else "", e["order_id"],
+                    e["unit"], e["username"] or "-", e["old"], e["new"] or "-", f" skipped: {e['skip']}" if e["skip"] else "")
+        d = e.pop("d", None)
+        single = e.pop("single", False)
+        if dry_run or e["skip"]:
+            continue
+        old_row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], datetime.fromisoformat(d[4]), addons=d[6])[1]
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute("UPDATE orders SET start_date = ? WHERE id = ? AND source = ? AND start_date = ?",
+                     (e["new"], e["order_id"], ADMIN_ORDER_SOURCE, e["old"]))
+        conn.commit()
+        conn.close()
+        tab, row = _sheet_row_for(e["order_id"], d[1], d[2], d[3], d[5], datetime.fromisoformat(d[4]), addons=d[6])
+        e["oid"] = dsheet.enqueue_redate(DB_PATH, tab, {
+            "order_id": str(e["order_id"]), "unit": e["unit"], "old_user": e["username"], "single": single,
+            "old_start": e["old"], "new_start": e["new"], "old_c": old_row[2], "set": {"C": row[2], "D": row[3], "E": row[4]}})
+    if not dry_run:
+        db_set_meta(UTD_START_FIX_KEY, json.dumps({"at": datetime.utcnow().isoformat(timespec="seconds"), "fixed": found}))
+    return found
+
+
+def utd_start_fix_report() -> str:
+    """The admin's message once every queued sheet fix is done (or tried for 15 minutes); '' while waiting or sent."""
+    raw = db_get_meta(UTD_START_FIX_KEY)
+    if not raw or db_get_meta(UTD_START_FIX_KEY + ":told"):
+        return ""
+    try:
+        meta = json.loads(raw)
+        fixed, at = meta["fixed"], datetime.fromisoformat(meta["at"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+    waiting = datetime.utcnow() - at < timedelta(minutes=15)
+    lines = []
+    for e in fixed:
+        if e.get("skip"):
+            lines.append(f"• #{e['order_id']} {e.get('username') or ''}: not changed ({e['skip']})")
+            continue
+        done, note = dsheet.outbox_result(DB_PATH, e["oid"]) if e.get("oid") else (False, "")
+        if not done and waiting and dsheet.configured():
+            return ""
+        sheet = ("yes" if done and note.startswith("row ") else
+                 f"no ({note or ('not sent yet' if dsheet.configured() else 'the sheet is not set up')})")
+        fmt = lambda t: datetime.strptime(t, "%Y-%m-%d").strftime("%d/%m/%Y") if t else "-"
+        lines.append(f"• #{e['order_id']} {e.get('username') or '(no username)'}: start {fmt(e['old'])} → "
+                     f"{fmt(e['new'])} · sheet fixed: {sheet}")
+    db_set_meta(UTD_START_FIX_KEY + ":told", datetime.utcnow().isoformat(timespec="seconds"))
+    if not lines:
+        return "🧾 Start dates: every new UpToDate account of an admin order already starts the day it was registered."
+    return ("🧾 Start dates corrected: a new UpToDate account now starts the day it was registered "
+            "(not the sale's day).\n\n" + "\n".join(lines))
 
 
 def backfill_imd_sheet_rows() -> int:
@@ -19359,6 +19478,12 @@ def _admin_order_start(order_id: int) -> str:
     return (row[0] or "")[:10] if row else ""
 
 
+def _admin_order_new_account(item_id: str, info) -> bool:
+    """A fresh account still to be registered (🆕 New, by @Utdreg_bot or by hand): it starts the day it's registered
+    (owner, 6 Dec 2026). A code, a book or manual access (nothing to fill in) and a renewal keep the admin's date."""
+    return _register_kind(item_id) in ("imd", "generic", "toolkit") and (info or {}).get("account_type") == "new"
+
+
 def _admin_order_start_day(day_text):
     """The starting date the admin picked (local YYYY-MM-DD) as a date: same window as the sale date (≤ today, ≤
     ADMIN_ORDER_MAX_DAYS_BACK days back), before or after the sale's day. None when not sent (an older Mini App): the
@@ -19861,7 +19986,8 @@ async def http_admin_create_order(request):
     """🧾 New order (by admin) in the admin Mini App: {item_id, price, details (the product's account details, as the
     cart collects them: account_type new|renew + its fields), coworker_id (0 = Me, -1 = coworker_name typed by the
     admin), label, date (YYYY-MM-DD, local, ≤ today, ≤ 365 days back: the sale's day), start_date (same rules: the
-    subscription's first day, from which the delivered sheet's D/E and the lists date it; absent = the delivery's day)}. Saved as a PAID order waiting
+    subscription's first day, from which the delivered sheet's D/E and the lists date it; absent = the delivery's day;
+    ignored for a new account, which starts the day it's registered, owner 6 Dec 2026)}. Saved as a PAID order waiting
     for delivery that follows the normal path (start_order_fulfilment); what the customer would get goes to the admin."""
     from aiohttp import web
     headers = _post_cors_headers()
@@ -19950,12 +20076,17 @@ async def http_admin_create_order(request):
         coworker_name = cw[1]
     try:
         when = _admin_order_when(data.get("date"))
-        start_day = _admin_order_start_day(data.get("start_date"))
     except ValueError as exc:
         return bad(str(exc))
     info, problem = _admin_order_details(item_id, data.get("details"), user_id=owner)
     if problem:
         return bad(problem)
+    # 🧾 a new account starts the day it's registered/delivered, never the sale's day (owner, 6 Dec 2026): a starting
+    # date sent with one (an older Mini App) is ignored, so it's dated from its delivery like a normal order
+    try:
+        start_day = None if _admin_order_new_account(item_id, info) else _admin_order_start_day(data.get("start_date"))
+    except ValueError as exc:
+        return bad(str(exc))
 
     # 👤 for a customer: the order and its units are theirs, everything goes to them like a normal paid order
     order_id = db_create_order(owner, (db_get_username(owner) or None) if owner else None, items, round(float(price), 2))
@@ -20444,6 +20575,9 @@ async def sheet_outbox_job(context: ContextTypes.DEFAULT_TYPE):
                      "sheet existed are being added to the iMD tab (pink, oldest first)." if n else
                      "📑 Delivered sheet: no earlier iMD deliveries to add; the iMD tab already has them all.")
     await dsheet.flush(DB_PATH, notify)
+    report = utd_start_fix_report()   # 🧾 the start-date fix of 6 Dec 2026, once its sheet rows are done
+    if report:
+        await notify(report)
 
 
 async def http_admin_edit_delivery(request):
@@ -31705,6 +31839,10 @@ def main():
     # The owner's new Uptodate list (16 Nov 2026) replaces earlier edits of those plans' names, prices and Shop
     # titles, once; later edits are kept as usual.
     reset_uptodate_edits_once()
+    try:   # 🧾 new UpToDate accounts dated from the sale's day get their registration day, once (owner, 6 Dec 2026)
+        fix_new_utd_start_dates_once()
+    except Exception:
+        logger.exception("Start-date fix of new UpToDate accounts failed")
     ensure_black_friday_code()
     # Apply any admin edits from 📦 Manage Stock → Edit — layered on top
     # of the built-in catalog and custom items above, so edited titles/
