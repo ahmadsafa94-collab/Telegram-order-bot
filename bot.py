@@ -142,6 +142,26 @@ BOT_API_PORT = int(os.environ.get("PORT", "8080"))
 # same value as CATALOG_API_KEY on both Railway services; the endpoint is
 # disabled (401 for everyone) while this is unset.
 CATALOG_API_KEY = os.environ.get("CATALOG_API_KEY", "")
+# B5 (6 Dec 2026): one key per caller, next to the shared one. Each is optional: while unset, CATALOG_API_KEY works
+# exactly as before. CHATBOT_API_KEY is what @MedicAccounts_chatbot sends, accepted only on the endpoints it uses;
+# UTDREG_API_KEY what @Utdreg_bot sends, only on its endpoints; SHOP_API_KEY is what THIS bot sends to @Utdreg_bot
+# (the same value is set on @Utdreg_bot). API_SHARED_KEY_OFF=1 refuses CATALOG_API_KEY once every caller has its own.
+# Read at each request (os.environ), never logged.
+_API_CALLER_PATHS = {
+    "CHATBOT_API_KEY": frozenset((
+        "/api/assist_events", "/api/assist_reply", "/api/create_order", "/api/customer_chat", "/api/customer_orders",
+        "/api/edit_order_details", "/api/imd_resources", "/api/order_logins", "/api/order_progress", "/api/orders",
+        "/api/payment_details", "/api/public_catalog", "/api/register_account", "/api/renewal_request",
+        "/api/renewal_updates", "/api/sales_export", "/api/submit_receipt", "/api/webchat/pending",
+        "/api/webchat/reply")),
+    "UTDREG_API_KEY": frozenset((
+        "/api/automation_export", "/api/coworker_names", "/api/deliver_unit", "/api/delivered_sheet_lookup",
+        "/api/delivered_sheet_registration", "/api/delivered_sheet_renewal", "/api/problem_reply",
+        "/api/subscription_deleted")),
+}
+API_BAD_KEY_LIMIT = 10           # wrong X-Api-Key requests from one client address ...
+API_BAD_KEY_WINDOW = 600         # ... within this many seconds, then 429 for API_BAD_KEY_BLOCK seconds
+API_BAD_KEY_BLOCK = 600
 
 # Private "Subscriptions" channel — every subscription actually delivered
 # to a customer is posted here (product, login, date, customer).
@@ -13070,7 +13090,7 @@ async def _hand_to_assistant(update: Update, kind: str, waiting_for: str = None)
     """Passes a customer message this bot couldn't handle to the support chatbot, which answers
     the customer (in its own chat, or here through /api/assist_reply)."""
     user = update.effective_user
-    if not user or not _is_customer_chat(user.id) or not CATALOG_API_KEY:
+    if not user or not _is_customer_chat(user.id) or not (CATALOG_API_KEY or os.environ.get("CHATBOT_API_KEY")):
         return
     m = update.message
     body = (m.text or "") if m else ""
@@ -18420,8 +18440,7 @@ async def http_customer_orders(request):
     (their Telegram user id is the same in both). Read-only, X-Api-Key
     protected like /api/public_catalog. No payment details or credentials."""
     from aiohttp import web
-    supplied = request.headers.get("X-Api-Key", "")
-    if not CATALOG_API_KEY or not hmac.compare_digest(supplied.encode(), CATALOG_API_KEY.encode()):
+    if not _reply_bot_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
     try:
         user_id = int(request.query.get("user_id", ""))
@@ -18516,9 +18535,53 @@ async def http_order_progress(request):
     return web.json_response({"orders": orders, "missing": missing})
 
 
+def _api_key_caller(request):
+    """B5: which key a bot-to-bot request carries ("CHATBOT_API_KEY", "UTDREG_API_KEY", or "CATALOG_API_KEY" for the
+    shared one), or None. A per-caller key counts only on the endpoints that caller uses. Constant-time comparisons."""
+    supplied = (request.headers.get("X-Api-Key", "") or "").encode("utf-8", "replace")
+    if not supplied:
+        return None
+    path = request.path
+    for var, paths in _API_CALLER_PATHS.items():
+        key = (os.environ.get(var) or "").strip()
+        if key and path in paths and hmac.compare_digest(supplied, key.encode()):
+            return var
+    if CATALOG_API_KEY and not _web_env_on("API_SHARED_KEY_OFF") and \
+            hmac.compare_digest(supplied, CATALOG_API_KEY.encode()):
+        return "CATALOG_API_KEY"
+    return None
+
+
+_API_BAD_KEY_BLOCKED: dict = {}
+
+
 def _reply_bot_authorized(request) -> bool:
-    supplied = request.headers.get("X-Api-Key", "")
-    return bool(CATALOG_API_KEY) and hmac.compare_digest(supplied.encode(), CATALOG_API_KEY.encode())
+    """The X-Api-Key check of every bot-to-bot endpoint (B5). A valid key always passes, whatever its address did. A
+    wrong or missing one is counted per client address (_web_client_ip: the proxy's right-most value); after
+    API_BAD_KEY_LIMIT within API_BAD_KEY_WINDOW the address gets 429 (not 401) for API_BAD_KEY_BLOCK seconds, with one
+    warning line (no key material)."""
+    if _api_key_caller(request):
+        return True
+    try:
+        ip = _web_client_ip(request)
+        now = time.monotonic()
+        if _API_BAD_KEY_BLOCKED.get(ip, 0) > now or not _web_rate(f"apikey:bad:{ip}", API_BAD_KEY_LIMIT,
+                                                                   API_BAD_KEY_WINDOW):
+            if _API_BAD_KEY_BLOCKED.get(ip, 0) <= now:
+                _API_BAD_KEY_BLOCKED[ip] = now + API_BAD_KEY_BLOCK
+                logger.warning("api: %d wrong X-Api-Key requests from %s within %d s (last %s): answering 429 for %d s",
+                               API_BAD_KEY_LIMIT, ip, API_BAD_KEY_WINDOW, request.path[:60], API_BAD_KEY_BLOCK)
+                for k in [k for k, t in _API_BAD_KEY_BLOCKED.items() if t <= now]:
+                    _API_BAD_KEY_BLOCKED.pop(k, None)
+            request["api_key_throttled"] = True    # the middleware turns this request's 401 into 429
+    except Exception:
+        logger.exception("api: the wrong-key throttle failed")
+    return False
+
+
+def _automation_key() -> str:
+    """The key this bot sends to @Utdreg_bot: SHOP_API_KEY when set, else the shared CATALOG_API_KEY (B5)."""
+    return (os.environ.get("SHOP_API_KEY") or "").strip() or CATALOG_API_KEY
 
 
 async def http_customer_chat(request):
@@ -19762,8 +19825,7 @@ async def http_public_catalog(request):
     applied, and flags out-of-stock items. Requires the X-Api-Key header to
     match CATALOG_API_KEY."""
     from aiohttp import web
-    supplied = request.headers.get("X-Api-Key", "")
-    if not CATALOG_API_KEY or not hmac.compare_digest(supplied.encode(), CATALOG_API_KEY.encode()):
+    if not _reply_bot_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
 
     out_of_stock = db_out_of_stock_items()
@@ -23511,6 +23573,8 @@ def _legacy_api_middleware():
         except web.HTTPException as exc:   # raised answers (404, 405, …) are responses too
             _legacy_api_headers(request, exc)
             raise
+        if resp is not None and resp.status == 401 and request.get("api_key_throttled"):
+            resp = web.json_response({"error": "Too many attempts"}, status=429)   # B5: wrong X-Api-Keys
         _legacy_api_headers(request, resp)
         return resp
     return legacy_api_headers
@@ -26037,7 +26101,7 @@ async def reask_unit(application, fulfilment_id: int, ask_type: str = "any", not
         return {"ok": False, "error": f"The note is {len(note)} characters; it can be at most {REASK_NOTE_MAX}."}
     superseded = ""
     told = None   # @Utdreg_bot: True heard it, False to be told by automation_push_job, None not involved
-    if _utd_followed(fulfilment_id, item_id) and _utd_unit_sent(fulfilment_id) and AUTOMATION_API_URL and CATALOG_API_KEY:
+    if _utd_followed(fulfilment_id, item_id) and _utd_unit_sent(fulfilment_id) and AUTOMATION_API_URL and _automation_key():
         # noted before asking, so a restart in between is sorted out by automation_push_job (applied: false)
         _set_reask_pending(fulfilment_id, {"kind": ask_type, "applied": False,
                                            "at": datetime.utcnow().isoformat(timespec="seconds")})
@@ -26193,7 +26257,7 @@ async def _save_unit_edit(application, row, info: dict, by: str, force: bool = F
     order = db_get_order(order_id)
     told, utd_note = None, ""   # @Utdreg_bot: True heard it, False to be told by automation_push_job, None not involved
     if _utd_followed(fid, item_id) and order and order[5] in ("paid", "delivered") and _utd_unit_sent(fid) \
-            and AUTOMATION_API_URL and CATALOG_API_KEY:
+            and AUTOMATION_API_URL and _automation_key():
         payload = _utd_order_payload(row[:7], info)
         payload.update(update=True, edit=True, force=bool(force and by == "admin"))
         status, body = await _automation_post("/api/order_pending", payload)
@@ -26704,7 +26768,7 @@ async def change_unit_item(application, fulfilment_id: int, new_item: str, mode:
     if same:
         if new_item in UTD_AUTOMATION_ITEMS and fill:
             utd_note = "it goes to @Utdreg_bot's 📥 Pending orders"
-    elif old_item in UTD_AUTOMATION_ITEMS and _utd_unit_sent(fid) and AUTOMATION_API_URL and CATALOG_API_KEY:
+    elif old_item in UTD_AUTOMATION_ITEMS and _utd_unit_sent(fid) and AUTOMATION_API_URL and _automation_key():
         if new_item in UTD_AUTOMATION_ITEMS and asking:
             utd_kind = "reask"
             payload = {"fulfilment_id": fid, "order_id": order_id, "reask": True, "kind": ask_type, "force": bool(force)}
@@ -31960,11 +32024,11 @@ AUTOMATION_MOVED = "🤖 Automation Sites and Renew UpToDate are in @Utdreg_bot 
 async def _automation_post(path: str, payload: dict):
     """POSTs to the automation bot. Returns (status, json body or {"error": reason})."""
     import httpx
-    if not AUTOMATION_API_URL or not CATALOG_API_KEY:
+    if not AUTOMATION_API_URL or not _automation_key():
         return 503, {"error": "the automation bot isn't connected (AUTOMATION_API_URL)"}
     try:
         async with httpx.AsyncClient(timeout=30) as http:
-            resp = await http.post(AUTOMATION_API_URL + path, json=payload, headers={"X-Api-Key": CATALOG_API_KEY})
+            resp = await http.post(AUTOMATION_API_URL + path, json=payload, headers={"X-Api-Key": _automation_key()})
         try:
             return resp.status_code, resp.json()
         except ValueError:
@@ -32150,7 +32214,7 @@ def _utd_units_closed() -> list:
 async def automation_push_job(context: ContextTypes.DEFAULT_TYPE):
     """Every minute: each new or changed paid UpToDate unit goes to @Utdreg_bot's 📥 Pending orders. A unit @Utdreg_bot
     can't take yet is tried again; the admin hears once if it keeps failing."""
-    if not AUTOMATION_API_URL or not CATALOG_API_KEY:
+    if not AUTOMATION_API_URL or not _automation_key():
         return
     for fid, order_id, pending, tries in _utd_units_reasked():
         # 🔁 Ask for details again that @Utdreg_bot didn't hear when it was asked (22 Nov 2026)
@@ -32328,7 +32392,7 @@ async def utd_push_unit(fid: int, force: bool = False) -> dict:
     taken off its list (closed, ✋ dismissed, done) comes back to 📥 Pending orders. The outbox digest is written only
     when the unit didn't change during the send. {ok, how: new|updated|reopened, note} or
     {ok: False, error, status, busy?, needs_force?}. @Utdreg_bot down: the outbox is left as it was (the job retries)."""
-    if not AUTOMATION_API_URL or not CATALOG_API_KEY:
+    if not AUTOMATION_API_URL or not _automation_key():
         return {"ok": False, "status": 503, "error": "@Utdreg_bot isn't set up (AUTOMATION_API_URL)."}
     async with unit_lock(fid):
         row = db_get_fulfilment(fid)
@@ -32560,11 +32624,11 @@ async def http_delivered_sheet_registration(request):
 async def _automation_get(path: str, params: dict):
     """GETs from the automation bot. Returns (status, json body or {"error": reason})."""
     import httpx
-    if not AUTOMATION_API_URL or not CATALOG_API_KEY:
+    if not AUTOMATION_API_URL or not _automation_key():
         return 503, {"error": "the automation bot isn't connected (AUTOMATION_API_URL)"}
     try:
         async with httpx.AsyncClient(timeout=30) as http:
-            resp = await http.get(AUTOMATION_API_URL + path, params=params, headers={"X-Api-Key": CATALOG_API_KEY})
+            resp = await http.get(AUTOMATION_API_URL + path, params=params, headers={"X-Api-Key": _automation_key()})
         try:
             return resp.status_code, resp.json()
         except ValueError:
