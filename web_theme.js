@@ -471,6 +471,8 @@ function wtLogoId(itemId,name){
   if(/^imd_/.test(i)||/\bimd\b/i.test(s)) return 'imd';
   if(/^up_/.test(i)||/^item[13]$/.test(i)||/uptodate/i.test(s)) return 'uptodate';
   if(/amboss/i.test(i)||i==='item4'||/amboss/i.test(s)) return 'amboss';
+  if(/^mksap/i.test(i)||/\bmksap\b/i.test(s)) return 'mksap';
+  if(/^boardvitals/i.test(i)||/board\s*vitals/i.test(s)) return 'boardvitals';
   return '';
 }
 function wtLogo(itemId,name,size){
@@ -853,6 +855,8 @@ function wtSyncCount(){
 function wtSyncUnread(){ wtSyncDots(); }
 function webThemeInit(){
   if(!WEB_MODE||document.getElementById('wtHero')) return;
+  // MKSAP and BoardVitals logos (owner, 7 Dec 2026): website only, next to the iMD/UpToDate/AMBOSS ones
+  try{ LOGOS.mksap=LOGOS.mksap||'img/logo-mksap.png'; LOGOS.boardvitals=LOGOS.boardvitals||'img/logo-boardvitals.png'; }catch(e){}
   document.documentElement.classList.add('wt');
   // the home page keeps five cards; "More subscriptions" and "All subscriptions" live in the Shop tab
   document.querySelectorAll('#tabsMore .tab[data-catid="other"],#tabsMore .tab[data-catid="panel"]').forEach(t=>t.remove());
