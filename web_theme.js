@@ -897,24 +897,31 @@ let wtAfterLogin='', wtReopen=[];
 const wtSS={get(k){ try{ return JSON.parse(sessionStorage.getItem(k)||'null'); }catch(e){ return null; } },
   set(k,v){ try{ if(v==null) sessionStorage.removeItem(k); else sessionStorage.setItem(k,JSON.stringify(v)); }catch(e){} }};
 function wtOn(id){ const e=document.getElementById(id); return !!(e&&e.classList.contains('on')); }
-function wtSaveCart(){ webStore(WEB_CART_KEY,{cart,upSaved:(typeof upSaved!=='undefined'?upSaved:[])}); }
+// Whose cart and checkout they are (final review, 6 Dec 2026): the uid of the session, or of the one that just lapsed; a
+// visitor's cart has none and carries over to whoever logs in; another account starts empty.
+let wtLastUid=null;
+const wtUid=()=>{ const u=(WEB_SESSION&&WEB_SESSION.uid)||wtLastUid; return u==null?null:String(u); };
+const wtSecret=i=>i.type==='password'||/pass/i.test((i.name||'')+' '+(i.id||'')+' '+(i.getAttribute('autocomplete')||''));
+function wtSaveCart(){ webStore(WEB_CART_KEY,{cart,upSaved:(typeof upSaved!=='undefined'?upSaved:[]),uid:wtUid()}); }
 function wtSaveCheckout(step){
   if(!cartSize()){ wtSS.set(WT_CO_KEY,null); return; }
   const det={}; document.querySelectorAll('#detForms .dblock').forEach(b=>{ const v={};
-    b.querySelectorAll('input').forEach(i=>{ if(i.name&&i.type!=='password') v[i.name]=i.value; });   // never a password
+    b.querySelectorAll('input').forEach(i=>{ if(i.name&&!wtSecret(i)) v[i.name]=i.value; });   // never a password
     det[b.dataset.id+'|'+b.dataset.idx]={t:b.dataset.type||'',v}; });
   const old=wtSS.get(WT_CO_KEY)||{};
-  wtSS.set(WT_CO_KEY,{step:step!=null?step:(wtOn('p3')?'payment':wtOn('p2')?'details':''),det:Object.keys(det).length?det:(old.det||{})});
+  wtSS.set(WT_CO_KEY,{uid:wtUid(),step:step!=null?step:(wtOn('p3')?'payment':wtOn('p2')?'details':''),det:Object.keys(det).length?det:(old.det||{})});
 }
 function wtLoginFor(what,note){
   wtSaveCart(); wtSaveCheckout(what==='order'&&!wtOn('p2')&&!wtOn('p3')?'details':null);
-  wtAfterLogin=what||''; wtSS.set(WT_RESUME_KEY,wtAfterLogin||null);
-  wtReopen=[...document.querySelectorAll('.overlay.on')].map(o=>o.id).filter(id=>id&&id!=='webAuthOverlay');
-  wtReopen.forEach(id=>document.getElementById(id).classList.remove('on'));
+  wtAfterLogin=wtAfterLogin||what||''; wtSS.set(WT_RESUME_KEY,wtAfterLogin||null);   // two 401s at once: the first wins
+  const open=[...document.querySelectorAll('.overlay.on')].map(o=>o.id).filter(id=>id&&id!=='webAuthOverlay');
+  wtReopen=wtReopen.concat(open.filter(id=>!wtReopen.includes(id)));   // and the sheets to reopen add up
+  open.forEach(id=>document.getElementById(id).classList.remove('on'));
   if(document.body.classList.contains('wc-open')&&window.webChatToggle) webChatToggle(false);
   webOpenAuth('login',note);
 }
 function wtSessionLost(what){
+  if(WEB_SESSION&&WEB_SESSION.uid!=null) wtLastUid=String(WEB_SESSION.uid);
   WEB_SESSION=null; webStore(WEB_SESSION_KEY,null);
   wtLoginFor(what||'',what==='order'?'Please log in again to finish your order.':'Please log in again to continue.');
 }
@@ -930,7 +937,9 @@ function wtResume(what,live){
 function wtRestore(){
   const saved=(()=>{ try{ return JSON.parse(localStorage.getItem(WEB_CART_KEY)||'null'); }catch(e){ return null; } })();
   const hid=new Set((WEB&&WEB.hidden)||[]); let dropped=0;
-  if(saved&&saved.cart&&typeof saved.cart==='object'){
+  const mine=!(saved&&saved.uid!=null&&WEB_SESSION&&String(saved.uid)!==String(WEB_SESSION.uid));   // another account's: not shown
+  if(!mine){ webStore(WEB_CART_KEY,null); wtSS.set(WT_CO_KEY,null); }
+  if(mine&&saved&&saved.cart&&typeof saved.cart==='object'){
     Object.entries(saved.cart).forEach(([id,i])=>{
       const q=Math.min(Math.floor(+(i&&i.qty)||0),MAX_QTY); if(q<=0||cart[id]) return;
       const it=IMAP[id];
@@ -942,7 +951,8 @@ function wtRestore(){
     syncBasket();
     if(dropped) showToast(dropped===1?'One item in your cart is no longer available, so we took it out.':'Some items in your cart are no longer available, so we took them out.');
   }
-  const co=wtSS.get(WT_CO_KEY), what=wtSS.get(WT_RESUME_KEY); wtSS.set(WT_RESUME_KEY,null);
+  let co=wtSS.get(WT_CO_KEY); const what=wtSS.get(WT_RESUME_KEY); wtSS.set(WT_RESUME_KEY,null);
+  if(co&&!(WEB_SESSION&&co.uid!=null&&String(co.uid)===String(WEB_SESSION.uid))){ if(WEB_SESSION) wtSS.set(WT_CO_KEY,null); co=null; }   // only the same customer's
   const can=WEB_SESSION&&webVerified()&&AUTH_UID;
   if(can&&cartSize()&&((co&&co.step)||what==='order')){
     goDetails();
@@ -957,7 +967,7 @@ function wtRestore(){
 // ── 4. the Back button: one history entry per tab, checkout step and open sheet (or the chat). The UI is watched (the
 // pages' and sheets' class "on"), so every way of opening or closing something counts; closing a sheet or "← Back"
 // on a step goes back in history instead of adding an entry.
-let wtNav={wt:1,i:0,tab:'catalog',co:'',sheet:''}, wtNavStack=[], wtNavOn=false, wtNavApplying=false, wtNavExpect=0;
+let wtNav={wt:1,i:0,tab:'catalog',co:'',sheet:''}, wtNavStack=[], wtNavOn=false, wtNavApplying=false, wtNavExpect=0, wtUploading=false;
 function wtNavSnap(){
   const co=wtOn('p3')?'payment':wtOn('p2')?'details':'';
   const tab=wtOn('p1')?'catalog':wtOn('pShop')?'shop':(wtOn('pPending')||wtOn('pSubs'))?'pending':wtOn('pContact')?'contact':(wtNav.tab||'catalog');
@@ -1025,6 +1035,7 @@ function wtNavInit(){
   window.addEventListener('popstate',e=>{
     const s2=e.state; if(!s2||!s2.wt) return;   // a #link typed in: webRoute handles it
     if(wtNavExpect>0){ wtNavExpect--; wtNav=s2; wtNavSave(); wtNavSync(); return; }
+    if(wtUploading&&s2.i<wtNav.i){ wtNavExpect++; history.go(wtNav.i-s2.i); showToast('Please wait: your receipt is still uploading.'); return; }
     const back=s2.i<wtNav.i; wtNav=s2; wtNavSave();
     // e.g. a checkout step of an order already placed, or an entry that looks just like this one: one more step back
     if(back&&s2.i>0&&(!wtNavShowable(s2)||wtNavSame(s2,wtNavSnap()))){ history.back(); return; }
@@ -1079,7 +1090,9 @@ function wtAuditInit(){
     return apiBase()+p+sep+'uid='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.uid)||AUTH_UID)+'&tok='+encodeURIComponent((WEB_SESSION&&WEB_SESSION.tok)||AUTH_TOK); };
   window.apiGet=async function(path){
     const reason=ordersUnavailableReason();
-    if(reason){ if(!WEB_SESSION) wtLoginFor(/my_tickets/.test(path)?'tickets':/announcements/.test(path)?'ann':'',reason); throw new Error(reason); }
+    // logged out: the login sheet with a note for what was asked (web_help.js's My tickets comes here too)
+    if(reason){ if(!WEB_SESSION){ const t=/my_tickets/.test(path), an=/announcements/.test(path);
+        wtLoginFor(t?'tickets':an?'ann':'',t?'Log in to see your tickets.':an?'Log in to see the announcements.':reason); } throw new Error(reason); }
     const resp=await fetch(withAuth(path)); const data=await resp.json().catch(()=>({}));
     if(resp.status===401){ wtSessionLost(/my_tickets/.test(path)?'tickets':/announcements/.test(path)?'ann':''); throw new Error('Please log in again to continue.'); }
     if(!resp.ok||data.ok===false) throw new Error(data.error||('HTTP '+resp.status));
@@ -1094,6 +1107,10 @@ function wtAuditInit(){
         WEB_SESSION={uid:d.uid,tok:d.tok,email:d.email,verified:true}; webStore(WEB_SESSION_KEY,WEB_SESSION);
         const w=wtAfterLogin; wtAfterLogin=''; wtSS.set(WT_RESUME_KEY,null); webCloseAuth(); wtResume(w,true); return;
       }
+      // another account than the cart's / the checkout's: it starts with an empty cart and nothing typed (final review)
+      const prev=(()=>{ try{ const c=JSON.parse(localStorage.getItem(WEB_CART_KEY)||'null'); return c&&c.uid!=null?String(c.uid):null; }catch(e){ return null; } })()||wtUid();
+      if(d&&prev!=null&&String(d.uid)!==prev){ cart={}; try{ upSaved=[]; }catch(e){} const f=document.getElementById('detForms'); if(f) f.textContent='';
+        wtSS.set(WT_CO_KEY,null); wtSS.set(WT_RESUME_KEY,null); wtAfterLogin=''; webStore(WEB_CART_KEY,null); wtLastUid=null; return wl.apply(this,arguments); }
       wtSaveCart(); wtSaveCheckout(); return wl.apply(this,arguments); }; }
   window.webCanOrder=function(){
     if(!WEB_SESSION){ wtLoginFor('order','Log in or create an account to place your order. Your cart is kept.'); return false; }
@@ -1107,8 +1124,12 @@ function wtAuditInit(){
   window.openAnnouncements=()=>wtOpenMsgs('ann');
   window.webSaveCart=wtSaveCart; window.webRestoreCart=wtRestore;
   wrap('syncBasket',wtSaveCart);
-  wrap('webAfterOrder',()=>wtSS.set(WT_CO_KEY,null));
-  { const lo=window.webLogout; window.webLogout=function(){ wtSS.set(WT_CO_KEY,null); wtSS.set(WT_RESUME_KEY,null); return lo.apply(this,arguments); }; }
+  // after an order nothing typed is kept for the next one (final review: a second order was pre-filled, password too)
+  wrap('webAfterOrder',()=>{ wtSS.set(WT_CO_KEY,null); const f=document.getElementById('detForms'); if(f) f.textContent=''; });
+  { const lo=window.webLogout; window.webLogout=function(){ wtSS.set(WT_CO_KEY,null); wtSS.set(WT_RESUME_KEY,null); webStore(WEB_CART_KEY,null);
+      wtLastUid=null; cart={}; return lo.apply(this,arguments); }; }
+  // no Back out of the Pay sheet while a receipt is uploading (final review)
+  { const sr=window.webSubmitReceipt; window.webSubmitReceipt=async function(){ wtUploading=true; try{ return await sr.apply(this,arguments); } finally{ wtUploading=false; } }; }
   document.addEventListener('input',e=>{ if(e.target&&e.target.closest&&e.target.closest('#detForms')) wtSaveCheckout(); });
   document.addEventListener('click',e=>{ if(e.target&&e.target.closest&&e.target.closest('#detForms .tbtn')) setTimeout(()=>wtSaveCheckout(),0); });
   { const op=window.webOpenPay; window.webOpenPay=async function(){ const r=await op.apply(this,arguments); try{ wtPayEnhance(); }catch(e){ console.error(e); } return r; }; }
