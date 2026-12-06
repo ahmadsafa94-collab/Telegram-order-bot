@@ -14153,8 +14153,28 @@ _WEB_ORDER_EMAILS = {
 }
 # bodies that carry a login: never put in the email (owner, 6 Dec 2026; WEB_EMAIL_LOGINS is gone)
 _WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
-# a plain message that looks like a login (a "Password:" line …) isn't put in the email either (owner, 6 Dec 2026)
-_WEB_LOGIN_LIKE_RE = re.compile(r"^\s*(?:[^\w\s]{1,4}\s*)?(?:password|passcode|serial(?:\s*code)?)\s*[:=]", re.I | re.M)
+# a message that looks like a login, a code or a serial isn't put in the email (owner, 6 Dec 2026; widened in the final
+# review): anywhere in the text, markdown around the label, ":", "=", " - ", "is"/"was", /Redeem, and the Arabic labels;
+# together with the chat log's _SECRET_VALUE_RE
+_WEB_LOGIN_LIKE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?<!\w)(?:password|passcode|passwd|pass|pwd|pin|otp|serial(?:\s*(?:code|number|no\.?|key))?"
+    r"|(?:activation|redeem|access|license|licence|gift|voucher|promo|discount)?\s*(?:code|key))"
+    r"[\s*_`~]*(?:[:：=]|\s[-–—])\s*\S"
+    r"|(?<!\w)pass(?:word)?\s+(?:is|was)\s+\S"
+    r"|/redeem\b"
+    r"|كلمة\s*(?:المرور|السر)|اسم\s*المستخدم|رمز\s*(?:التفعيل|الدخول)"
+    r")")
+
+
+def _web_secret_like(text: str) -> bool:
+    text = str(text or "")
+    return bool(_WEB_LOGIN_LIKE_RE.search(text) or _SECRET_VALUE_RE.search(text))
+
+
+def _web_mail_masked(kind: str, bodies) -> bool:
+    """True when this email's messages are left out because one of them looks like a login, a code or a serial."""
+    return kind not in _WEB_LOGIN_KINDS and any(_web_secret_like(b) for b in bodies or [])
 
 
 def _web_email_group(row) -> tuple:
@@ -14179,7 +14199,7 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     site = _web_site_url()
     if kind in _WEB_LOGIN_KINDS:
         bodies = []                          # the details stay on the website (owner, 6 Dec 2026)
-    elif any(_WEB_LOGIN_LIKE_RE.search(b or "") for b in bodies):
+    elif _web_mail_masked(kind, bodies):
         bodies = ["You have a new message about your account. For your security it is not included in this email: "
                   "log in to the website to read it."]
     link = (f"{site}/#chat" if kind == "chat_reply" else
@@ -14345,12 +14365,15 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             now_sent = _web_now()
             # Messages on the website shows a copy of the email (its subject and text, no login in it), instead of the
             # rows it was made of (owner, 6 Dec 2026). Security emails (links, codes) never come here.
-            seen = all(_web_row_get(r, "read_at") for r in items)
-            copy_id = conn.execute(
-                "INSERT INTO web_outbox (user_id, kind, order_id, method, body, subject, created_at, read_at, "
-                "email_state) VALUES (?, 'email', ?, 'email', ?, ?, ?, ?, 'none')",
-                (int(user_id), order_id, text, subject, now_sent, now_sent if seen else None)).lastrowid
-            conn.execute(f"UPDATE web_outbox SET merged_into = ? WHERE id IN ({marks})", (copy_id, *ids))
+            # Not for a masked email (its messages stay readable on the site as they are) nor a chat reply (it is in
+            # the website chat; Messages doesn't show that kind) (final review, 6 Dec 2026).
+            if kind != "chat_reply" and not _web_mail_masked(kind, [r["body"] or "" for r in items]):
+                seen = all(_web_row_get(r, "read_at") for r in items)
+                copy_id = conn.execute(
+                    "INSERT INTO web_outbox (user_id, kind, order_id, method, body, subject, created_at, read_at, "
+                    "email_state) VALUES (?, 'email', ?, 'email', ?, ?, ?, ?, 'none')",
+                    (int(user_id), order_id, text, subject, now_sent, now_sent if seen else None)).lastrowid
+                conn.execute(f"UPDATE web_outbox SET merged_into = ? WHERE id IN ({marks})", (copy_id, *ids))
             for r in items:
                 conn.execute("UPDATE web_outbox SET email_state = CASE WHEN body IS ? THEN 'sent' ELSE email_state END, "
                              "email_tries = CASE WHEN body IS ? THEN ? ELSE email_tries END, email_sent_at = ?, "
@@ -16236,6 +16259,7 @@ async def web_orders(request):
         o["deliveries"] = delivered.get(o["order_id"], [])
         o["units"] = units.get(o["order_id"], [])
     return _web_reply(request, {"ok": True, "orders": out, "need_details": _web_need_details(account["user_id"]),
+                                "delivered": _web_my_deliveries(account["user_id"]),
                                 "unread": _web_unread(account["user_id"]) if is_web_user(account["user_id"]) else 0})
 
 
@@ -16534,6 +16558,21 @@ def _web_order_deliveries(user_id: int, order_ids) -> dict:
     return out
 
 
+WEB_DELIVERED_LIMIT = 300
+
+
+def _web_my_deliveries(user_id: int) -> list:
+    """Delivered subscriptions (final review, 6 Dec 2026): every delivery that is this customer's (deliveries.user_id:
+    one transferred to them too, and older than their last 30 orders), newest first; deleted ones (🗑) and items not
+    sold on the website left out."""
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, order_id, item_id, delivered_at FROM deliveries WHERE user_id = ? AND deleted_at IS "
+                        "NULL ORDER BY id DESC LIMIT ?", (int(user_id), WEB_DELIVERED_LIMIT)).fetchall()
+    conn.close()
+    return [{"delivery_id": did, "order_id": oid, "item_id": item_id or "", "name": delivery_title(did, item_id or ""),
+             "delivered_at": (at or "")[:19]} for did, oid, item_id, at in rows if not web_item_hidden(item_id or "")]
+
+
 def _web_order_units(user_id: int, order_ids) -> dict:
     """{order_id: [{fulfilment_id, item_id, name, state}]}: this customer's units of these orders, for the website's
     Pending subscriptions (owner, 6 Dec 2026). A unit whose delivery was deleted (🗑) is left out."""
@@ -16565,7 +16604,7 @@ IMD_REMARKS = ("⭕️ This account is restricted to simultaneous use on a singl
                "however, logging in on a new device will automatically terminate the session on the previous one.",
                "♦️ This account is designated for exclusive use by one individual. Please ensure your password is not "
                "shared with others. Unauthorized sharing or misuse may result in account suspension.")
-IMD_LINKS = (("Installation guide", "http://en.imedicaldoctor.net/dl"),
+IMD_LINKS = (("Installation guide", "https://en.imedicaldoctor.net/dl"),
              ("Web version for all platforms", "https://www.imdweb.org"),
              ("App for Android", "https://sg.imedicaldoctor.net/imd200.apk"))
 UTD_WEBSITE_HOST = "utd.libook.xyz"
@@ -16665,7 +16704,7 @@ async def web_delivery(request):
                            (unit or 0, user_id)).fetchone()
         info = got[0] if got else None
     conn.close()
-    if not row:
+    if not row or web_item_hidden(row[2] or ""):   # not sold on the website: not shown there, like the list
         raise _WebError(404, "Not found.")
     return _web_reply(request, {"ok": True, "card": web_delivery_card(row, info)})
 
@@ -16736,14 +16775,12 @@ def _web_inbox_where(user_id: int) -> tuple:
 
 
 def _web_inbox_text(kind: str, order_id, body: str) -> str:
-    """What Messages shows for a row: never a login (owner, 6 Dec 2026). A delivery not emailed (yet) says what its
-    email says; a message that looks like a login is replaced the same way."""
+    """What Messages shows for a row (owner, 6 Dec 2026): a delivery-type row says what its email says (the login is on
+    the delivered card); any other message as it was sent (an email that left it out says "log in to read it")."""
     if kind in _WEB_LOGIN_KINDS:
         o = f"#{order_id}" if order_id else ""
         return _WEB_ORDER_EMAILS[kind][1].format(o=o, for_o=f" (order {o})" if o else "")
-    if kind != "email" and _WEB_LOGIN_LIKE_RE.search(body or ""):
-        return "You have a new message about your account: see My subscriptions, or contact us."
-    return body or ""
+    return body or ""   # the customer's own message, on the logged-in site: as it was sent (final review)
 
 
 def _web_unread(user_id: int) -> int:
@@ -19881,6 +19918,11 @@ async def _send_to_customer(bot, user_id: int, order_id: int, text: str, **kwarg
     admin's chat with the "forward it to the customer" header."""
     if user_id == ADMIN_ORDER_USER_ID:
         return await bot.send_message(chat_id=ADMIN_CHAT_ID, text=_admin_fwd(order_id) + text, **kwargs)
+    if _web_event_now()[0] == "message":
+        # 🌐 everything sent through here is a delivery: a website customer's copy is never a plain message, which could
+        # be emailed with the login in it (final review, 6 Dec 2026)
+        with web_event("delivery", order_id):
+            return await bot.send_message(chat_id=user_id, text=text, **kwargs)
     return await bot.send_message(chat_id=user_id, text=text, **kwargs)
 
 
@@ -26234,7 +26276,8 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 f"✅ Order #{order_id} was already delivered{_delivered_when(order_id, item_id)}. Nothing was sent again.",
                 reply_markup=back)
             return
-        await _send_to_customer(context.bot, user_id, order_id, message)
+        with web_event("delivery", order_id):   # 🌐 emailed without the details (review, 6 Dec 2026)
+            await _send_to_customer(context.bot, user_id, order_id, message)
         db_set_fulfilment_state(fulfilment_id, "delivered")
         await send_delivery_promo(context, user_id)
         db_save_delivery(order_id, message)
@@ -26479,7 +26522,8 @@ async def _finish_imd_manual_delivery(context: ContextTypes.DEFAULT_TYPE, order_
     # Delivering a delivered unit again is on purpose here (🔁 renew/register again); the lock only keeps it
     # from running alongside another delivery of the same unit.
     async with unit_lock(fulfilment_id):
-        await _send_to_customer(context.bot, user_id, order_id, message)
+        with web_event("delivery", order_id):   # 🌐 emailed without the details (review, 6 Dec 2026)
+            await _send_to_customer(context.bot, user_id, order_id, message)
         db_set_fulfilment_state(fulfilment_id, "delivered")
         await send_delivery_promo(context, user_id)
         db_save_delivery(order_id, message)
@@ -27790,7 +27834,8 @@ async def send_uptodate_ai_bundle_code(context: ContextTypes.DEFAULT_TYPE, order
     )
     db_add_delivery(order_id, user_id, item_id, message)
     try:
-        await _send_to_customer(context.bot, user_id, order_id, message)
+        with web_event("delivery", order_id):   # 🌐 emailed without the details (review, 6 Dec 2026)
+            await _send_to_customer(context.bot, user_id, order_id, message)
     except Exception:
         logger.exception("Failed to send the Uptodate Telegram chat code to user %s", user_id)
     if ADMIN_CHAT_ID:
@@ -27851,7 +27896,8 @@ async def deliver_uptodate_ai_code(context: ContextTypes.DEFAULT_TYPE, order_id:
 
     sent_ok = True
     try:
-        await _send_to_customer(context.bot, user_id, order_id, message)
+        with web_event("delivery", order_id):   # 🌐 emailed without the details (review, 6 Dec 2026)
+            await _send_to_customer(context.bot, user_id, order_id, message)
     except Exception:
         sent_ok = False
         logger.exception("Failed to deliver Uptodate AI code to user %s", user_id)
@@ -28618,7 +28664,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         if customer_user_id is not None:
             # an order by the admin: the delivery goes to the admin's chat, to forward
             try:
-                await _send_to_customer(context.bot, customer_user_id, order_id, delivery_message)
+                with web_event("delivery", order_id):   # 🌐 emailed without the details (review, 6 Dec 2026)
+                    await _send_to_customer(context.bot, customer_user_id, order_id, delivery_message)
             except Exception:
                 logger.exception("iMD order #%s: couldn't send the delivery to the customer", order_id)
                 await _safe_admin_send(

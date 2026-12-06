@@ -458,10 +458,11 @@ async function wtRenderSubs(){
   if(!d.ok){ el.textContent=d.error||'Could not load your subscriptions.'; return; }
   webNeed=d.need_details||[]; webOrders=d.orders||[];
   if(typeof d.unread==='number') webSetUnread(d.unread);
-  const pend=[], dels=[];
+  const pend=[];
+  // Delivered: every delivery that is theirs (one transferred to them, or older than their last 30 orders: final review)
+  const dels=(d.delivered||[]).map(x=>({o:{order_id:x.order_id},x}));
   webOrders.forEach(o=>{
     if(o.status==='cancelled') return;   // cancelled orders don't show
-    (o.deliveries||[]).forEach(x=>dels.push({o,x}));
     const all=o.units||[], left=all.filter(u=>u.state!=='delivered');
     if(all.length?left.length>0:o.status!=='delivered') pend.push({o,units:left});
   });
@@ -488,7 +489,7 @@ function wtSubsDraw(){
         +'<span class="wt-o-main"><b class="wt-sub-name"></b><span class="wt-sub-meta"></span></span>'
         +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span>'+wtIc('chev','wt-sub-chev')+'</button>');
       b.querySelector('.wt-sub-name').textContent=String(x.name||'');
-      b.querySelector('.wt-sub-meta').textContent='Order #'+(+o.order_id)+(wtDay(x.delivered_at)?' · '+wtDay(x.delivered_at):'');
+      b.querySelector('.wt-sub-meta').textContent=(o.order_id?'Order #'+(+o.order_id):'Delivered')+(wtDay(x.delivered_at)?' · '+wtDay(x.delivered_at):'');
       b.onclick=()=>wtOpenDelivery(+x.delivery_id);
       list.appendChild(b);
     });
@@ -548,7 +549,7 @@ function wtDrawCard(body,c){
   body.textContent='';
   const head=wtEl('<div class="wt-card-head">'+wtLogo(c.item_id,c.title,48)+'<span class="wt-o-main"><b></b><span></span></span>'
     +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span></div>');
-  head.querySelector('b').textContent=String(c.title||''); head.querySelector('.wt-o-main span').textContent='Order #'+(+c.order_id);
+  head.querySelector('b').textContent=String(c.title||''); head.querySelector('.wt-o-main span').textContent=(c.order_id?'Order #'+(+c.order_id):'Delivered');
   body.appendChild(head);
   const facts=wtEl('<dl class="wt-facts"><div><dt>Subscription</dt><dd class="wt-f-sub"></dd></div><div><dt>Date</dt><dd class="wt-f-date"></dd></div></dl>');
   facts.querySelector('.wt-f-sub').textContent=String(c.title||'')+(c.duration?' · '+c.duration:'');
@@ -579,7 +580,7 @@ function wtDrawCard(body,c){
     c.remarks.forEach(r=>{ const li=document.createElement('li'); li.className=r.warn?'wt-warn':''; li.textContent=String(r.text||''); ul.appendChild(li); });
     body.appendChild(ul);
   }
-  const links=(c.links||[]).filter(l=>/^https?:\/\/[a-z0-9.-]+(\/|$)/i.test(String(l.url||'')));
+  const links=(c.links||[]).filter(l=>/^https:\/\/[a-z0-9.-]+(\/|$)/i.test(String(l.url||'')))   // https only;
   if(links.length){
     const ul=document.createElement('ul'); ul.className='wt-links';
     links.forEach(l=>{ const li=document.createElement('li'), a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer';
