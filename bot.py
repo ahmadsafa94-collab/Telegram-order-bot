@@ -17120,12 +17120,13 @@ async def _web_chat_watchdog(bot) -> int:
         return 0
     logger.warning("web chat: %d chat(s) not answered within %ds", len(told), WEB_CHAT_LEASE_SECONDS)
     now = time.monotonic()
-    emails = []
+    emails, mailed = [], []
     for user_id in told:
         if now - _WEB_CHAT_ALERTED.get(user_id, -1e9) >= 3600:
             _WEB_CHAT_ALERTED[user_id] = now
             account = db_web_account(user_id=user_id)
             emails.append(_web_account_label(account)[2:])   # the email, or @name (ID: n) for a Telegram login
+            mailed.append(emailable.get(user_id, False))
     if emails and bot and ADMIN_CHAT_ID and now - _WEB_CHAT_ALERTED.get("down", -1e9) >= 1800:
         _WEB_CHAT_ALERTED["down"] = now
         try:
@@ -17133,7 +17134,10 @@ async def _web_chat_watchdog(bot) -> int:
                 "⚠️ Website chat: the assistant didn't answer " + ", ".join(emails[:10])
                 + (f" and {len(emails) - 10} more" if len(emails) > 10 else "")
                 + f" within {WEB_CHAT_LEASE_SECONDS} s (the chatbot may be down). They were told our team will reply "
-                "in the chat and by email. Once the chatbot is back you can answer from its alerts; meanwhile use "
+                # "by email" only for customers we can email (owner, 6 Dec 2026; final review)
+                + ("in the chat and by email" if all(mailed) else "in the chat" if not any(mailed) else
+                   "in the chat (and by email where we can email them)")
+                + ". Once the chatbot is back you can answer from its alerts; meanwhile use "
                 "WhatsApp or 👤 Find Customer → 💬 Message."))
         except Exception:
             logger.exception("web chat: could not alert the admin about late answers")
