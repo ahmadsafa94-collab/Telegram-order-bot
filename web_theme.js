@@ -108,8 +108,8 @@ function wtDecorateTabs(){
   document.querySelectorAll('#tabs .tab[data-catid],#tabsMore .tab[data-catid]').forEach(t=>{
     if(t.dataset.wt) return;
     const id=t.dataset.catid, cat=wtCat(id), info=WT_CAT[id]||{t:(cat&&cat.name)||id,d:'',n:'plans'};
-    const img=t.querySelector('img.tab-logo');
-    const logo=img?'<span class="wt-cat-logo"><img src="'+wtEsc(img.getAttribute('src'))+'" alt="" width="44" height="44"></span>'
+    const img=t.querySelector('img.tab-logo'), src=img?img.getAttribute('src'):(typeof LOGOS!=='undefined'&&LOGOS[id])||'';   // MKSAP/BoardVitals: LOGOS (7 Dec 2026)
+    const logo=src?'<span class="wt-cat-logo"><img src="'+wtEsc(src)+'" alt="" width="44" height="44"></span>'
       :'<span class="wt-cat-logo wt-cat-logo-ic">'+wtIc(id==='panel'?'list':'books')+'</span>';
     const desc=id==='other'?wtOtherDesc(cat):info.d;
     t.dataset.wt='1';
