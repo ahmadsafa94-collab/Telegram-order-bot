@@ -185,3 +185,49 @@ function wlPrivacyHtml(){
     +p('Last updated: 2 December 2026.')
     +'</div><button class="btn sec" onclick="webCloseAuth()">Close</button>';
 }
+// ── Show-password eye (owner, 7 Dec 2026). Every password field of the website's account sheet (log in, sign up, reset,
+// confirm email, change password, the Google-connect password) and of the checkout's account details (#detForms, and the
+// "details still needed" form) gets an eye button inside its right edge: type password ↔ text, the caret and value
+// kept, autocomplete untouched. Back to hidden when its sheet or page closes and when a form's action button (.btn) is
+// pressed: Log in, Change password, Continue to Payment … (Enter too: it clicks that button). The field is marked data-pw, so the checkout's saved copy (web_theme.js
+// wtSecret) skips it even while it is shown as text. Website only: the Mini App never loads this file.
+const WL_EYE_ON='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const WL_EYE_OFF='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3 3.9M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M2 2l20 20"/></svg>';
+const WL_EYE_IN='#webAuthOverlay,#detForms,#webDetOverlay';
+function wlEyeSet(inp,show){
+  const b=inp.parentNode&&inp.parentNode.querySelector('.wl-eye'); if(!b) return;
+  const s=inp.selectionStart, e=inp.selectionEnd, dir=inp.selectionDirection;
+  inp.type=show?'text':'password';
+  const put=()=>{ try{ if(s!=null) inp.setSelectionRange(s,e,dir||'none'); }catch(_){} };
+  put(); if(document.activeElement===inp&&window.requestAnimationFrame) requestAnimationFrame(put);   // Chromium resets it after the switch
+  b.setAttribute('aria-pressed',show?'true':'false');
+  b.setAttribute('aria-label',show?'Hide password':'Show password');
+  b.innerHTML=show?WL_EYE_OFF:WL_EYE_ON;
+}
+function wlEyeAdd(inp){
+  if(inp.hasAttribute('data-wl-eye')||!inp.parentNode) return;
+  inp.setAttribute('data-wl-eye','1'); inp.setAttribute('data-pw','1'); inp.classList.add('wl-pwin');
+  const box=document.createElement('span'); box.className='wl-pwbox';
+  inp.parentNode.insertBefore(box,inp); box.appendChild(inp);
+  const b=document.createElement('button'); b.type='button'; b.className='wl-eye';
+  b.setAttribute('aria-label','Show password'); b.setAttribute('aria-pressed','false');
+  if(inp.id) b.setAttribute('aria-controls',inp.id);
+  b.innerHTML=WL_EYE_ON;
+  b.addEventListener('mousedown',e=>e.preventDefault());   // a tap keeps the focus (and the caret) in the field
+  b.addEventListener('click',e=>{ e.preventDefault(); wlEyeSet(inp,inp.type==='password'); });
+  box.appendChild(b);
+}
+function wlEyeHide(root){ (root||document).querySelectorAll('input[data-wl-eye]').forEach(i=>{ if(i.type!=='password') wlEyeSet(i,false); }); }
+function wlEyeScan(root){
+  if(!root||!root.querySelectorAll) return;
+  const all=root.matches&&root.matches('input[type=password]')?[root]:[...root.querySelectorAll('input[type=password]')];
+  all.forEach(i=>{ if(i.closest(WL_EYE_IN)) wlEyeAdd(i); });
+}
+if(window.__WEB__&&window.MutationObserver){
+  new MutationObserver(ms=>ms.forEach(m=>{
+    if(m.type==='childList') m.addedNodes.forEach(n=>{ if(n.nodeType===1) wlEyeScan(n); });
+    else if(m.target.classList&&(m.target.classList.contains('overlay')||m.target.classList.contains('page'))&&!m.target.classList.contains('on')) wlEyeHide(m.target);
+  })).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  document.addEventListener('click',e=>{ if(e.target&&e.target.closest&&e.target.closest('button.btn')) wlEyeHide(); },true);   // a form's action button
+  document.addEventListener('DOMContentLoaded',()=>wlEyeScan(document.body));
+}

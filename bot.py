@@ -16785,6 +16785,9 @@ WEB_DELIVERY_NOTES = {
                          "the previous one."),
                   ("♦️", "This account is designated for exclusive use by one individual. Please ensure your password "
                          "is not shared with others. Unauthorized sharing or misuse may result in account suspension.")],
+        # right under the Username / Password fields, in their own group (owner, 7 Dec 2026): new accounts and renewals
+        "pw_buttons": [("Forgot your iMD password?", IMD_FORGOT_PASSWORD_URL, "button"),
+                       ("Change your iMD password", IMD_CHANGE_PASSWORD_URL, "button")],
         "buttons_title": "🛑 Installation guide",
         "buttons": [("MacOS app", WEB_IMD_MAC_URL, "button"), ("📱 Android app", WEB_IMD_ANDROID_URL, "button")],
         "after": [("🌐", "Web version for all platforms, including iOS and Windows: www.imdweb.org",
@@ -16812,6 +16815,8 @@ def web_notes_kind(item_id: str, kind: str) -> str:
         return "amboss"
     if (item_id or "").startswith("mksap"):
         return "mksap"
+    if (item_id or "").startswith("imd_"):   # imd_6m/1y/2y (new or renewal), and the old imd_new_* / imd_renew_* ids
+        return "imd"
     return kind if kind in WEB_DELIVERY_NOTES else "other"
 
 
@@ -16832,7 +16837,7 @@ def _web_note(note: tuple, duration: str) -> dict:
 
 
 def web_delivery_notes(item_id: str, kind: str, duration: str) -> dict:
-    """The card's notes from WEB_DELIVERY_NOTES: {notes_kind, remarks, remarks_after, links, links_title, links_first,
+    """The card's notes from WEB_DELIVERY_NOTES: {notes_kind, remarks, remarks_after, links, pw_links, links_title, links_first,
     app_title, web_title}; links are https only."""
     nk = web_notes_kind(item_id, kind)
     spec = WEB_DELIVERY_NOTES[nk]
@@ -16840,6 +16845,7 @@ def web_delivery_notes(item_id: str, kind: str, duration: str) -> dict:
             "remarks": [_web_note(n, duration) for n in spec.get("notes", ())],
             "remarks_after": [_web_note(n, duration) for n in spec.get("after", ())],
             "links": [{"label": a, "url": b, "style": s} for a, b, s in spec.get("buttons", ()) if b.startswith("https://")],
+            "pw_links": [{"label": a, "url": b, "style": s} for a, b, s in spec.get("pw_buttons", ()) if b.startswith("https://")],
             "links_title": spec.get("buttons_title", ""), "links_first": bool(spec.get("buttons_first")),
             "app_title": spec.get("app_title", ""), "web_title": spec.get("web_title", "")}
 

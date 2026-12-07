@@ -631,6 +631,9 @@ function wtDrawCard(body,c){
     raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
     const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
   }
+  // iMD (owner, 7 Dec 2026): "Forgot / Change your iMD password" in their own group right under the login
+  const pw=(c.pw_links||[]).filter(l=>okUrl(l.url));
+  if(pw.length) linkList(pw,'wt-links-pw');
   // the notes (✏️ WEB_DELIVERY_NOTES in bot.py): the emoji marker, the text, and its link words as a link — an https
   // address in a new tab, or "utd_problem": the "My UpToDate is not working" form (web_help.js) for this subscription
   const did=wtDelCur;
@@ -937,7 +940,7 @@ function wtOn(id){ const e=document.getElementById(id); return !!(e&&e.classList
 // visitor's cart has none and carries over to whoever logs in; another account starts empty.
 let wtLastUid=null;
 const wtUid=()=>{ const u=(WEB_SESSION&&WEB_SESSION.uid)||wtLastUid; return u==null?null:String(u); };
-const wtSecret=i=>i.type==='password'||/pass/i.test((i.name||'')+' '+(i.id||'')+' '+(i.getAttribute('autocomplete')||''));
+const wtSecret=i=>i.type==='password'||i.hasAttribute('data-pw')||/pass/i.test((i.name||'')+' '+(i.id||'')+' '+(i.getAttribute('autocomplete')||''));
 function wtSaveCart(){ webStore(WEB_CART_KEY,{cart,upSaved:(typeof upSaved!=='undefined'?upSaved:[]),uid:wtUid()}); }
 function wtSaveCheckout(step){
   if(!cartSize()){ wtSS.set(WT_CO_KEY,null); return; }
