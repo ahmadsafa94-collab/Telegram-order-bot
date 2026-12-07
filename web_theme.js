@@ -919,6 +919,7 @@ function webThemeInit(){
   window.webRenderPending=wtRenderSubs;   // My subscriptions: two tabs (owner, 6 Dec 2026)
   wtAuditInit();   // web audit A (owner, 6 Dec 2026): sessions, saved cart and checkout, Back button, chat button, Pay screen
   wtAuditCInit();  // web audit C (owner, 6 Dec 2026): checkout summary, legal pages, search, names, accessibility
+  wtStatsInit();   // 📈 Website stats (owner, 7 Dec 2026): the visit and the shop's steps, counted on our own server
   wtSyncNav(); wtSyncCount(); wtSyncUnread();
   document.addEventListener('click',e=>{ const m=document.querySelector('.wt-mnav[open]'); if(m&&!m.contains(e.target)) m.open=false; });
 }
@@ -1350,4 +1351,39 @@ function wtAuditCInit(){
     .observe(document.body,{attributes:true,attributeFilter:['class'],subtree:true});
   // C3: the first banner picture first
   { const im=document.querySelector('#wtHero .wt-ad-img img'); if(im){ im.loading='eager'; im.setAttribute('fetchpriority','high'); } }
+}
+
+// ══ 📈 Website stats (owner, 7 Dec 2026) ══════════════════════════════════════════════════════════════════════════
+// The visit and the shop's steps (a category opened, added to cart, checkout's Details step, the Payment step) are sent
+// to our own server (POST /api/web/ev, same origin): no cookies, no storage, no third party, nothing about the person
+// (the server keeps counts and a hash that changes every day). The referrer's host name only, never its URL. Fire and
+// forget: a failure is ignored and nothing waits for it. Website only (this file); the Mini App never sends any.
+// fetch(keepalive) rather than navigator.sendBeacon: the page's Referrer-Policy (no-referrer) gives a no-cors beacon the
+// Origin "null", so the server couldn't tell our page from another site's; a same-origin fetch carries the real Origin.
+let wtStatN=0, wtStatLive=false;
+function wtStat(e,extra){
+  try{
+    if(!WEB_MODE||wtStatN>=300) return; wtStatN++;
+    const d=Object.assign({e:e},extra||{});
+    if(navigator.webdriver) d.wd=1;   // a page driven by automation: not a person
+    fetch('/api/web/ev',{method:'POST',body:JSON.stringify(d),headers:{'Content-Type':'application/json'},keepalive:true,
+      credentials:'omit',cache:'no-store'}).catch(()=>{});
+  }catch(err){}
+}
+function wtStatsInit(){
+  if(!WEB_MODE) return;
+  let r='', u='';
+  try{ if(document.referrer) r=new URL(document.referrer).hostname||''; }catch(e){}
+  try{ u=new URLSearchParams(location.search).get('utm_source')||''; }catch(e){}
+  wtStat('pv',{r:r.slice(0,100),u:u.slice(0,40),tp:(navigator.maxTouchPoints||0)>1&&/Macintosh/.test(navigator.userAgent)?1:0});
+  const after=(name,fn)=>{ const f=window[name]; if(typeof f!=='function') return;
+    window[name]=function(){ const res=f.apply(this,arguments); try{ if(wtStatLive) fn.apply(this,arguments); }catch(e){} return res; }; };
+  after('switchCat',id=>{ if(id) wtStat('view',{k:String(id)}); });
+  after('switchTab',name=>{ if(name==='shop') wtStat('view',{k:'shop'}); });
+  after('addItem',id=>{ if(id&&cart[id]) wtStat('cart',{k:String(id)}); });
+  let lastPage='';
+  after('showPage',id=>{ if(id===lastPage) return; lastPage=id;
+    if(id==='p2') wtStat('checkout'); else if(id==='p3') wtStat('pay'); });
+  // the saved cart / checkout put back on load (webRestoreCart, web audit A) are not new steps
+  setTimeout(()=>{ wtStatLive=true; },0);
 }

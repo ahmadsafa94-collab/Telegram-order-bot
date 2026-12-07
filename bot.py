@@ -10501,6 +10501,7 @@ async def admin_input_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("This Month", callback_data="sales:month")],
                 [InlineKeyboardButton("Overall (Lifetime)", callback_data="sales:overall")],
                 [InlineKeyboardButton("📊 Excel file (daily profit)", callback_data="salesxlsx")],
+                [InlineKeyboardButton("🌐 Website stats", callback_data="webstats:today")],
             ]
         ),
     )
@@ -10537,10 +10538,13 @@ def _sales_excel_file(until_local_day):
 SALES_EXCEL_TRIES = 3
 
 
-async def send_sales_excel(bot, chat_id: int, until_local_day, title: str):
+async def send_sales_excel(bot, chat_id: int, until_local_day, title: str, extra: str = ""):
     """Telegram is sometimes slow to take a file (TimedOut after 5 s on 20 Nov 2026): longer waits, and up to 3 tries
-    with a pause between them before it counts as failed."""
+    with a pause between them before it counts as failed. `extra`: a line added under the day's figures (the nightly
+    report's 🌐 Website line)."""
     data, caption = _sales_excel_file(until_local_day)
+    if extra:
+        caption += "\n" + extra
     for attempt in range(1, SALES_EXCEL_TRIES + 1):
         try:
             await bot.send_document(
@@ -10601,7 +10605,11 @@ async def daily_sales_excel_job(context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         logger.exception("Daily sales log line failed")
     try:
-        await send_sales_excel(context.bot, ADMIN_CHAT_ID, yesterday, "🌙 Daily sales report")
+        web_line = await asyncio.get_running_loop().run_in_executor(None, web_stats_nightly_line, yesterday)
+    except Exception:
+        web_line = ""
+    try:
+        await send_sales_excel(context.bot, ADMIN_CHAT_ID, yesterday, "🌙 Daily sales report", extra=web_line)
     except Exception as e:
         logger.exception("Daily sales Excel failed")
         try:
@@ -13552,6 +13560,7 @@ def _web_db_init(conn) -> None:
         "old_user_id INTEGER, new_user_id INTEGER, at TEXT, counts_json TEXT)")
     _web_chat_db_init(conn)   # 🌐 web chat (1–2 Dec 2026)
     _utd_problem_db_init(conn)   # 🆘 UpToDate not working reports (6 Dec 2026)
+    _web_stats_db_init(conn)   # 🌐 Website stats (7 Dec 2026): aggregates only
 
 
 def _web_db():
@@ -14720,6 +14729,7 @@ async def web_register(request):
             _web_send_auth_email(email, *_web_email_text("exists"), ip=ip)
         return _web_reply(request, generic)
     account_id, user_id = created
+    web_stats_count("signup", "email")   # 🌐 Website stats
     token = db_web_new_token(account_id, "verify", WEB_VERIFY_HOURS * 3600)
     _web_rate(f"verifymail:{account_id}", 5, 86400)
     _web_send_auth_email(email, *_web_email_text("verify", f"{_web_site_url()}/#verify={token}"), ip=ip)
@@ -14856,6 +14866,7 @@ async def web_login(request):
             (fresh["status"] or "active") != "active":
         raise _WebError(401, _WEB_BAD_LOGIN)
     token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""))
+    web_stats_count("login", "password")   # 🌐 Website stats
     return _web_reply(request, _web_logged_in(request, fresh, token))
 
 
@@ -15288,6 +15299,7 @@ def db_web_create_google_account(email: str, sub: str, hd=None):
     finally:
         conn.close()
     db_web_mark_verified(account_id)   # the users row
+    web_stats_count("signup", "google")   # 🌐 Website stats
     return account_id, user_id
 
 
@@ -15622,6 +15634,7 @@ async def web_oauth_finish(request):
     account = db_web_account(account_id=account["id"])
     token = db_web_create_session(account["id"], ip, request.headers.get("User-Agent", ""),
                                   via="telegram" if provider == "telegram" else "google")
+    web_stats_count("login", "handoff" if kind == "tg_handoff" else ("telegram" if provider == "telegram" else "google"))
     if kind == "tg_handoff":
         logger.info("web: account #%s logged in from the Mini App's link", account["id"])
     elif confirm_via:
@@ -15814,6 +15827,7 @@ def db_web_tg_account(tg_id: int, username, name, ip: str = "", new_ok: bool = T
     account = db_web_account(user_id=tg_id)
     if not account:
         raise _OidcError("tg_failed", "account not made")
+    web_stats_count("signup", "telegram")   # 🌐 Website stats
     logger.info("web: telegram account #%s made (tg …%s)", account["id"], str(tg_id)[-4:])
     return account
 
@@ -16179,6 +16193,8 @@ _WEB_ROUTES = {
     ("GET", "tg_callback"): web_tg_callback,
     ("POST", "tg_recheck"): web_tg_recheck,
     ("POST", "notify_email"): web_notify_email,
+    # 🌐 Website stats (owner, 7 Dec 2026): the website's own page counting a visit / a step (web_theme.js)
+    ("POST", "ev"): lambda request: web_stats_beacon(request),
 }
 
 
@@ -16211,6 +16227,474 @@ async def http_web_api(request):
     except Exception:
         logger.exception("web: /api/web/%s failed", name)
         return _web_reply(request, {"ok": False, "error": "Something went wrong. Please try again."}, 500)
+
+
+# ------------------------------------------------------------------
+# 🌐 Website stats (owner, 7 Dec 2026: "Build option 1"): privacy-friendly visitor and funnel statistics for
+# medicaccounts.app, on this server only (no third party, no cookies, no localStorage, no IP stored).
+# - A visit counts only when the page's own JavaScript ran: web_theme.js (website only, never the Mini App) sends small
+#   events to POST /api/web/ev (same origin, ≤ 1 KB, 120 per 10 min per client, refused for any other origin).
+# - A visitor is sha256(secret of the day + IP + User-Agent)[:16]. The secret is random, lives in memory only and is
+#   replaced when the (local, REPORT_UTC_OFFSET) day changes, so a hash can't be linked to another day or reversed; a
+#   restart makes a new one (the same person may then count twice that day). Only a device class, a browser family and
+#   the source bucket (and the domain of an "other site") are kept, never the IP, the User-Agent or a URL.
+# - Bots: known crawler / monitor / preview User-Agents, a page driven by automation (navigator.webdriver) and scanners'
+#   requests are dropped (counted only as "not counted"). WhatsApp / Telegram / Facebook link previews of the home page
+#   are counted as "link shared" signals, not visitors. Do Not Track / Global Privacy Control: a page view without a hash.
+# - Orders, paid orders, revenue and products ordered come from the orders table (source='web'), with the same paid
+#   filter and day as the sales report and the daily Excel.
+# Events wait in memory and are written every 30 s (web_stats_job), off the event loop; a failure is logged once and
+# never touches a page, a login or an order. Visitor rows go after 35 days, daily counts after 13 months.
+# ------------------------------------------------------------------
+
+WEB_STATS_VISITOR_DAYS = 35
+WEB_STATS_DAILY_DAYS = 400          # ≈ 13 months
+WEB_STATS_EVENTS_PER_CLIENT = 120   # per 10 minutes, per client IP
+WEB_STATS_MAX_BODY = 1024
+WEB_STATS_STEPS = {"view": 1, "cart": 2, "checkout": 4, "pay": 8}
+_WEB_STATS_QUEUE: "collections.deque" = collections.deque(maxlen=50000)   # a flood drops the oldest, never memory
+_WEB_STATS_SECRET: dict = {}
+_WEB_STATS_STATE: dict = {"logged": False, "pruned": ""}
+import threading as _web_stats_threading  # noqa: E402
+_WEB_STATS_LOCK = _web_stats_threading.Lock()
+
+# Crawlers, monitors, previewers, scripts and headless browsers (a real browser's User-Agent has none of these words;
+# Telegram's and Facebook's in-app browsers say "Telegram-Android" / "FBAN", which are people and stay counted).
+_WEB_STATS_BOT_RE = re.compile(
+    r"(?<!cu)bot\b|bot/|bot;|robot|crawl|spider|slurp|monitor|preview|curl|wget|python|httpx|aiohttp|go-http|java/|okhttp|"
+    r"headless|phantom|lighthouse|pingdom|uptime|scanner|facebookexternalhit|facebot|whatsapp|embedly|quora link|"
+    r"pinterest|vkshare|validator|node-fetch|axios|libwww|httpclient|scrapy|semrush|ahrefs|mj12|petalbot|bytespider|"
+    r"gptbot|ccbot|perplexity|google-inspectiontool|mediapartners|adsbot|feedfetcher|apis-google|postman|insomnia", re.I)
+# link previews of a shared link (the app fetching the page to draw its card): a "link shared" signal, not a visitor
+_WEB_STATS_PREVIEWS = (("whatsapp", re.compile(r"whatsapp", re.I)), ("telegram", re.compile(r"telegrambot", re.I)),
+                       ("facebook", re.compile(r"facebookexternalhit|facebot", re.I)),
+                       ("x", re.compile(r"twitterbot", re.I)), ("linkedin", re.compile(r"linkedinbot", re.I)),
+                       ("slack", re.compile(r"slackbot", re.I)), ("discord", re.compile(r"discordbot", re.I)),
+                       ("skype", re.compile(r"skypeuripreview", re.I)), ("viber", re.compile(r"viber", re.I)))
+# what scanners ask for (seen in the logs): never the website's own paths
+_WEB_STATS_SCAN_RE = re.compile(r"(^/\.|\.(php|env|ini|sql|bak|git|asp|aspx|jsp|cgi|yml|yaml|xml\.bak)$|wp-|/admin|"
+                                r"phpmyadmin|/cgi-bin|/vendor/|/\.git|/config)", re.I)
+_WEB_STATS_SEARCH = ("bing.", "duckduckgo.", "yahoo.", "yandex.", "ecosia.", "baidu.", "search.brave.", "qwant.",
+                     "startpage.", "naver.", "seznam.", "ask.com", "aol.")
+_WEB_STATS_UTM = {"google": "google", "whatsapp": "whatsapp", "wa": "whatsapp", "telegram": "telegram", "tg": "telegram",
+                  "instagram": "instagram", "ig": "instagram", "facebook": "facebook", "fb": "facebook",
+                  "bing": "search", "duckduckgo": "search", "yahoo": "search", "yandex": "search"}
+WEB_STATS_SOURCE_NAMES = (("google", "Google"), ("whatsapp", "WhatsApp"), ("telegram", "Telegram"),
+                          ("instagram", "Instagram"), ("facebook", "Facebook"), ("search", "Other search"),
+                          ("site", "Other sites"), ("direct", "Direct"))
+# the website's categories (index.html CATALOG ids, web_theme.js WT_EXTRA, the Shop tab)
+_WEB_STATS_CATS = {"imd": "iMD", "uptodate": "UpToDate", "amboss": "AMBOSS", "mksap": "MKSAP",
+                   "boardvitals": "BoardVitals", "other": "More subscriptions", "panel": "All subscriptions",
+                   "ai_bots": "Telegram AI Bots", "toolkit": "Medical Toolkit", "shop": "Shop (all subscriptions)"}
+
+
+def _web_stats_day(now: datetime = None) -> str:
+    return ((now or datetime.utcnow()) + timedelta(hours=REPORT_UTC_OFFSET)).date().isoformat()
+
+
+def _web_stats_hash(day: str, ip: str, ua: str) -> str:
+    """The visitor of the day: never stored with the IP or the User-Agent, and the secret never outlives its day."""
+    if _WEB_STATS_SECRET.get("day") != day:
+        _WEB_STATS_SECRET.clear()
+        _WEB_STATS_SECRET.update(day=day, secret=secrets.token_bytes(32))
+    raw = _WEB_STATS_SECRET["secret"] + (ip or "").encode("utf-8", "replace") + b"\n" + \
+        (ua or "").encode("utf-8", "replace")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def web_stats_is_bot(ua) -> bool:
+    ua = str(ua or "").strip()
+    return len(ua) < 20 or not ua.startswith("Mozilla/") or bool(_WEB_STATS_BOT_RE.search(ua))
+
+
+def web_stats_preview(ua):
+    """Which app is fetching a shared link's preview (whatsapp, telegram, facebook …), or None."""
+    for name, rx in _WEB_STATS_PREVIEWS:
+        if rx.search(str(ua or "")):
+            return name
+    return None
+
+
+def web_stats_device(ua, touch: bool = False) -> str:
+    """phone / tablet / computer, from the User-Agent (an iPad asking for the desktop site says Macintosh: its touch
+    screen, sent by the page, tells it apart)."""
+    ua = str(ua or "")
+    if re.search(r"ipad|tablet|kindle|silk/|playbook", ua, re.I) or \
+            (re.search(r"android", ua, re.I) and not re.search(r"mobile", ua, re.I)) or \
+            (touch and "Macintosh" in ua):
+        return "tablet"
+    if re.search(r"mobi|iphone|ipod|android|windows phone|blackberry|opera mini", ua, re.I):
+        return "phone"
+    return "computer"
+
+
+def web_stats_browser(ua) -> str:
+    ua = str(ua or "")
+    for name, rx in (("in-app", r"FBAN|FBAV|FB_IAB|Instagram|Telegram-Android|Line/|Snapchat"), ("edge", r"Edg(e|A|iOS)?/"),
+                     ("opera", r"OPR/|Opera"), ("samsung", r"SamsungBrowser"), ("firefox", r"Firefox/|FxiOS"),
+                     ("chrome", r"Chrome/|CriOS"), ("safari", r"Safari/")):
+        if re.search(rx, ua):
+            return name
+    return "other"
+
+
+def web_stats_source(ref_host, utm, own_host: str = ""):
+    """(bucket, domain) of where a visitor came from: the referrer's host name (never the URL) or ?utm_source=.
+    Buckets: google, search, whatsapp, telegram, instagram, facebook, site (+ its domain), direct. The website's own
+    host and the login providers' pages (Google / Telegram sign-in coming back) are direct."""
+    utm = re.sub(r"[^a-z0-9._-]", "", str(utm or "").strip().lower())[:40]
+    if utm:
+        if utm in _WEB_STATS_UTM:
+            return _WEB_STATS_UTM[utm], ""
+        return "site", utm
+    host = str(ref_host or "").strip().lower().rstrip(".")
+    if not re.fullmatch(r"[a-z0-9.-]{1,120}", host or "-"):
+        return "direct", ""
+    host = host[4:] if host.startswith("www.") else host
+    own = {h for h in (str(own_host or "").split(":")[0].lower(), _web_site_host()) if h}
+    own |= {h[4:] for h in own if h.startswith("www.")}
+    if not host or host in own or host in ("accounts.google.com", "oauth.telegram.org", "localhost", "127.0.0.1"):
+        return "direct", ""
+    if re.search(r"(^|\.)google\.[a-z.]{2,8}$", host) or "googlequicksearchbox" in host:
+        return "google", ""
+    if any(s in host for s in _WEB_STATS_SEARCH):
+        return "search", ""
+    if host in ("wa.me", "whatsapp.com") or host.endswith(".whatsapp.com") or host.endswith(".whatsapp.net"):
+        return "whatsapp", ""
+    if host in ("t.me", "telegram.me", "telegram.org") or host.endswith(".telegram.org") or host.endswith(".t.me"):
+        return "telegram", ""
+    if host == "instagram.com" or host.endswith(".instagram.com"):
+        return "instagram", ""
+    if host in ("facebook.com", "fb.com", "messenger.com") or host.endswith(".facebook.com") or host.endswith(".fb.com"):
+        return "facebook", ""
+    return "site", host[:60]
+
+
+def _web_site_host() -> str:
+    from urllib.parse import urlsplit
+    host = (urlsplit(_web_site_url()).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _web_stats_put(item: tuple) -> None:
+    try:
+        _WEB_STATS_QUEUE.append(item)
+    except Exception:
+        pass
+
+
+def web_stats_count(metric: str, key: str = "") -> None:
+    """One more of a server-side event today (signup / login by method, bot, preview): in memory, written by the job."""
+    _web_stats_put(("count", _web_stats_day(), metric, str(key or "")[:60]))
+
+
+def web_stats_request_seen(request, path_kind: str = "page") -> None:
+    """The home page (or a scanner's path) was fetched: a link preview or a bot is counted as such; a person is not
+    counted here (their page's script does it)."""
+    try:
+        ua = request.headers.get("User-Agent", "")
+        preview = web_stats_preview(ua)
+        if preview:
+            web_stats_count("preview", preview)
+        elif path_kind == "scan":
+            web_stats_count("bot", "scan")
+        elif web_stats_is_bot(ua):
+            web_stats_count("bot", "page")
+    except Exception:
+        pass
+
+
+async def web_stats_beacon(request):
+    """POST /api/web/ev {e: pv|view|cart|checkout|pay, k?, r?, u?, tp?, wd?}: one event from the website's own page.
+    Always 204 (nothing to read back); 403 for another site's page."""
+    from aiohttp import web
+    origin = request.headers.get("Origin") or ""
+    fetch_site = (request.headers.get("Sec-Fetch-Site") or "").lower()
+    if not origin or not (origin.rstrip("/") in _web_allowed_origins() or _web_same_origin(request, origin)) or \
+            (fetch_site and fetch_site not in ("same-origin", "same-site")):
+        return web.json_response({"ok": False, "error": "Forbidden"}, status=403,
+                                 headers={"Cache-Control": "no-store", "Vary": "Origin"})
+    done = web.Response(status=204, headers={"Cache-Control": "no-store"})
+    ip = _web_client_ip(request)
+    if not _web_rate(f"ev:{ip}", WEB_STATS_EVENTS_PER_CLIENT, 600):
+        return done
+    data = await _web_body(request, WEB_STATS_MAX_BODY)
+    try:
+        event = str(data.get("e") or "")
+        if event != "pv" and event not in WEB_STATS_STEPS:
+            return done
+        ua = request.headers.get("User-Agent", "")
+        day = _web_stats_day()
+        if web_stats_is_bot(ua) or data.get("wd"):
+            if event == "pv":
+                web_stats_count("bot", "script")
+            return done
+        private = request.headers.get("DNT") == "1" or request.headers.get("Sec-GPC") == "1"
+        vhash = None if private else _web_stats_hash(day, ip, ua)
+        if event == "pv":
+            bucket, domain = web_stats_source(data.get("r"), data.get("u"), request.host)
+            _web_stats_put(("pv", day, vhash, web_stats_device(ua, bool(data.get("tp"))), web_stats_browser(ua),
+                            bucket, domain))
+        else:
+            key = str(data.get("k") or "")[:40]
+            if event == "view" and key not in _WEB_STATS_CATS:
+                key = ""
+            elif event == "cart" and key not in MENU:
+                key = ""
+            elif event in ("checkout", "pay"):
+                key = ""
+            _web_stats_put(("step", day, vhash, event, key))
+    except Exception:
+        _web_stats_log_once("web stats: an event was not taken")
+    return done
+
+
+def _web_stats_log_once(what: str) -> None:
+    if not _WEB_STATS_STATE["logged"]:
+        _WEB_STATS_STATE["logged"] = True
+        logger.exception(what)
+
+
+def _web_stats_db_init(conn) -> None:
+    """Aggregates only: nothing personal, no account ids (additive, idempotent)."""
+    conn.execute("CREATE TABLE IF NOT EXISTS web_stats_daily (day TEXT NOT NULL, metric TEXT NOT NULL, "
+                 "key TEXT NOT NULL DEFAULT '', count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, metric, key))")
+    conn.execute("CREATE TABLE IF NOT EXISTS web_stats_visitors (day TEXT NOT NULL, vhash TEXT NOT NULL, "
+                 "first_source TEXT, device TEXT, steps INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, vhash))")
+
+
+def web_stats_prune(today: str = None) -> None:
+    today = today or _web_stats_day()
+    t = datetime.fromisoformat(today)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        conn.execute("DELETE FROM web_stats_visitors WHERE day < ?",
+                     ((t - timedelta(days=WEB_STATS_VISITOR_DAYS)).date().isoformat(),))
+        conn.execute("DELETE FROM web_stats_daily WHERE day < ?",
+                     ((t - timedelta(days=WEB_STATS_DAILY_DAYS)).date().isoformat(),))
+        conn.commit()
+    finally:
+        conn.close()
+    _WEB_STATS_STATE["pruned"] = today
+
+
+def web_stats_flush() -> int:
+    """Writes the waiting events in one transaction (thread-safe; the job runs it off the event loop). Returns how many
+    were written. Never raises."""
+    with _WEB_STATS_LOCK:
+        items = []
+        while _WEB_STATS_QUEUE:
+            try:
+                items.append(_WEB_STATS_QUEUE.popleft())
+            except IndexError:
+                break
+        try:
+            if _WEB_STATS_STATE["pruned"] != _web_stats_day():
+                web_stats_prune()
+            if not items:
+                return 0
+            add = collections.Counter()
+            conn = sqlite3.connect(DB_PATH, timeout=5)
+            try:
+                for item in items:
+                    kind, day = item[0], item[1]
+                    if kind == "count":
+                        add[(day, item[2], item[3])] += 1
+                    elif kind == "pv":
+                        _, _, vhash, device, browser, bucket, domain = item
+                        add[(day, "pageviews", "")] += 1
+                        if vhash is None:
+                            add[(day, "pageviews_private", "")] += 1
+                            continue
+                        cur = conn.execute("INSERT OR IGNORE INTO web_stats_visitors (day, vhash, first_source, device) "
+                                           "VALUES (?, ?, ?, ?)", (day, vhash, bucket, device))
+                        if cur.rowcount == 1:
+                            for metric, key in (("visitors", ""), ("device", device), ("browser", browser),
+                                                ("source", bucket)):
+                                add[(day, metric, key)] += 1
+                            if bucket == "site" and domain:
+                                add[(day, "source_site", domain)] += 1
+                    elif kind == "step":
+                        _, _, vhash, step, key = item
+                        if key:
+                            add[(day, step, key)] += 1   # products viewed / added (events)
+                        bit = WEB_STATS_STEPS.get(step)
+                        if vhash and bit and conn.execute(
+                                "UPDATE web_stats_visitors SET steps = steps | ? WHERE day = ? AND vhash = ? "
+                                "AND (steps & ?) = 0", (bit, day, vhash, bit)).rowcount == 1:
+                            add[(day, "step", step)] += 1   # people who did it (once a day each)
+                conn.executemany(
+                    "INSERT INTO web_stats_daily (day, metric, key, count) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT (day, metric, key) DO UPDATE SET count = count + excluded.count",
+                    [(d, m, k, n) for (d, m, k), n in add.items()])
+                conn.commit()
+            finally:
+                conn.close()
+            return len(items)
+        except Exception:
+            _web_stats_log_once("web stats: writing the counts failed (they are dropped; the site is not affected)")
+            return 0
+
+
+async def web_stats_job(context) -> None:
+    """Every 30 s: the waiting website events written off the event loop."""
+    if not _WEB_STATS_QUEUE and _WEB_STATS_STATE["pruned"] == _web_stats_day():
+        return
+    try:
+        await asyncio.get_running_loop().run_in_executor(None, web_stats_flush)
+    except Exception:
+        _web_stats_log_once("web stats: job failed")
+
+
+def _web_stats_days(period: str, today: str = None) -> tuple:
+    """(first day, last day, label) of today / 7 / 30 (local days, REPORT_UTC_OFFSET)."""
+    last = datetime.fromisoformat(today or _web_stats_day()).date()
+    n = {"today": 1, "7": 7, "30": 30, "yesterday": 1}.get(period, 1)
+    if period == "yesterday":
+        last -= timedelta(days=1)
+    first = last - timedelta(days=n - 1)
+    label = {"today": "Today", "7": "Last 7 days", "30": "Last 30 days", "yesterday": "Yesterday"}.get(period, "Today")
+    return first.isoformat(), last.isoformat(), label
+
+
+def web_stats_data(first: str, last: str) -> dict:
+    """Everything the admin view and the nightly line show for the local days first..last (inclusive)."""
+    out = {"m": {}, "orders": 0, "paid": 0, "revenue": 0.0, "ordered": collections.Counter()}
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    try:
+        for metric, key, n in conn.execute("SELECT metric, key, SUM(count) FROM web_stats_daily WHERE day BETWEEN ? "
+                                           "AND ? GROUP BY metric, key", (first, last)):
+            out["m"].setdefault(metric, collections.Counter())[key] += int(n or 0)
+        offset = timedelta(hours=REPORT_UTC_OFFSET)
+        start = (datetime.fromisoformat(first) - offset).isoformat()
+        end = (datetime.fromisoformat(last) + timedelta(days=1) - offset).isoformat()
+        for items_json, in conn.execute("SELECT items_json FROM orders WHERE source = 'web' AND created_at >= ? "
+                                        "AND created_at < ? AND replaces_id IS NULL", (start, end)):
+            out["orders"] += 1
+            try:
+                for item_id, qty in json.loads(items_json or "{}").items():
+                    out["ordered"][item_id] += int(qty)
+            except (TypeError, ValueError, AttributeError):
+                pass
+        # paid: the sales report's own filter and day (an order counts on the day it was paid)
+        row = conn.execute(
+            "SELECT COUNT(*), SUM(total) FROM orders WHERE source = 'web' AND status NOT IN ('awaiting_payment', "
+            f"'awaiting_receipt', 'awaiting_confirmation', 'cancelled', 'rejected') AND {SALE_SQL} "
+            "AND COALESCE(settled_at, paid_at, created_at) >= ? AND COALESCE(settled_at, paid_at, created_at) < ?",
+            (start, end)).fetchone()
+        out["paid"], out["revenue"] = int(row[0] or 0), round(float(row[1] or 0), 2)
+    finally:
+        conn.close()
+    return out
+
+
+def _web_stats_pct(n: int, of: int) -> str:
+    return f"{round(100 * n / of)}%" if of else "–"
+
+
+def web_stats_text(period: str = "today", today: str = None) -> str:
+    """The admin's 🌐 Website stats message (plain text)."""
+    first, last, label = _web_stats_days(period, today)
+    d = web_stats_data(first, last)
+    m = lambda metric: d["m"].get(metric, collections.Counter())
+    visitors, views = m("visitors")[""], m("pageviews")[""]
+    span = datetime.fromisoformat(last).strftime("%a %d %b") if first == last else \
+        f"{datetime.fromisoformat(first).strftime('%d %b')} – {datetime.fromisoformat(last).strftime('%d %b')}"
+    lines = [f"🌐 Website stats · {label} ({span})", ""]
+    lines.append(f"👥 Visitors: {visitors}" + (" (each counted once a day)" if first != last else ""))
+    lines.append(f"📄 Page views: {views}" + (f" ({m('pageviews_private')['']} with Do Not Track, not in visitors)"
+                                             if m("pageviews_private")[""] else ""))
+    dev = m("device")
+    if visitors:
+        lines.append(f"📱 Phone {_web_stats_pct(dev['phone'], visitors)} · 💻 Computer "
+                     f"{_web_stats_pct(dev['computer'], visitors)}" +
+                     (f" · Tablet {_web_stats_pct(dev['tablet'], visitors)}" if dev["tablet"] else ""))
+    steps = m("step")
+    lines += ["", "🛒 Funnel (% of visitors)"]
+    for title, n in (("Viewed a product", steps["view"]), ("Added to cart", steps["cart"]),
+                     ("Reached checkout", steps["checkout"]), ("Reached payment", steps["pay"]),
+                     ("Placed an order", d["orders"]), ("Paid", d["paid"])):
+        lines.append(f"{title}: {n} ({_web_stats_pct(n, visitors)})")
+    methods = lambda c: ", ".join(f"{dict(email='email', password='password', google='Google', telegram='Telegram', handoff='from the Mini App').get(k, k)} {n}"
+                                  for k, n in c.most_common())
+    signups, logins = m("signup"), m("login")
+    lines += ["", f"🆕 Sign-ups: {sum(signups.values())}" + (f" ({methods(signups)})" if signups else ""),
+              f"🔑 Logins: {sum(logins.values())}" + (f" ({methods(logins)})" if logins else "")]
+    lines += ["", f"💰 Website orders: {d['orders']} · paid: {d['paid']} · revenue: {CURRENCY}{d['revenue']:.2f}"]
+    viewed = m("view").most_common(5)
+    lines += ["", "👀 Most viewed: " + (", ".join(f"{_WEB_STATS_CATS.get(k, k)} {n}" for k, n in viewed) or "–")]
+    ordered = d["ordered"].most_common(5)
+    lines.append("🧾 Most ordered: " + (", ".join(f"{MENU.get(k, (k,))[0]} {n}" for k, n in ordered) or "–"))
+    src = m("source")
+    lines += ["", "🔗 Came from:"]
+    parts = []
+    for key, name in WEB_STATS_SOURCE_NAMES:
+        part = f"{name} {src[key]}"
+        if key == "site" and src[key]:
+            top = m("source_site").most_common(3)
+            if top:
+                part += " (" + ", ".join(f"{k} {n}" for k, n in top) + ")"
+        parts.append(part)
+    lines.append(" · ".join(parts))
+    bots, previews = m("bot"), m("preview")
+    if bots or previews:
+        extra = []
+        if bots:
+            extra.append(f"{sum(bots.values())} bot / scanner requests")
+        if previews:
+            extra.append("link previews (a link was shared): " + ", ".join(
+                f"{dict(whatsapp='WhatsApp', telegram='Telegram', facebook='Facebook').get(k, k.title())} {n}"
+                for k, n in previews.most_common()))
+        lines += ["", "🤖 Not counted: " + "; ".join(extra)]
+    return "\n".join(lines)
+
+
+def web_stats_nightly_line(day=None) -> str:
+    """One line for the nightly report: yesterday on the website ('' when the website is off and has no figures)."""
+    try:
+        web_stats_flush()
+        day = (day.isoformat() if hasattr(day, "isoformat") else day) or _web_stats_days("yesterday")[0]
+        d = web_stats_data(day, day)
+        visitors = d["m"].get("visitors", {}).get("", 0)
+        carts = d["m"].get("step", {}).get("cart", 0)
+        if not (_web_enabled() or visitors or d["orders"]):
+            return ""
+        pl = lambda n, word: f"{n} {word}" + ("" if n == 1 else "s")
+        return (f"🌐 Website yesterday: {pl(visitors, 'visitor')} · {pl(carts, 'cart')} · {pl(d['orders'], 'order')} · "
+                f"{d['paid']} paid ({CURRENCY}{d['revenue']:.2f})")
+    except Exception:
+        logger.exception("web stats: the nightly line failed")
+        return ""
+
+
+def _web_stats_keyboard(period: str) -> InlineKeyboardMarkup:
+    mark = lambda p, t: ("• " + t + " •") if p == period else t
+    return InlineKeyboardMarkup([[InlineKeyboardButton(mark("today", "Today"), callback_data="webstats:today"),
+                                  InlineKeyboardButton(mark("7", "7 days"), callback_data="webstats:7"),
+                                  InlineKeyboardButton(mark("30", "30 days"), callback_data="webstats:30")]])
+
+
+async def admin_web_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """📈 Input → 🌐 Website stats, and its Today / 7 days / 30 days buttons (admin only)."""
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    await query.answer()
+    period = query.data.split(":", 1)[1] if ":" in query.data else "today"
+    period = period if period in ("today", "7", "30") else "today"
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(None, web_stats_flush)
+        text = await loop.run_in_executor(None, web_stats_text, period)
+    except Exception as e:
+        logger.exception("web stats: the admin view failed")
+        text = f"⚠️ Couldn't read the website stats: {type(e).__name__}"
+    try:
+        await query.edit_message_text(text, reply_markup=_web_stats_keyboard(period))
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            raise
 
 
 # ------------------------------------------------------------------
@@ -18274,6 +18758,7 @@ async def http_site_index(request):
         raise web.HTTPNotFound()
     if request.method not in ("GET", "HEAD"):
         raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+    web_stats_request_seen(request)   # 🌐 Website stats: only a link preview or a bot is counted here (memory only)
     html = _web_page_html()
     gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
     etag = _WEB_PAGE_CACHE["etag"][:-1] + ('-gz"' if gz else '"')   # one ETag per encoding
@@ -18356,6 +18841,8 @@ def _web_404_middleware():
             path = request.path or "/"
             if (request.method in ("GET", "HEAD") and _web_enabled() and not path.startswith(("/api/", "/img/"))
                     and path not in ("/api", "/favicon.ico", "/robots.txt", "/sitemap.xml")):
+                if _WEB_STATS_SCAN_RE.search(path):   # /.env, /wp-login.php …: a scanner (Website stats' "not counted")
+                    web_stats_request_seen(request, "scan")
                 return web.Response(status=404, text=_web_404_html(), content_type="text/html", charset="utf-8",
                                     headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
             raise
@@ -33277,6 +33764,7 @@ def main():
 
     async def post_shutdown(application):
         await stop_api_server(application)
+        web_stats_flush()   # 🌐 Website stats: what is still waiting in memory
 
     async def global_error_handler(update, context: ContextTypes.DEFAULT_TYPE):
         """Without this, any unhandled exception in a handler is only
@@ -33375,6 +33863,8 @@ def main():
         app.job_queue.run_repeating(web_email_job, interval=20, first=40, name="web_email")
         # 🌐 web chat: a website message the assistant hasn't answered in 90 s (nothing to do while WEB_CHAT_ENABLED is off)
         app.job_queue.run_repeating(web_chat_watchdog_job, interval=30, first=60, name="web_chat_watchdog")
+        # 🌐 Website stats: the events waiting in memory are written every 30 s (off the event loop)
+        app.job_queue.run_repeating(web_stats_job, interval=30, first=30, name="web_stats")
         # unpaid promo-priced orders are cancelled once, at the promo's end (owner, 26 Nov 2026); a start after the
         # end runs it once to catch up
         schedule_promo_end(app.job_queue)
@@ -33560,6 +34050,7 @@ def main():
     app.add_handler(CallbackQueryHandler(deliver_start, pattern=r"^delivertext:"))
     app.add_handler(CallbackQueryHandler(admin_sales_report, pattern=r"^sales:"))
     app.add_handler(CallbackQueryHandler(admin_sales_excel, pattern=r"^salesxlsx$"))
+    app.add_handler(CallbackQueryHandler(admin_web_stats, pattern=r"^webstats:"))   # 📈 Input → 🌐 Website stats
     app.add_handler(PreCheckoutQueryHandler(precheckout_callback))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_callback))
     app.add_handler(MessageHandler(filters.PHOTO, photo_router))
