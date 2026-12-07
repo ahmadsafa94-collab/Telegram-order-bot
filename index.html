@@ -1394,7 +1394,10 @@ let appliedDiscountItems = null;   // a code limited to some subscriptions: thei
 
 // ── Catalog data ──────────────────────────────────────────────────────
 const IMD = new Set(['imd_6m','imd_1y','imd_2y']);
-const TOOLKIT = new Set(['mtk_3m','mtk_6m','mtk_1y']);
+// Medical Toolkit: plans (a new account, or an existing one by its username) and extra-credit packs (existing only)
+const TOOLKIT_PLANS = new Set(['mtk_basic_30','mtk_basic_90','mtk_pro_30','mtk_pro_90','mtk_max_30','mtk_max_90']);
+const TOOLKIT_CREDITS = new Set(['mtk_credits_100','mtk_credits_300','mtk_credits_700']);
+const TOOLKIT = new Set([...TOOLKIT_PLANS, ...TOOLKIT_CREDITS]);
 
 // Uptodate AI is a code-redemption product — no account/credentials are
 // needed at all, it's delivered automatically right after payment. Skip
@@ -1459,14 +1462,26 @@ const CATALOG = [
       {id:'medical_toolkit',name:'Medical Toolkit Bot',sub:'Full Access · 1 Month',price:5},
     ]},
   ]},
-  // Medical Toolkit (owner, 2 Dec 2026): username, email and password, registered on @Medicaltoolkit_bot and
-  // medicaltoolkit.app once the payment is approved. Price not set yet (0 = "Price not yet set", can't be added; the
-  // admin sets it in Manage Stock) and the tab is hidden for customers until the bot's link says `tk` (HIDDEN_TABS).
+  // Medical Toolkit (owner, 2 Dec 2026; plans 7 Dec 2026): Basic / Pro / Max for 1 or 3 months and extra-credit packs,
+  // applied on @Medicaltoolkit_bot and medicaltoolkit.app once the payment is approved. The tab is hidden for
+  // customers until the bot's link (or the website's shop data) says `tk` (HIDDEN_TABS).
   {id:'toolkit',name:'Medical Toolkit',emoji:'🩺',row2:true,groups:[
-    {label:'Subscription',items:[
-      {id:'mtk_3m',name:'Medical Toolkit',sub:'3 Months · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
-      {id:'mtk_6m',name:'Medical Toolkit',sub:'6 Months · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
-      {id:'mtk_1y',name:'Medical Toolkit',sub:'1 Year · @Medicaltoolkit_bot + medicaltoolkit.app',price:0},
+    {label:'Basic · 150 AI credits a month · 5 books',items:[
+      {id:'mtk_basic_30',name:'Medical Toolkit Basic',sub:'1 Month · bot + medicaltoolkit.app',price:5},
+      {id:'mtk_basic_90',name:'Medical Toolkit Basic',sub:'3 Months · bot + medicaltoolkit.app',price:12},
+    ]},
+    {label:'Pro · 350 AI credits a month · 30 books · multi-book questions · export',items:[
+      {id:'mtk_pro_30',name:'Medical Toolkit Pro',sub:'1 Month · bot + medicaltoolkit.app',price:10},
+      {id:'mtk_pro_90',name:'Medical Toolkit Pro',sub:'3 Months · bot + medicaltoolkit.app',price:25},
+    ]},
+    {label:'Max · 700 AI credits a month · unlimited books · everything in Pro',items:[
+      {id:'mtk_max_30',name:'Medical Toolkit Max',sub:'1 Month · bot + medicaltoolkit.app',price:19},
+      {id:'mtk_max_90',name:'Medical Toolkit Max',sub:'3 Months · bot + medicaltoolkit.app',price:49},
+    ]},
+    {label:'Extra credits · for an existing account',items:[
+      {id:'mtk_credits_100',name:'100 extra credits',sub:'Medical Toolkit · added to your account',price:2},
+      {id:'mtk_credits_300',name:'300 extra credits',sub:'Medical Toolkit · added to your account',price:5},
+      {id:'mtk_credits_700',name:'700 extra credits',sub:'Medical Toolkit · added to your account',price:10},
     ]},
   ]},
   // Catch-all — rendered on its own row of tabs below iMD/Uptodate/Amboss
@@ -4678,17 +4693,25 @@ function makeNoDetailsBlock(id,name,price,idx){
     `<div style="font-size:12px;color:var(--hint);padding:4px 2px 8px">${note}</div>`;
   return w;
 }
-// Medical Toolkit: no New/Renewal, three fields; the account is made after the payment is approved.
+// Medical Toolkit. A plan: a new account (username, email, password) or an existing one (its username: a renewal or
+// another plan). A credit pack: always an existing account. Applied after the payment is approved.
+const tkNewFlds=(id,idx)=>flds(id,idx,[['username','Username','text','3-32 characters: letters, digits, . - _ (no spaces)'],['email','Email','email',''],['password','Password','password','8+ characters']]);
+const tkRenewFlds=(id,idx)=>flds(id,idx,[['username','Your Medical Toolkit username','text','The account it is added to']]);
 function makeToolkitBlock(id,name,price,idx){
-  const w=document.createElement('div'); w.className='dblock'; w.dataset.id=id; w.dataset.idx=idx; w.dataset.type='new';
-  const lbl=idx>0?` #${idx+1}`:'';
+  const credits=TOOLKIT_CREDITS.has(id);
+  const w=document.createElement('div'); w.className='dblock'; w.dataset.id=id; w.dataset.idx=idx; w.dataset.type=credits?'renew':'new';
+  const lbl=(typeof idx==='number'&&idx>0&&idx<900)?` #${idx+1}`:'';
+  const toggle=credits?'':`<div class="toggle"><button class="tbtn active" onclick="setType(this,'new','${id}','${idx}')">🆕 New account</button><button class="tbtn" onclick="setType(this,'renew','${id}','${idx}')">🔄 Existing account</button></div>`;
+  const note=credits?'✅ The credits are added to your Medical Toolkit account after the payment is approved.'
+    :'✅ Set up on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved. Existing account: the same plan is added after its end date; a different plan starts right away.';
   w.innerHTML=`<div class="dheader"><div class="ri"><div class="rn">${escHtml(String(name))}${lbl}</div></div><div class="ptag">$${price}</div>`+
-    `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>`+
-    `<div id="ff-${id}-${idx}">${flds(id,idx,[['username','Username','text','3-32 characters: letters, digits, . - _ (no spaces)'],['email','Email','email',''],['password','Password','password','8+ characters']])}</div>`+
-    `<div style="font-size:12px;color:var(--hint);padding:4px 2px 8px">✅ Your account is created on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved, and the login is sent here.</div>`;
+    `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>${toggle}`+
+    `<div id="ff-${id}-${idx}">${credits?tkRenewFlds(id,idx):tkNewFlds(id,idx)}</div>`+
+    `<div style="font-size:12px;color:var(--hint);padding:4px 2px 8px">${note}</div>`;
   return w;
 }
 function makeDetailBlock(id,name,price,idx){
+  if(TOOLKIT.has(id)) return makeToolkitBlock(id,name,price,idx);
   const w=document.createElement('div'); w.className='dblock'; w.dataset.id=id; w.dataset.idx=idx;
   const lbl=idx>0?` #${idx+1}`:'';
   const isImd=IMD.has(id);
@@ -4709,7 +4732,7 @@ function setType(btn,type,id,idx){
   btn.parentElement.querySelectorAll('.tbtn').forEach(b=>b.classList.toggle('active',b===btn));
   btn.closest('.dblock').dataset.type=type;
   const isImd=IMD.has(id);
-  const builder=isImd?(type==='new'?imdNewFlds:imdRenewFlds):(type==='new'?newFlds:renewFlds);
+  const builder=TOOLKIT.has(id)?(type==='new'?tkNewFlds:tkRenewFlds):isImd?(type==='new'?imdNewFlds:imdRenewFlds):(type==='new'?newFlds:renewFlds);
   document.getElementById(`ff-${id}-${idx}`).innerHTML=builder(id,idx);
   if(idx==='ao') aoStartSync();
 }

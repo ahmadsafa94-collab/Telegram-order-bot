@@ -298,12 +298,19 @@ MENU = {
     # directly on the relevant Telegram bot after payment.
     "medical_toolkit": ("Medical Toolkit Bot Access - 1 Month", 5.00),
 
-    # Medical Toolkit subscription (owner, 2 Dec 2026): the customer picks a username, email and password, and once the
-    # payment is approved the account is registered on @Medicaltoolkit_bot / medicaltoolkit.app and the login sent.
-    # Price not set yet (0.00 = not for sale, set it in 📦 Manage Stock) and OFF for customers until MEDICAL_TOOLKIT_SALES.
-    "mtk_3m": ("Medical Toolkit - 3 Months", 0.00),
-    "mtk_6m": ("Medical Toolkit - 6 Months", 0.00),
-    "mtk_1y": ("Medical Toolkit - 1 Year", 0.00),
+    # Medical Toolkit (owner, 2 Dec 2026; plans and prices of the Toolkit's own config, 7 Dec 2026): Basic / Pro / Max
+    # for 1 or 3 months, and extra-credit packs for an existing account. Once the payment is approved the account is
+    # registered (or renewed / topped up) on @Medicaltoolkit_bot / medicaltoolkit.app by itself. OFF for customers
+    # until MEDICAL_TOOLKIT_SALES (see TOOLKIT_PLANS below).
+    "mtk_basic_30": ("Medical Toolkit Basic - 1 Month", 5.00),
+    "mtk_basic_90": ("Medical Toolkit Basic - 3 Months", 12.00),
+    "mtk_pro_30": ("Medical Toolkit Pro - 1 Month", 10.00),
+    "mtk_pro_90": ("Medical Toolkit Pro - 3 Months", 25.00),
+    "mtk_max_30": ("Medical Toolkit Max - 1 Month", 19.00),
+    "mtk_max_90": ("Medical Toolkit Max - 3 Months", 49.00),
+    "mtk_credits_100": ("Medical Toolkit - 100 extra credits", 2.00),
+    "mtk_credits_300": ("Medical Toolkit - 300 extra credits", 5.00),
+    "mtk_credits_700": ("Medical Toolkit - 700 extra credits", 10.00),
 }
 
 # What one account of each product costs the owner, in USD, for the daily
@@ -707,17 +714,37 @@ def _fold_addons(conn, order_id: int, items: dict, links=None):
 MANUAL_ACCESS_ITEMS = {"medical_toolkit"}
 
 # ── Medical Toolkit subscription (owner, 2 Dec 2026) — see MAP.md B1/B5 ──
-TOOLKIT_DAYS = {"mtk_3m": 90, "mtk_6m": 180, "mtk_1y": 365}
-TOOLKIT_ITEMS = frozenset(TOOLKIT_DAYS)
+# item → (tier on the Toolkit, days). Must match the Toolkit's config.TIERS / SALE_DURATIONS.
+TOOLKIT_PLANS = {"mtk_basic_30": ("basic", 30), "mtk_basic_90": ("basic", 90), "mtk_pro_30": ("pro", 30),
+                 "mtk_pro_90": ("pro", 90), "mtk_max_30": ("max", 30), "mtk_max_90": ("max", 90)}
+# item → extra credits added to an existing account (the Toolkit's config.CREDIT_PACKS)
+TOOLKIT_CREDITS = {"mtk_credits_100": 100, "mtk_credits_300": 300, "mtk_credits_700": 700}
+TOOLKIT_ITEMS = frozenset(TOOLKIT_PLANS) | frozenset(TOOLKIT_CREDITS)
+TOOLKIT_TIER_LABELS = {"basic": "Basic", "pro": "Pro", "max": "Max"}
 TOOLKIT_FIELDS = [
     ("username", "Desired username for @Medicaltoolkit_bot and medicaltoolkit.app (3-32 characters: letters, digits, "
                  "dot, dash or underscore, no spaces):"),
     ("email", "Email address:"),
     ("password", "Desired password (at least 8 characters):"),
 ]
+# a plan for an account that exists (renewal or another plan), and every credit pack: only its username
+TOOLKIT_RENEW_FIELDS = [("username", "Username of your existing Medical Toolkit account:")]
 TOOLKIT_WEBSITE = "https://medicaltoolkit.app"
 TOOLKIT_BOT = "@Medicaltoolkit_bot"
 _TOOLKIT_USERNAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{2,31}")
+# What the support chatbot may say about it (only in its catalog while sales are on).
+TOOLKIT_ABOUT = (
+    "Medical Toolkit (@Medicaltoolkit_bot and the website medicaltoolkit.app, one account for both): clinical and "
+    "study tools for students, residents and clinicians: ask questions across your own medical books, chapter "
+    "summaries, quizzes and flashcards, drug lookup and interactions, clinical calculators, patient practice cases. "
+    "Plans: Basic (150 AI credits a month, 5 books on the shelf), Pro (350 credits a month, 30 books, questions "
+    "across several books, PDF/Anki export), Max (700 credits a month, unlimited books, everything in Pro); 1 or 3 "
+    "months. Credits refill every month; extra-credit packs (100 / 300 / 700) are for an account that already "
+    "exists and don't expire with the month. One device signed in at a time. A new account needs a username, an "
+    "email and a password; a renewal, another plan or a credit pack needs only the existing username. A different "
+    "plan bought for an existing account starts right away for the time bought (the old plan's remaining time isn't "
+    "carried over); the same plan is added after its end date. Delivered automatically after the payment is confirmed."
+)
 
 
 def toolkit_sales_on() -> bool:
@@ -746,16 +773,41 @@ def validate_toolkit_field(field: str, value: str):
     return validate_toolkit_details(probe)
 
 
-def validate_toolkit_details(info: dict):
-    """Why these Medical Toolkit details (username, email, password) can't be used, or None."""
+def toolkit_account_type(item_id, info: dict) -> str:
+    """"renew" for a credit pack (always an existing account) and for a plan bought for an existing account."""
+    if item_id in TOOLKIT_CREDITS:
+        return "renew"
+    return "renew" if str((info or {}).get("account_type") or "").lower() in ("renew", "renewal", "existing") else "new"
+
+
+def validate_toolkit_details(info: dict, item_id=None):
+    """Why these Medical Toolkit details can't be used, or None. A new account: username, email, password; an
+    existing one (renewal, another plan, a credit pack): its username."""
     username = str(info.get("username") or "").strip().lower()
     if not _TOOLKIT_USERNAME_RE.fullmatch(username):
         return "The username must be 3-32 characters: letters, digits, dot, dash or underscore, no spaces."
+    if toolkit_account_type(item_id, info) == "renew":
+        return None
     if not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}", str(info.get("email") or "").strip()):
         return "That email address doesn't look right."
     if len(str(info.get("password") or "")) < 8:
         return "The password needs at least 8 characters."
     return None
+
+
+def toolkit_clean_info(item_id, fields: dict):
+    """(clean info, None) or (None, why not) for one Medical Toolkit unit."""
+    fields = fields or {}
+    atype = toolkit_account_type(item_id, fields)
+    wanted = ["username"] if atype == "renew" else ["username", "email", "password"]
+    missing = [f for f in wanted if not str(fields.get(f) or "").strip()]
+    if missing:
+        return None, "missing account details: " + ", ".join(missing)
+    clean = {"account_type": atype, **{f: str(fields[f]).strip() for f in wanted}}
+    clean["username"] = clean["username"].lower()
+    problem = validate_toolkit_details(clean, item_id)
+    return (None, problem.rstrip(".")) if problem else (clean, None)
+
 
 # Every code/serial pool the admin can manage via ➕ Add Serials, 📋 View
 # Serials, and /addserials — used to build those buttons/labels/parsing so
@@ -2848,7 +2900,7 @@ def _units_open_for_details(order_id: int, user_id: int = None, item_id: str = N
     for fid, iid, no, state, info_json in rows:
         if item_id and iid != item_id:
             continue
-        if _register_kind(iid) not in ("imd", "generic"):
+        if _register_kind(iid) not in ("imd", "generic", "toolkit"):
             continue
         if _unit_has_details(info_json) and not _reask_waiting(fid, state):
             continue
@@ -2864,7 +2916,7 @@ def db_order_missing_details(order_id: int) -> list:
     out = []
     for fid, iid, no in _units_open_for_details(order_id):
         entry = {"item_id": iid, "name": fid_title(fid, iid), "unit": no, "kind": _register_kind(iid)}
-        forced = db_get_reask(fid).get("type")
+        forced = "renew" if iid in TOOLKIT_CREDITS else db_get_reask(fid).get("type")
         if forced in ("new", "renew"):
             entry["account_type"] = forced
         out.append(entry)
@@ -2878,10 +2930,12 @@ def _chat_details_check(item_id: str, fields: dict, user_id: int, fulfilment_id=
     before (the details asked again 🔁 may be sent back as they were) nor for another unit of the same subscription in
     this order. Errors keep the prefixes the chatbot matches."""
     kind = _register_kind(item_id)
-    if kind not in ("imd", "generic"):
+    if kind not in ("imd", "generic", "toolkit"):
         return {"account_type": "new"}, None
     fields = {str(k): str(v).strip()[:200] for k, v in (fields or {}).items()
               if v is not None and not isinstance(v, (dict, list)) and str(v).strip()}
+    if kind == "toolkit":
+        return toolkit_clean_info(item_id, fields)   # the Toolkit itself refuses a taken username or email
     forced = db_get_reask(fulfilment_id).get("type") if fulfilment_id else None
     if forced in ("new", "renew") and kind == "generic":
         fields["account_type"] = forced      # asked again as a new account / a renewal (22 Nov 2026)
@@ -2942,7 +2996,7 @@ def _store_chat_details(order_id: int, user_id: int, given: dict) -> tuple:
     stored, problems = [], []
     taken = set()
     for item_id, entries in (given or {}).items():
-        if _register_kind(item_id) not in ("imd", "generic"):
+        if _register_kind(item_id) not in ("imd", "generic", "toolkit"):
             continue   # a code, a book, manual access or an add-on on its plan: nothing to store
         for fields in entries:
             units = [u for u in _units_open_for_details(order_id, user_id, item_id) if u[0] not in taken]
@@ -2959,6 +3013,8 @@ def _store_chat_details(order_id: int, user_id: int, given: dict) -> tuple:
                 continue
             db_set_fulfilment_info(fid, clean)
             db_reask_answered(fid)
+            if item_id in TOOLKIT_ITEMS:
+                db_set_meta(f"toolkit_tried:{fid}", "")   # new details: the registration may run again
             taken.add(fid)
             stored.append({"item_id": item_id, "unit": unit_no, "fulfilment_id": fid})
             logger.info("chat details: order #%s %s unit %s stored (%s)", order_id, item_id, unit_no,
@@ -16790,8 +16846,7 @@ async def admin_web_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ------------------------------------------------------------------
 
 # Not sold on the website: Uptodate AI items that deliver a code for a Telegram bot, and books (owner, 1 Dec 2026).
-WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_ai_both_1y", "uptodate_ai_bundle_3m",
-                              "mtk_3m", "mtk_6m", "mtk_1y"})   # Medical Toolkit: Telegram only for now
+WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_ai_both_1y", "uptodate_ai_bundle_3m"})
 # Every manual method of the Mini App except Telegram Stars (and credits / pay-later, which aren't for web customers):
 # card, crypto, the money-transfer apps and every local transfer.
 # Remitly too (owner, 6 Dec 2026): a shop method (USA_PAYMENT_APPS) that the website had left out; the Mini App and the
@@ -16808,7 +16863,8 @@ _WEB_SITE_ONLY_KINDS = {"order_placed"}         # captured for the record, never
 
 
 def web_item_hidden(item_id) -> bool:
-    return not isinstance(item_id, str) or item_id in WEB_HIDDEN_ITEMS or item_id.startswith("book_")
+    return not isinstance(item_id, str) or item_id in WEB_HIDDEN_ITEMS or item_id.startswith("book_") \
+        or (item_id in TOOLKIT_ITEMS and not toolkit_sales_on())   # Medical Toolkit: on the website from its launch
 
 
 def _web_whatsapp() -> str:
@@ -16854,7 +16910,7 @@ def _web_public_shop_data() -> dict:
         oos = []
     conn.close()
     data = {"d": [], "p": [], "s": [], "c": custom, "po": price_overrides, "rm": list(removed), "oos": oos,
-            **promo_mini_app_data()}
+            **promo_mini_app_data(), **({"tk": 1} if toolkit_sales_on() else {})}
     if SHOP_TITLES:
         data["nm"] = dict(SHOP_TITLES)
     return data
@@ -17063,6 +17119,11 @@ async def web_unit_details(request):
     clean, problem = _chat_details_check(item_id, info, user_id, fid, order_id)
     if problem:
         raise _WebError(400, problem[0].upper() + problem[1:] + ".")
+    if item_id in TOOLKIT_ITEMS:   # the username: free for a new account, existing for a renewal / credits
+        taken = await toolkit_username_problem(item_id, clean)
+        if taken:
+            raise _WebError(400, taken)
+        db_set_meta(f"toolkit_tried:{fid}", "")   # new details: the registration may run again
     db_set_fulfilment_info(fid, clean)
     db_reask_answered(fid)
     logger.info("web: order #%s unit %s details given on the website (%s)", order_id, fid,
@@ -19574,7 +19635,7 @@ def _reply_bot_sellable() -> set:
     # owner, 24 Nov 2026: the chatbot didn't recognise them)
     return set(all_toggleable_items()) | {
         i for i in MANUAL_ACCESS_ITEMS if not ITEM_OVERRIDES.get(i, (None, None, None, False))[3]
-    } | {i for i in PANEL_ITEM_IDS if i in MENU}
+    } | {i for i in PANEL_ITEM_IDS if i in MENU} | (set(TOOLKIT_ITEMS) if toolkit_sales_on() else set())
 
 
 def _reply_bot_check_items(requested: dict, user_id: int = 0):
@@ -20071,7 +20132,7 @@ REGISTER_FIELDS = {
     ("generic", "new"): [f for f, _ in GENERIC_FIELDS],
     ("generic", "renew"): [f for f, _ in RENEWAL_FIELDS],
     ("toolkit", "new"): [f for f, _ in TOOLKIT_FIELDS],
-    ("toolkit", "renew"): [f for f, _ in TOOLKIT_FIELDS],   # no renewal: a new purchase is a new account
+    ("toolkit", "renew"): [f for f, _ in TOOLKIT_RENEW_FIELDS],   # an existing account (and every credit pack)
 }
 
 
@@ -20099,7 +20160,6 @@ def _clean_register_info(kind: str, info: dict, stored_password=None):
     elif account_type == "new" and kind == "generic":
         problem = validate_generic_username(clean["username"]) or validate_generic_password(clean["password"])
     elif kind == "toolkit":
-        clean["account_type"] = "new"
         problem = validate_toolkit_details(clean)
     if problem:
         return None, {"error": re.split(r"\s*Please choose", problem)[0].strip(), "required": fields}
@@ -20394,6 +20454,12 @@ async def http_register_account(request):
         atype = "renew" if (db_get_reask(fulfilment_id).get("type") or info.get("account_type") or "").lower() in (
             "renew", "renewal", "existing") else "new"
         return web.json_response({"error": problem, "required": REGISTER_FIELDS.get((kind, atype), [])}, status=400)
+    if item_id in TOOLKIT_ITEMS:   # the username: free for a new account, existing for a renewal / credits
+        problem = await toolkit_username_problem(item_id, clean)
+        if problem:
+            return web.json_response({"error": problem, "required": REGISTER_FIELDS[("toolkit", clean["account_type"])]},
+                                     status=400)
+        db_set_meta(f"toolkit_tried:{fulfilment_id}", "")   # new details: the registration may run again
 
     application = request.app["application"]
     # Drop any half-finished form for this unit in the customer's session,
@@ -20450,7 +20516,7 @@ def _catalog_details_kind(item_id: str) -> str:
     if item_id in UPTODATE_AI_ADDONS and item_id not in UPTODATE_AI_TRIGGER_ITEMS:
         return "with_plan"
     kind = _register_kind(item_id)
-    return {"imd": "imd", "generic": "account"}.get(kind, "none")
+    return {"imd": "imd", "generic": "account", "toolkit": "toolkit"}.get(kind, "none")
 
 
 def _catalog_details_fields() -> dict:
@@ -20458,6 +20524,7 @@ def _catalog_details_fields() -> dict:
     return {
         "imd": {"new": REGISTER_FIELDS[("imd", "new")], "renew": REGISTER_FIELDS[("imd", "renew")]},
         "account": {"new": REGISTER_FIELDS[("generic", "new")], "renew": REGISTER_FIELDS[("generic", "renew")]},
+        "toolkit": {"new": REGISTER_FIELDS[("toolkit", "new")], "renew": REGISTER_FIELDS[("toolkit", "renew")]},
         "rules": ("email: a real email address never used before to register for that subscription; username: at "
                   "least 6 characters, never used before for that subscription (no spaces for iMD); iMD password: "
                   f"{IMD_PASSWORD_RULE}; password for "
@@ -20482,6 +20549,8 @@ async def http_public_catalog(request):
     for extra in sorted(MANUAL_ACCESS_ITEMS):  # sold in the Mini App, not toggleable in Manage Stock
         if not ITEM_OVERRIDES.get(extra, (None, None, None, False))[3]:
             item_ids.append(extra)
+    if toolkit_sales_on():   # Medical Toolkit plans and credit packs: sold from the launch on
+        item_ids += list(TOOLKIT_PLANS) + list(TOOLKIT_CREDITS)
     promo = active_promo()
     hidden = promo_hidden_items()   # a running promo takes these off sale for customers (PROMO)
     products = [
@@ -20532,7 +20601,7 @@ async def http_public_catalog(request):
                     "submits the order and the receipt to the shop bot."
                 ),
             },
-            "guide": SHOP_GUIDE_FOR_REPLY_BOT,
+            "guide": SHOP_GUIDE_FOR_REPLY_BOT + ("\n\n" + TOOLKIT_ABOUT if toolkit_sales_on() else ""),
             # what the support chat asks for when it takes an order (26 Nov 2026): the forms' own fields and rules
             "details_fields": _catalog_details_fields(),
             "payment_method_codes": reply_bot_payment_method_codes(),
@@ -21468,7 +21537,8 @@ def _admin_order_details(item_id: str, details, user_id: int = ADMIN_ORDER_USER_
             msg = "Fill in the account details: " + msg.split(": ", 1)[1].replace("_", " ")
         return None, msg[0].upper() + msg[1:] + ("" if msg.endswith(".") else ".")
     if kind == "toolkit":
-        return info, None   # _clean_register_info checked it; the Toolkit itself refuses a taken username or email
+        info, why = toolkit_clean_info(item_id, clean)
+        return (info, None) if info else (None, why[0].upper() + why[1:] + ".")
     if info["account_type"] == "new":
         if not _EMAIL_RE.match(info["email"]):
             return None, "Enter a valid email."
@@ -28680,54 +28750,125 @@ async def start_order_fulfilment(context: ContextTypes.DEFAULT_TYPE, order_id: i
             )
 
 
-# ── Medical Toolkit orders → account on @Medicaltoolkit_bot / medicaltoolkit.app (owner, 2 Dec 2026) ──
-# The customer gives a username, email and password (Mini App form, or the chat after payment). Once the payment is
-# approved the account is registered there by itself (POST /api/shop/account on the Toolkit, key MEDICAL_TOOLKIT_API_KEY,
-# address MEDICAL_TOOLKIT_API_URL) with access for the plan's length, and the login goes to the customer with the bot
-# and the website. A failure (username taken, Toolkit unreachable) goes to the admin with a 🔁 Register again button;
-# 📤 Send Credentials still sends a hand-written text. Registered once per unit (meta toolkit_registered:<unit>).
+# ── Medical Toolkit orders → @Medicaltoolkit_bot / medicaltoolkit.app (owner, 2 Dec 2026; plans 7 Dec 2026) ──
+# A plan (TOOLKIT_PLANS) for a new account: the customer gives a username, email and password; for an account that
+# exists (a renewal or another plan) and for a credit pack (TOOLKIT_CREDITS): its username. Mini App / website form,
+# the support chat, or this chat after payment. Once the payment is approved it is applied on the Toolkit by itself
+# (POST /api/shop/account, /account/renew, /account/credits; key MEDICAL_TOOLKIT_API_KEY, address
+# MEDICAL_TOOLKIT_API_URL) and the customer is told, with the bot and the website. Each unit is applied once (its note
+# "Order #N unit F" on the Toolkit, meta toolkit_registered:<unit> here). A failure (username taken or unknown, the
+# Toolkit unreachable) goes to the admin with 🔁 Register again; 📤 Send Credentials still sends a hand-written text.
 
 
-def toolkit_credentials_text(info: dict, item_id: str) -> str:
-    plan = {"mtk_3m": "3 months", "mtk_6m": "6 months", "mtk_1y": "1 year"}.get(item_id, "")
+def _toolkit_plan_words(item_id: str) -> str:
+    if item_id in TOOLKIT_PLANS:
+        tier, days = TOOLKIT_PLANS[item_id]
+        return f"{TOOLKIT_TIER_LABELS[tier]}, " + {30: "1 month", 90: "3 months", 180: "6 months", 365: "1 year"}.get(days, f"{days} days")
+    return f"{TOOLKIT_CREDITS.get(item_id, 0)} extra credits"
+
+
+def _toolkit_until(expires_at) -> str:
+    try:
+        return datetime.utcfromtimestamp(float(expires_at)).strftime("%d %b %Y")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def toolkit_credentials_text(info: dict, item_id: str, result: dict = None) -> str:
+    """What the customer gets: the login of a new account, or what was added to their existing one."""
+    result = result or {}
+    username = str(info.get("username") or "").strip().lower()
+    where = (f"🤖 Telegram bot: {TOOLKIT_BOT}\n"
+             f"🌐 Website: {TOOLKIT_WEBSITE}")
+    until = _toolkit_until(result.get("expires_at"))
+    if item_id in TOOLKIT_CREDITS:
+        return (f"🩺 {TOOLKIT_CREDITS[item_id]} extra credits were added to your Medical Toolkit account.\n\n"
+                f"👤 Username: {username}\n\n{where}")
+    if toolkit_account_type(item_id, info) == "renew":
+        return (f"🩺 Your Medical Toolkit plan is active ({_toolkit_plan_words(item_id)}).\n\n"
+                f"👤 Username: {username}\n" + (f"📅 Active until: {until}\n" if until else "") + f"\n{where}\n\n"
+                "Your password hasn't changed.")
     return (
-        "🩺 Your Medical Toolkit account is ready"
-        + (f" ({plan})" if plan else "") + ":\n\n"
-        f"👤 Username: {str(info.get('username') or '').strip().lower()}\n"
+        f"🩺 Your Medical Toolkit account is ready ({_toolkit_plan_words(item_id)}):\n\n"
+        f"👤 Username: {username}\n"
         f"📧 Email: {info.get('email', '')}\n"
-        f"🔑 Password: {info.get('password', '')}\n\n"
-        f"🤖 Telegram bot: {TOOLKIT_BOT}\n"
-        f"🌐 Website: {TOOLKIT_WEBSITE}\n\n"
+        f"🔑 Password: {info.get('password', '')}\n"
+        + (f"📅 Active until: {until}\n" if until else "") +
+        f"\n{where}\n\n"
         "Open the bot or the website and log in with the username and password above."
     )
 
 
-async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str, info: dict):
-    """Registers the account on the Toolkit. Returns (ok, error text). Already registered for this unit: ok."""
+async def _toolkit_post(path: str, payload: dict):
+    """POSTs to the Toolkit. (status, body dict); status 0 when it couldn't be reached or isn't set up."""
     import httpx
-    username = str(info.get("username") or "").strip().lower()
-    if db_get_meta(f"toolkit_registered:{fulfilment_id}") == username:
-        return True, ""
     api_key = os.environ.get("MEDICAL_TOOLKIT_API_KEY", "").strip()
     base = os.environ.get("MEDICAL_TOOLKIT_API_URL", "https://medicaltoolkit.app").strip().rstrip("/")
     if not api_key:
-        return False, "MEDICAL_TOOLKIT_API_KEY isn't set on the shop bot"
-    payload = {"username": username, "password": str(info.get("password") or ""), "email": info.get("email"),
-               "days": TOOLKIT_DAYS.get(item_id), "note": f"Order #{order_id}"}
+        return 0, {"detail": "MEDICAL_TOOLKIT_API_KEY isn't set on the shop bot"}
     try:
         async with httpx.AsyncClient(timeout=30) as http:
-            resp = await http.post(base + "/api/shop/account", json=payload, headers={"X-Shop-Key": api_key})
+            resp = await http.post(base + path, json=payload, headers={"X-Shop-Key": api_key})
     except Exception as exc:
-        logger.warning("toolkit account for order #%s: %s", order_id, exc)
-        return False, f"couldn't reach the Medical Toolkit ({exc.__class__.__name__})"
-    if resp.status_code == 200:
-        db_set_meta(f"toolkit_registered:{fulfilment_id}", username)
-        return True, ""
+        logger.warning("toolkit %s: %s", path, exc)
+        return 0, {"detail": f"couldn't reach the Medical Toolkit ({exc.__class__.__name__})"}
     try:
-        detail = str(resp.json().get("detail") or "")
+        body = resp.json()
     except ValueError:
-        detail = ""
-    return False, f"the Medical Toolkit answered {resp.status_code}" + (f": {detail}" if detail else "")
+        body = {}
+    return resp.status_code, body if isinstance(body, dict) else {}
+
+
+async def toolkit_username_problem(item_id: str, info: dict):
+    """Asked before payment / when details are given (best effort; None when the Toolkit can't be asked): a new
+    account's username must be free, an existing one must exist and be renewable."""
+    status, body = await _toolkit_post("/api/shop/account/check", {"username": str(info.get("username") or "")})
+    if status != 200:
+        return None
+    if not body.get("valid"):
+        return "That username can't be used: 3-32 characters (letters, digits, dot, dash or underscore)."
+    if toolkit_account_type(item_id, info) == "renew":
+        if not body.get("exists"):
+            return "There is no Medical Toolkit account with that username. Check it, or choose New Account."
+        if item_id in TOOLKIT_PLANS and not body.get("renewable"):
+            return "That Medical Toolkit account can't be renewed here. Please contact support."
+        return None
+    if body.get("exists"):
+        return "That username is already taken on the Medical Toolkit. Choose another one (or Renewal, if it is yours)."
+    return None
+
+
+async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str, info: dict):
+    """Applies the unit on the Toolkit (new account, renewal / other plan, or credits). Returns (ok, error text,
+    the Toolkit's answer). Already applied for this unit: ok."""
+    username = str(info.get("username") or "").strip().lower()
+    done_key = f"toolkit_registered:{fulfilment_id}"
+    done = db_get_meta(done_key) or ""
+    if done.split("|", 1)[0] == username and username:
+        try:
+            return True, "", json.loads(done.split("|", 1)[1]) if "|" in done else {}
+        except ValueError:
+            return True, "", {}
+    note = f"Order #{order_id} unit {fulfilment_id}"
+    if item_id in TOOLKIT_CREDITS:
+        path, payload = "/api/shop/account/credits", {"username": username, "credits": TOOLKIT_CREDITS[item_id], "note": note}
+    elif item_id in TOOLKIT_PLANS:
+        tier, days = TOOLKIT_PLANS[item_id]
+        if toolkit_account_type(item_id, info) == "renew":
+            path, payload = "/api/shop/account/renew", {"username": username, "tier": tier, "days": days, "note": note}
+        else:
+            path, payload = "/api/shop/account", {"username": username, "password": str(info.get("password") or ""),
+                                                  "email": info.get("email"), "tier": tier, "days": days, "note": note}
+    else:
+        return False, "not a Medical Toolkit item", {}
+    status, body = await _toolkit_post(path, payload)
+    if status == 200:
+        db_set_meta(done_key, username + "|" + json.dumps({"expires_at": body.get("expires_at")}))
+        return True, "", body
+    detail = str(body.get("detail") or "")
+    if status == 0:
+        return False, detail, {}
+    return False, f"the Medical Toolkit answered {status}" + (f": {detail}" if detail else ""), {}
 
 
 async def toolkit_register_and_deliver(context, fulfilment_id: int, by_admin: bool = False) -> bool:
@@ -28749,13 +28890,13 @@ async def toolkit_register_and_deliver(context, fulfilment_id: int, by_admin: bo
     except ValueError:
         info = {}
     name = fid_title(fulfilment_id, item_id)
-    problem = validate_toolkit_details(info) if info else "the customer's details are missing"
-    error = problem
+    problem = validate_toolkit_details(info, item_id) if info else "the customer's details are missing"
+    error = (problem or "").rstrip(".")
     if not problem:
-        ok, error = await toolkit_create_account(order_id, fulfilment_id, item_id, info)
+        ok, error, result = await toolkit_create_account(order_id, fulfilment_id, item_id, info)
         if ok:
             try:
-                await _deliver_credentials(context, fulfilment_id, toolkit_credentials_text(info, item_id),
+                await _deliver_credentials(context, fulfilment_id, toolkit_credentials_text(info, item_id, result),
                                            only_if_undelivered=True)
                 return True
             except UnitAlreadyDelivered:
@@ -28767,7 +28908,8 @@ async def toolkit_register_and_deliver(context, fulfilment_id: int, by_admin: bo
         try:
             await context.bot.send_message(
                 chat_id=ADMIN_CHAT_ID,
-                text=(f"⚠️ {name} — Order #{order_id}: the Medical Toolkit account was not delivered: {error}.\n\n"
+                text=(f"⚠️ {name} — Order #{order_id} (username {str(info.get('username') or '?')}): not done on the "
+                      f"Medical Toolkit: {error}.\n\n"
                       "Fix it (ask the customer for another username with 🔁 Ask for details again, or the Toolkit settings) "
                       "and tap 🔁 Register again, or send the customer a text with 📤 Send Credentials."),
                 reply_markup=InlineKeyboardMarkup([
@@ -29174,7 +29316,7 @@ async def generic_type_selected(update: Update, context: ContextTypes.DEFAULT_TY
 
 def _generic_fields_for(item_id, account_type: str):
     if item_id in TOOLKIT_ITEMS:
-        return TOOLKIT_FIELDS
+        return TOOLKIT_RENEW_FIELDS if toolkit_account_type(item_id, {"account_type": account_type}) == "renew" else TOOLKIT_FIELDS
     return GENERIC_FIELDS if account_type == "new" else RENEWAL_FIELDS
 
 
@@ -29212,6 +29354,8 @@ async def generic_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     if item_id in TOOLKIT_ITEMS:
         error = validate_toolkit_field(field, value)
+        if not error and field == "username":   # free for a new account, existing for a renewal / credits
+            error = await toolkit_username_problem(item_id, {"username": value, "account_type": account_type})
         if error:
             await update.message.reply_text(error + "\n\nPlease send it again:", reply_markup=_cancel_button())
             return
@@ -29270,8 +29414,10 @@ async def generic_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
     if item_id in TOOLKIT_ITEMS and fulfilment_id:
         # Medical Toolkit: no admin step. The account is registered and its login sent now (the order is paid: the
         # queue only asks after payment).
-        await update.message.reply_text("✅ Details received — setting up your Medical Toolkit account…")
-        data["account_type"] = "new"
+        await update.message.reply_text("✅ Details received — setting it up on the Medical Toolkit…")
+        data["account_type"] = toolkit_account_type(item_id, {"account_type": account_type})
+        if data.get("username"):
+            data["username"] = data["username"].strip().lower()
         db_set_fulfilment_info(fulfilment_id, data)
         db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
         db_set_meta(f"toolkit_tried:{fulfilment_id}", "")   # new details: the automatic try is open again
@@ -29491,8 +29637,8 @@ async def start_generic_collection(context: ContextTypes.DEFAULT_TYPE, order_id:
     customer_data["generic_item_id"] = item_id
     customer_data["generic_order_id"] = order_id
     forced = db_get_reask(fulfilment_id).get("type")
-    if item_id in TOOLKIT_ITEMS:
-        forced = "new"   # no renewal question: username, email and password for a new account
+    if item_id in TOOLKIT_CREDITS:
+        forced = "renew"   # a credit pack goes on an account that exists: only its username
     if forced in ("new", "renew"):
         # asked again as a new account / a renewal: no New/Renewal question (22 Nov 2026)
         await context.bot.send_message(chat_id=user_id, text=_begin_generic_fields(customer_data, item_id, forced),
@@ -32244,8 +32390,8 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
         info = {k: v for k, v in detail_entry.items() if k not in ("id", "account_type", "with_plan", "with_unit")}
         info["account_type"] = detail_entry.get("account_type", "new")
         if iid in TOOLKIT_ITEMS:
-            info["account_type"] = "new"
-            if validate_toolkit_details(info):
+            info, _why = toolkit_clean_info(iid, info)
+            if not info or await toolkit_username_problem(iid, info):
                 continue   # bad details (the page checks them too): the customer is asked after payment
         db_set_fulfilment_info(fid, info)
         # Mark awaiting_delivery so process_next_in_queue skips re-asking
@@ -32290,8 +32436,10 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
                         await context.bot.send_message(
                             chat_id=ADMIN_CHAT_ID,
                             text=(f"🩺 {item_name} — Order #{order_id} (awaiting payment)\n"
-                                  f"Username: {info.get('username','')} · Email: {info.get('email','')}\n\n"
-                                  "The account is registered on the Medical Toolkit and sent by itself once you "
+                                  + ("Existing account" if info.get("account_type") == "renew" else "New account")
+                                  + f": {info.get('username','')}"
+                                  + (f" · Email: {info.get('email','')}" if info.get("email") else "") + "\n\n"
+                                  "It is applied on the Medical Toolkit and the customer told by itself once you "
                                   "approve the payment."))
                     except Exception:
                         logger.exception("Failed to send pre-payment Medical Toolkit notice to admin")
