@@ -38,9 +38,8 @@ function wtIc(n,cls){
   return WT_FILLED[n]?'<svg'+c+'>'+WT_FILLED[n]+'</svg>'
     :'<svg'+c+' fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(WT_PATHS[n]||'')+'</svg>';
 }
-function wtMark(){
-  return '<svg class="wt-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="9" fill="currentColor"/>'
-    +'<path d="M13 8.5h6v4.5h4.5v6H19v4.5h-6V19H8.5v-6H13z" fill="#073b2f"/></svg>';
+function wtMark(){   // the logo (owner, 7 Dec 2026): a cross with a doctor cut out of it, stethoscope round the neck
+  return '<svg class="wt-mark" viewBox="20 20 160 160" aria-hidden="true" focusable="false"><path d="M86 24H114Q134 24 134 44V56Q134 66 144 66H156Q176 66 176 86V114Q176 134 156 134H144Q134 134 134 144V156Q134 176 114 176H86Q66 176 66 156V144Q66 134 56 134H44Q24 134 24 114V86Q24 66 44 66H56Q66 66 66 56V44Q66 24 86 24Z" fill="currentColor"/><g transform="translate(100 100) scale(.8) translate(-100 -95.500)"><path d="M65 132V110C65 92 77 81 93 81H107C123 81 135 92 135 110V132A9 9 0 0 1 126 141H74A9 9 0 0 1 65 132Z" fill="#073b2f"/><g transform="translate(100 76) scale(0.8) translate(-100 -76)"><path d="M96 72C88 74 84 80 84 88V93M116 93V88C116 80 112 74 104 72" fill="none" stroke="#073b2f" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><path d="M96 72C88 74 84 80 84 88V93M116 93V88C116 80 112 74 104 72M84 93V101M116 93V104" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><path d="M84 100C77 103 75 109 77.500 116M84 100C91 103 93 109 90.500 116" fill="none" stroke="currentColor" stroke-width="3.400" stroke-linecap="round"/><circle cx="78" cy="117.500" r="3.400" fill="currentColor"/><circle cx="90" cy="117.500" r="3.400" fill="currentColor"/><circle cx="116" cy="111" r="5.500" fill="none" stroke="currentColor" stroke-width="4.500"/></g><circle cx="100" cy="66.500" r="16.500" fill="#073b2f"/></g></svg>';
 }
 function wtEsc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function wtEl(html){ const w=document.createElement('div'); w.innerHTML=html.trim(); return w.firstElementChild; }
