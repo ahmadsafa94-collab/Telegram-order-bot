@@ -14551,6 +14551,20 @@ def _web_rate_cleanup() -> None:
 _WEB_IP_LOGGED: dict = {}
 
 
+def _web_mask_ip(ip) -> str:
+    """An address for a log line: the first two parts of an IPv4 (1.2.x.x), the /48 of an IPv6; anything else as is
+    when it isn't an address ("absent", "-", "?")."""
+    import ipaddress
+    text = str(ip or "")[:64]
+    try:
+        addr = ipaddress.ip_address(text.strip())
+    except ValueError:
+        return text if not re.search(r"\d", text) else "(not an address)"
+    if addr.version == 4:
+        return ".".join(str(addr).split(".")[:2]) + ".x.x"
+    return str(ipaddress.ip_network(f"{addr}/48", strict=False).network_address) + "/48"
+
+
 def _web_client_ip(request) -> str:
     """The client's address for the per-IP limits. Railway's edge sets X-Real-IP to the client's remote IP
     (docs.railway.com, Networking > Specs & Limits, checked 2 Dec 2026), so that header is used by default
@@ -14581,10 +14595,11 @@ def _web_client_ip(request) -> str:
     if not _WEB_IP_LOGGED:
         _WEB_IP_LOGGED["done"] = True
         xff = _values("X-Forwarded-For")
+        # final review (7 Dec 2026): a visitor's whole address never reaches the logs, only its network part
         logger.info("web: client IP %s taken from %s (WEB_CLIENT_IP_HEADER=%s; X-Real-IP %s, X-Forwarded-For has %d "
-                    "entr%s, right-most %s, peer %s)", ip, used, wanted,
-                    (request.headers.get("X-Real-IP") or "absent")[:64], len(xff), "y" if len(xff) == 1 else "ies",
-                    (xff[-1] if xff else "-")[:64], (request.remote or "?")[:64])
+                    "entr%s, right-most %s, peer %s)", _web_mask_ip(ip), used, wanted,
+                    _web_mask_ip(request.headers.get("X-Real-IP") or "absent"), len(xff), "y" if len(xff) == 1 else "ies",
+                    _web_mask_ip(xff[-1] if xff else "-"), _web_mask_ip(request.remote or "?"))
     return ip
 
 
@@ -16244,10 +16259,12 @@ async def http_web_api(request):
 # - Orders, paid orders, revenue and products ordered come from the orders table (source='web'), with the same paid
 #   filter and day as the sales report and the daily Excel.
 # Events wait in memory and are written every 30 s (web_stats_job), off the event loop; a failure is logged once and
-# never touches a page, a login or an order. Visitor rows go after 35 days, daily counts after 13 months.
+# never touches a page, a login or an order. Visitor rows go after 2 days, daily counts after 13 months.
 # ------------------------------------------------------------------
 
-WEB_STATS_VISITOR_DAYS = 35
+WEB_STATS_VISITOR_DAYS = 2           # final review (7 Dec 2026): hashes only as long as a day needs them
+WEB_STATS_MAX_VISITORS = 20000       # new visitors a day; beyond it page views only (a flood can't grow the table)
+WEB_STATS_MAX_SITES = 200            # "other site" domains a day; beyond it they count as "other"
 WEB_STATS_DAILY_DAYS = 400          # ≈ 13 months
 WEB_STATS_EVENTS_PER_CLIENT = 120   # per 10 minutes, per client IP
 WEB_STATS_MAX_BODY = 1024
@@ -16263,7 +16280,7 @@ _WEB_STATS_LOCK = _web_stats_threading.Lock()
 _WEB_STATS_BOT_RE = re.compile(
     r"(?<!cu)bot\b|bot/|bot;|robot|crawl|spider|slurp|monitor|preview|curl|wget|python|httpx|aiohttp|go-http|java/|okhttp|"
     r"headless|phantom|lighthouse|pingdom|uptime|scanner|facebookexternalhit|facebot|whatsapp|embedly|quora link|"
-    r"pinterest|vkshare|validator|node-fetch|axios|libwww|httpclient|scrapy|semrush|ahrefs|mj12|petalbot|bytespider|"
+    r"vkshare|validator|node-fetch|axios|libwww|httpclient|scrapy|semrush|ahrefs|mj12|petalbot|bytespider|"
     r"gptbot|ccbot|perplexity|google-inspectiontool|mediapartners|adsbot|feedfetcher|apis-google|postman|insomnia", re.I)
 # link previews of a shared link (the app fetching the page to draw its card): a "link shared" signal, not a visitor
 _WEB_STATS_PREVIEWS = (("whatsapp", re.compile(r"whatsapp", re.I)), ("telegram", re.compile(r"telegrambot", re.I)),
@@ -16330,7 +16347,7 @@ def web_stats_device(ua, touch: bool = False) -> str:
 
 def web_stats_browser(ua) -> str:
     ua = str(ua or "")
-    for name, rx in (("in-app", r"FBAN|FBAV|FB_IAB|Instagram|Telegram-Android|Line/|Snapchat"), ("edge", r"Edg(e|A|iOS)?/"),
+    for name, rx in (("in-app", r"FBAN|FBAV|FB_IAB|Instagram|Telegram-Android|Line/|Snapchat|Pinterest"), ("edge", r"Edg(e|A|iOS)?/"),
                      ("opera", r"OPR/|Opera"), ("samsung", r"SamsungBrowser"), ("firefox", r"Firefox/|FxiOS"),
                      ("chrome", r"Chrome/|CriOS"), ("safari", r"Safari/")):
         if re.search(rx, ua):
@@ -16383,9 +16400,34 @@ def _web_stats_put(item: tuple) -> None:
         pass
 
 
+# Server-side counts (final review, 7 Dec 2026): a fixed set of keys in their own Counter, never in the event queue, so
+# a flood of bot / preview / scanner requests can't push out real visitors' events nor add new keys.
+_WEB_STATS_COUNT_KEYS = {"bot": {"script", "page", "scan"}, "preview": {n for n, _ in _WEB_STATS_PREVIEWS},
+                         "signup": {"email", "google", "telegram"},
+                         "login": {"password", "google", "telegram", "handoff"}}
+_WEB_STATS_COUNTS: "collections.Counter" = collections.Counter()
+_WEB_STATS_COUNTS_LOCK = _web_stats_threading.Lock()
+
+
 def web_stats_count(metric: str, key: str = "") -> None:
     """One more of a server-side event today (signup / login by method, bot, preview): in memory, written by the job."""
-    _web_stats_put(("count", _web_stats_day(), metric, str(key or "")[:60]))
+    if key not in _WEB_STATS_COUNT_KEYS.get(metric, ()):
+        return
+    with _WEB_STATS_COUNTS_LOCK:
+        _WEB_STATS_COUNTS[(_web_stats_day(), metric, key)] += 1
+
+
+def _web_stats_rate_key(ip: str) -> str:
+    """Whose events the per-client limit counts: an IPv4 address, or the /64 of an IPv6 one (one home or phone has a
+    whole /64, so per address it could send without limit)."""
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(str(ip or "").strip())
+    except ValueError:
+        return str(ip or "")[:64]
+    if addr.version == 6:
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
 
 
 def web_stats_request_seen(request, path_kind: str = "page") -> None:
@@ -16416,7 +16458,7 @@ async def web_stats_beacon(request):
                                  headers={"Cache-Control": "no-store", "Vary": "Origin"})
     done = web.Response(status=204, headers={"Cache-Control": "no-store"})
     ip = _web_client_ip(request)
-    if not _web_rate(f"ev:{ip}", WEB_STATS_EVENTS_PER_CLIENT, 600):
+    if not _web_rate(f"ev:{_web_stats_rate_key(ip)}", WEB_STATS_EVENTS_PER_CLIENT, 600):
         return done
     data = await _web_body(request, WEB_STATS_MAX_BODY)
     try:
@@ -16443,7 +16485,7 @@ async def web_stats_beacon(request):
                 key = ""
             elif event in ("checkout", "pay"):
                 key = ""
-            _web_stats_put(("step", day, vhash, event, key))
+            _web_stats_put(("step", day, vhash, event, key, web_stats_device(ua, bool(data.get("tp")))))
     except Exception:
         _web_stats_log_once("web stats: an event was not taken")
     return done
@@ -16479,8 +16521,10 @@ def web_stats_prune(today: str = None) -> None:
 
 
 def web_stats_flush() -> int:
-    """Writes the waiting events in one transaction (thread-safe; the job runs it off the event loop). Returns how many
-    were written. Never raises."""
+    """Writes the waiting events and counts in one transaction (thread-safe; the job runs it off the event loop), then
+    prunes once a day (on its own: a failed prune never loses events). Returns how many were written. Never raises.
+    Caps (final review, 7 Dec 2026): WEB_STATS_MAX_VISITORS new visitors a day (then page views only),
+    WEB_STATS_MAX_SITES "other site" domains a day (then "other"); products are only real category / item ids."""
     with _WEB_STATS_LOCK:
         items = []
         while _WEB_STATS_QUEUE:
@@ -16488,57 +16532,93 @@ def web_stats_flush() -> int:
                 items.append(_WEB_STATS_QUEUE.popleft())
             except IndexError:
                 break
-        try:
-            if _WEB_STATS_STATE["pruned"] != _web_stats_day():
-                web_stats_prune()
-            if not items:
-                return 0
-            add = collections.Counter()
-            conn = sqlite3.connect(DB_PATH, timeout=5)
+        with _WEB_STATS_COUNTS_LOCK:
+            counts = dict(_WEB_STATS_COUNTS)
+            _WEB_STATS_COUNTS.clear()
+        written = 0
+        if items or counts:
             try:
-                for item in items:
-                    kind, day = item[0], item[1]
-                    if kind == "count":
-                        add[(day, item[2], item[3])] += 1
-                    elif kind == "pv":
-                        _, _, vhash, device, browser, bucket, domain = item
-                        add[(day, "pageviews", "")] += 1
-                        if vhash is None:
-                            add[(day, "pageviews_private", "")] += 1
-                            continue
-                        cur = conn.execute("INSERT OR IGNORE INTO web_stats_visitors (day, vhash, first_source, device) "
-                                           "VALUES (?, ?, ?, ?)", (day, vhash, bucket, device))
-                        if cur.rowcount == 1:
-                            for metric, key in (("visitors", ""), ("device", device), ("browser", browser),
-                                                ("source", bucket)):
-                                add[(day, metric, key)] += 1
-                            if bucket == "site" and domain:
-                                add[(day, "source_site", domain)] += 1
-                    elif kind == "step":
-                        _, _, vhash, step, key = item
-                        if key:
-                            add[(day, step, key)] += 1   # products viewed / added (events)
-                        bit = WEB_STATS_STEPS.get(step)
-                        if vhash and bit and conn.execute(
-                                "UPDATE web_stats_visitors SET steps = steps | ? WHERE day = ? AND vhash = ? "
+                written = _web_stats_write(items, counts)
+            except Exception:
+                _web_stats_log_once("web stats: writing the counts failed (they are dropped; the site is not affected)")
+        if _WEB_STATS_STATE["pruned"] != _web_stats_day():
+            try:
+                web_stats_prune()
+            except Exception:
+                _web_stats_log_once("web stats: pruning failed (tried again at the next write)")
+        return written
+
+
+def _web_stats_write(items: list, counts: dict) -> int:
+    add = collections.Counter(counts)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    visitors, sites = {}, {}   # per day: visitor rows so far; the "other site" keys already there
+
+    def room(day):   # can one more visitor row be made today?
+        if day not in visitors:
+            visitors[day] = conn.execute("SELECT COUNT(*) FROM web_stats_visitors WHERE day = ?", (day,)).fetchone()[0]
+        return visitors[day] < WEB_STATS_MAX_VISITORS
+
+    def site_key(day, domain):
+        if day not in sites:
+            sites[day] = {k for (k,) in conn.execute(
+                "SELECT key FROM web_stats_daily WHERE day = ? AND metric = 'source_site'", (day,))}
+        if domain not in sites[day]:
+            if len(sites[day]) >= WEB_STATS_MAX_SITES:
+                return "other"
+            sites[day].add(domain)
+        return domain
+    try:
+        for item in items:
+            kind, day = item[0], item[1]
+            if kind == "pv":
+                _, _, vhash, device, browser, bucket, domain = item
+                add[(day, "pageviews", "")] += 1
+                if vhash is None:
+                    add[(day, "pageviews_private", "")] += 1
+                    continue
+                if not room(day):
+                    if not conn.execute("SELECT 1 FROM web_stats_visitors WHERE day = ? AND vhash = ?",
+                                        (day, vhash)).fetchone():
+                        add[(day, "pageviews_over_cap", "")] += 1
+                    continue
+                cur = conn.execute("INSERT OR IGNORE INTO web_stats_visitors (day, vhash, first_source, device) "
+                                   "VALUES (?, ?, ?, ?)", (day, vhash, bucket, device))
+                if cur.rowcount == 1:
+                    visitors[day] += 1
+                    for metric, key in (("visitors", ""), ("device", device), ("browser", browser), ("source", bucket)):
+                        add[(day, metric, key)] += 1
+                    if bucket == "site" and domain:
+                        add[(day, "source_site", site_key(day, domain))] += 1
+            elif kind == "step":
+                _, _, vhash, step, key, device = item
+                if key:
+                    add[(day, step, key)] += 1   # products viewed / added (events; keys checked when taken)
+                bit = WEB_STATS_STEPS.get(step)
+                if not (vhash and bit):
+                    continue
+                # a page opened before the secret changed (a restart, midnight) has no row under today's hash: its
+                # step still counts, on a row made without counting a new visitor (first_source empty)
+                if room(day) and conn.execute(
+                        "INSERT OR IGNORE INTO web_stats_visitors (day, vhash, first_source, device) VALUES (?, ?, NULL, ?)",
+                        (day, vhash, device)).rowcount == 1:
+                    visitors[day] += 1
+                if conn.execute("UPDATE web_stats_visitors SET steps = steps | ? WHERE day = ? AND vhash = ? "
                                 "AND (steps & ?) = 0", (bit, day, vhash, bit)).rowcount == 1:
-                            add[(day, "step", step)] += 1   # people who did it (once a day each)
-                conn.executemany(
-                    "INSERT INTO web_stats_daily (day, metric, key, count) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT (day, metric, key) DO UPDATE SET count = count + excluded.count",
-                    [(d, m, k, n) for (d, m, k), n in add.items()])
-                conn.commit()
-            finally:
-                conn.close()
-            return len(items)
-        except Exception:
-            _web_stats_log_once("web stats: writing the counts failed (they are dropped; the site is not affected)")
-            return 0
+                    add[(day, "step", step)] += 1   # people who did it (once a day each)
+        conn.executemany(
+            "INSERT INTO web_stats_daily (day, metric, key, count) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (day, metric, key) DO UPDATE SET count = count + excluded.count",
+            [(d, m, k, n) for (d, m, k), n in add.items()])
+        conn.commit()
+    finally:
+        conn.close()
+    return len(items) + sum(counts.values())
 
 
 async def web_stats_job(context) -> None:
     """Every 30 s: the waiting website events written off the event loop."""
-    if not _WEB_STATS_QUEUE and _WEB_STATS_STATE["pruned"] == _web_stats_day():
+    if not _WEB_STATS_QUEUE and not _WEB_STATS_COUNTS and _WEB_STATS_STATE["pruned"] == _web_stats_day():
         return
     try:
         await asyncio.get_running_loop().run_in_executor(None, web_stats_flush)
@@ -16604,23 +16684,27 @@ def web_stats_text(period: str = "today", today: str = None) -> str:
     lines.append(f"👥 Visitors: {visitors}" + (" (each counted once a day)" if first != last else ""))
     lines.append(f"📄 Page views: {views}" + (f" ({m('pageviews_private')['']} with Do Not Track, not in visitors)"
                                              if m("pageviews_private")[""] else ""))
+    if m("pageviews_over_cap")[""]:
+        lines.append(f"⚠️ {m('pageviews_over_cap')['']} page views from new visitors after the day's cap of "
+                     f"{WEB_STATS_MAX_VISITORS:,} visitors (not in visitors)")
     dev = m("device")
     if visitors:
         lines.append(f"📱 Phone {_web_stats_pct(dev['phone'], visitors)} · 💻 Computer "
                      f"{_web_stats_pct(dev['computer'], visitors)}" +
                      (f" · Tablet {_web_stats_pct(dev['tablet'], visitors)}" if dev["tablet"] else ""))
     steps = m("step")
-    lines += ["", "🛒 Funnel (% of visitors)"]
+    lines += ["", "🛒 Visitors who (% of visitors)"]
     for title, n in (("Viewed a product", steps["view"]), ("Added to cart", steps["cart"]),
-                     ("Reached checkout", steps["checkout"]), ("Reached payment", steps["pay"]),
-                     ("Placed an order", d["orders"]), ("Paid", d["paid"])):
+                     ("Reached checkout", steps["checkout"]), ("Reached payment", steps["pay"])):
         lines.append(f"{title}: {n} ({_web_stats_pct(n, visitors)})")
+    # orders are counted from the orders table, not per visitor (Do Not Track visitors' orders are in them): their own
+    # lines, never a % of visitors (final review, 7 Dec 2026)
+    lines += ["", f"🧾 Orders placed: {d['orders']} · paid: {d['paid']} · revenue: {CURRENCY}{d['revenue']:.2f}"]
     methods = lambda c: ", ".join(f"{dict(email='email', password='password', google='Google', telegram='Telegram', handoff='from the Mini App').get(k, k)} {n}"
                                   for k, n in c.most_common())
     signups, logins = m("signup"), m("login")
     lines += ["", f"🆕 Sign-ups: {sum(signups.values())}" + (f" ({methods(signups)})" if signups else ""),
               f"🔑 Logins: {sum(logins.values())}" + (f" ({methods(logins)})" if logins else "")]
-    lines += ["", f"💰 Website orders: {d['orders']} · paid: {d['paid']} · revenue: {CURRENCY}{d['revenue']:.2f}"]
     viewed = m("view").most_common(5)
     lines += ["", "👀 Most viewed: " + (", ".join(f"{_WEB_STATS_CATS.get(k, k)} {n}" for k, n in viewed) or "–")]
     ordered = d["ordered"].most_common(5)
