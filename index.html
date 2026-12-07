@@ -4703,7 +4703,7 @@ function makeToolkitBlock(id,name,price,idx){
   const lbl=(typeof idx==='number'&&idx>0&&idx<900)?` #${idx+1}`:'';
   const toggle=credits?'':`<div class="toggle"><button class="tbtn active" onclick="setType(this,'new','${id}','${idx}')">🆕 New account</button><button class="tbtn" onclick="setType(this,'renew','${id}','${idx}')">🔄 Existing account</button></div>`;
   const note=credits?'✅ The credits are added to your Medical Toolkit account after the payment is approved.'
-    :'✅ Set up on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved. Existing account: the same plan is added after its end date; a different plan starts right away.';
+    :'✅ Set up on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved. Existing account: the same plan is added after its end date; a higher plan that ends later starts right away (a lower one can't be bought while a plan runs).';
   w.innerHTML=`<div class="dheader"><div class="ri"><div class="rn">${escHtml(String(name))}${lbl}</div></div><div class="ptag">$${price}</div>`+
     `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>${toggle}`+
     `<div id="ff-${id}-${idx}">${credits?tkRenewFlds(id,idx):tkNewFlds(id,idx)}</div>`+
