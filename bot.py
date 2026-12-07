@@ -16009,9 +16009,12 @@ def _web_tg_nonce_required() -> bool:
     return (os.environ.get("TELEGRAM_LOGIN_REQUIRE_NONCE") or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-async def _telegram_identity(code: str, verifier: str, nonce: str) -> dict:
-    """The verified claims for a Telegram authorization code (token endpoint with Basic auth + ID token checks)."""
+async def _telegram_identity(code: str, verifier: str, nonce: str, redirect: str = None) -> dict:
+    """The verified claims for a Telegram authorization code (token endpoint with Basic auth + ID token checks).
+    redirect: the admin panel's own callback address (G1); the website's by default."""
     cfg = _telegram_login_cfg()
+    if redirect:
+        cfg["redirect"] = redirect
     basic = base64.b64encode(f"{cfg['client_id']}:{cfg['secret']}".encode()).decode("ascii")
     r = await _oidc_http("POST", cfg["token"], headers={"Accept": "application/json", "Authorization": "Basic " + basic},
                          data={"grant_type": "authorization_code", "code": code, "redirect_uri": cfg["redirect"],
@@ -20675,8 +20678,23 @@ def _request_token(request) -> str:
 
 
 def _verify_request_user(request):
-    """_verify_mini_app_token for a legacy /api/* request: ?uid= with the token from _request_token."""
-    return _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
+    """_verify_mini_app_token for a legacy /api/* request: ?uid= with the token from _request_token.
+    G1 (7 Dec 2026): while 🔒 Lock Telegram admin is on, the admin's Mini App token is refused (an admin surface opened
+    from Telegram); the admin panel itself never comes through here."""
+    user_id = _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
+    if user_id and user_id == ADMIN_CHAT_ID and _tg_admin_locked():
+        return None
+    return user_id
+
+
+def _tg_admin_locked() -> bool:
+    """🔒 Lock Telegram admin (the admin panel's switch, G1); False when the panel is off or can't be read."""
+    try:
+        import admin_panel
+        return admin_panel.S is not None and admin_panel.tg_admin_locked()
+    except Exception:
+        logger.exception("panel: lock check failed; treated as unlocked")
+        return False
 
 
 def _effective_preview_coworker_id(request, user_id: int):
@@ -20763,6 +20781,10 @@ def _admin_shop_request(request):
     headers = _post_cors_headers()
     if _is_web_session_request(request):   # 🌐 a web session is never the admin, whoever it belongs to
         return None, web.json_response({"ok": False, "error": "Admin only"}, status=403, headers=headers)
+    if _tg_admin_locked() and _verify_mini_app_token(request.query.get("uid", ""), _request_token(request)) == \
+            ADMIN_CHAT_ID:   # G1: 🔒 Lock Telegram admin
+        import admin_panel
+        return None, web.json_response({"ok": False, "error": admin_panel.LOCK_TEXT}, status=423, headers=headers)
     user_id = _verify_request_user(request)
     if not user_id:
         return None, web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
@@ -24310,8 +24332,9 @@ def build_api_app(application):
 
     # Larger body limit than aiohttp's 1 MB default: /api/submit_receipt
     # carries up to 5 base64 receipts of 10 MB each.
+    import admin_panel   # 🔐 the owner's admin panel (G): its own host, outermost middleware, off by default
     api_app = web.Application(client_max_size=70 * 1024 * 1024,
-                              middlewares=[_web_404_middleware(), _legacy_api_middleware()])
+                              middlewares=[admin_panel.middleware(), _web_404_middleware(), _legacy_api_middleware()])
     # The reply-bot endpoints need the bot itself (to post receipts and run
     # the approval flow).
     api_app["application"] = application
@@ -24451,6 +24474,7 @@ def build_api_app(application):
     api_app.router.add_route("*", "/favicon.ico", http_site_favicon)   # browsers ask for it by themselves (6 Dec 2026)
     api_app.router.add_route("*", "/robots.txt", http_site_robots)      # web audit C: the website's host only
     api_app.router.add_route("*", "/sitemap.xml", http_site_sitemap)
+    admin_panel.install(api_app, sys.modules[__name__])   # /admin* (admin host only) and /api/panel/* (bots' keys)
     return api_app
 
 
@@ -34228,6 +34252,10 @@ def main():
     # every other handler; block=False so it never delays them.
     # Edited messages are ignored (26 Nov 2026): handlers read update.message, which is None for an edit, so editing a
     # picture's caption crashed with "'NoneType' object has no attribute 'photo'" and editing a text re-ran it or failed.
+    # 🔒 Lock Telegram admin (G1): while the admin panel's switch is on, the admin's own updates stop here.
+    import admin_panel
+    app.add_handler(CallbackQueryHandler(admin_panel.tg_revoke_all_callback, pattern=r"^apanel:revoke_all$"), group=-3)
+    app.add_handler(TypeHandler(Update, admin_panel.tg_lock_gate), group=-3)
     app.add_handler(TypeHandler(Update, ignore_edited_message), group=-2)
     app.add_handler(TypeHandler(Update, log_customer_update, block=False), group=-1)
 

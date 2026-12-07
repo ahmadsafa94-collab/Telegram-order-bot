@@ -5,3 +5,11 @@ anthropic==0.40.0
 openpyxl==3.1.5
 cryptography==51.0.1
 msoffcrypto-tool==5.4.2
+# 🔐 admin panel (G1, 7 Dec 2026): passkeys (py_webauthn by Duo Labs, with its dependencies pinned) and the QR code of
+# the authenticator app's set-up; TOTP itself is a few lines of RFC 6238 in admin_panel.py
+webauthn==3.0.1
+cbor2==6.3.0
+pyOpenSSL==26.5.1
+pyasn1==0.6.5
+pyasn1-modules==0.4.2
+segno==1.6.6
