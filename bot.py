@@ -28849,6 +28849,30 @@ def toolkit_new_usernames(order_id: int) -> set:
     return out
 
 
+def toolkit_waits_for_new(order_id: int, fulfilment_id: int, item_id: str, info: dict):
+    """A plan or credit pack for an account a new-account unit of the same order is to make: the title of that unit
+    while it hasn't made it yet (the username isn't checked for these before payment, so until then it may be someone
+    else's account), else None."""
+    username = str((info or {}).get("username") or "").strip().lower()
+    if not username or toolkit_account_type(item_id, info or {}) != "renew":
+        return None
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT id, item_id, info_json FROM fulfilment WHERE order_id = ? AND id != ?",
+                        (order_id, fulfilment_id)).fetchall()
+    conn.close()
+    for fid, iid, raw in rows:
+        try:
+            other = json.loads(raw) if raw else {}
+        except ValueError:
+            continue
+        if iid in TOOLKIT_PLANS and isinstance(other, dict) and other.get("account_type") == "new" \
+                and str(other.get("username") or "").strip().lower() == username:
+            made = (db_get_meta(f"toolkit_registered:{fid}") or "").split("|", 1)[0].strip().lower()
+            if made != username:
+                return fid_title(fid, iid)
+    return None
+
+
 async def toolkit_username_problem(item_id: str, info: dict, new_in_order=()):
     """Asked before payment / when details are given (best effort, a few seconds; None when the Toolkit can't be
     asked): a new account's username and email must be free; for an existing account the username must exist and the
@@ -28951,14 +28975,24 @@ async def _toolkit_register_and_deliver(context, fulfilment_id: int, by_admin: b
     order_row = db_get_order(order_id)
     if not order_row or order_row[5] not in ("paid", "delivered"):
         return False
-    if not by_admin:
-        if db_get_meta(f"toolkit_tried:{fulfilment_id}"):
-            return False
-        db_set_meta(f"toolkit_tried:{fulfilment_id}", datetime.utcnow().isoformat(timespec="seconds"))
     try:
         info = json.loads(info_json) if info_json else {}
     except ValueError:
         info = {}
+    waits = toolkit_waits_for_new(order_id, fulfilment_id, item_id, info if isinstance(info, dict) else {})
+    if waits:
+        # Tried again after that unit is made (_toolkit_run_ready runs after each delivery of this order).
+        logger.info("toolkit: order #%s unit %s waits for %s to make its account", order_id, fulfilment_id, waits)
+        if by_admin and ADMIN_CHAT_ID:
+            await context.bot.send_message(
+                chat_id=ADMIN_CHAT_ID,
+                text=(f"⏳ Order #{order_id}: {fid_title(fulfilment_id, item_id)} is for the new account of {waits}, "
+                      "which isn't registered yet. Register that one first; this one follows by itself."))
+        return False
+    if not by_admin:
+        if db_get_meta(f"toolkit_tried:{fulfilment_id}"):
+            return False
+        db_set_meta(f"toolkit_tried:{fulfilment_id}", datetime.utcnow().isoformat(timespec="seconds"))
     name = fid_title(fulfilment_id, item_id)
     problem = validate_toolkit_details(info, item_id) if info else "the customer's details are missing"
     error = (problem or "").rstrip(".")
@@ -32468,15 +32502,25 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
             )
     conn.close()
 
-    tk_new = {str(e.get("username") or "").strip().lower() for _, i, e in matched
-              if i in TOOLKIT_PLANS and e.get("account_type", "new") == "new"}
+    # New Toolkit accounts in this order: a plan or credit pack for one of them is stored only when that new
+    # account's own details passed (else both are asked after payment), and is delivered after it is made.
+    tk_wanted, tk_new = set(), set()
+    for _, i, e in matched:
+        if i in TOOLKIT_PLANS and e.get("account_type", "new") == "new":
+            info_new, _why = toolkit_clean_info(i, {**{k: v for k, v in e.items() if k not in (
+                "id", "with_plan", "with_unit")}, "account_type": "new"})
+            name_new = str(e.get("username") or "").strip().lower()
+            tk_wanted.add(name_new)
+            if info_new and not await toolkit_username_problem(i, info_new):
+                tk_new.add(name_new)
     for fid, iid, detail_entry in matched:
         info = {k: v for k, v in detail_entry.items() if k not in ("id", "account_type", "with_plan", "with_unit")}
         info["account_type"] = detail_entry.get("account_type", "new")
         if iid in TOOLKIT_ITEMS:
             info, _why = toolkit_clean_info(iid, info)
-            if not info or await toolkit_username_problem(iid, info, tk_new - (
-                    {info["username"]} if info.get("account_type") == "new" else set())):
+            renew_for_new = bool(info) and info.get("account_type") == "renew" and info["username"] in tk_wanted
+            if not info or (renew_for_new and info["username"] not in tk_new) or (
+                    not renew_for_new and await toolkit_username_problem(iid, info)):
                 continue   # bad details (the page checks them too): the customer is asked after payment
         db_set_fulfilment_info(fid, info)
         # Mark awaiting_delivery so process_next_in_queue skips re-asking
