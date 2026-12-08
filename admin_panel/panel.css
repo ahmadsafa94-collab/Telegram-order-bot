@@ -191,3 +191,8 @@ textarea:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 4px rgba(15,
 .chip.st-paid,.chip.st-delivered,.chip.st-resolved{background:var(--em-soft);border-color:#bfdccd}
 .chip.st-rejected,.chip.st-missing{background:var(--red-soft);border-color:#f1c4bf}
 .busyline{font-size:13px;color:var(--mid)}
+/* work → utdreg (phase 1c, part C) */
+select{min-height:46px;border:1.5px solid var(--line2);border-radius:12px;padding:0 12px;font:inherit;font-size:16px;background:#fff;color:var(--ink);max-width:100%}
+select:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 4px rgba(15,107,79,.15)}
+.chip.st-running{background:#fff8e6;border-color:#f0c36a}
+.ureveal{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;overflow-wrap:anywhere}

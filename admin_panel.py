@@ -1109,7 +1109,7 @@ async def http_api(request):
             return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
     elif not S._web_rate(f"apanel:anon:{ip}", 120, 60):
         return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
-    if name.startswith(("shop/", "chat/")):
+    if name.startswith(("shop/", "chat/", "utd/")):
         # the shop actions (phase 1c) answer the owner himself: what this very task sends him isn't an inbox item
         mark_from_owner(True)
     try:
@@ -1817,7 +1817,8 @@ async def http_panel_inbox(request):
             continue
         media = it.get("media") if it.get("media") in ("photo", "document", "video", "voice", "audio", "album") else None
         buttons = it.get("buttons") if isinstance(it.get("buttons"), list) else []
-        ref = it.get("ref") if bot == "chatbot" and isinstance(it.get("ref"), str) and _CB_REF_RE.fullmatch(it["ref"]) else None
+        ref = it.get("ref") if isinstance(it.get("ref"), str) and (
+            (bot == "chatbot" and _CB_REF_RE.fullmatch(it["ref"])) or (bot == "utdreg" and _UTD_REF_RE.fullmatch(it["ref"]))) else None
         if inbox_add(bot, str(it.get("text") or ""), buttons, media, None, None, str(it["id"]), it.get("kind"),
                      it.get("at"), ref=ref, read=it.get("read") is True):
             stored += 1
@@ -1826,6 +1827,8 @@ async def http_panel_inbox(request):
 
 # part B: what a chatbot alert is about (a Telegram chat, a website chat, a paid-order confirmation)
 _CB_REF_RE = re.compile(r"cbchat:\d{1,15}|cbweb:\d{1,15}|cborder:[0-9a-f]{12}")
+# part C: what an @Utdreg_bot message is about (from its first button: a renewal, a registration, a 🆘 report, an order)
+_UTD_REF_RE = re.compile(r"(?:renewal|registration|problem|utdorder):\d{1,9}")
 
 
 def _inbox_row(r: dict) -> dict:
@@ -1924,7 +1927,12 @@ async def _tg_image(request, file_id: str):
         raise PanelError(502, "Telegram didn't give the picture. Open it in Telegram.", "unavailable")
     if (tg_file.file_size or 0) > 10 * 1024 * 1024:
         raise PanelError(413, "The picture is too large to show here.", "too_large")
-    data = bytes(await tg_file.download_as_bytearray())
+    return _image_response(bytes(await tg_file.download_as_bytearray()))
+
+
+def _image_response(data: bytes):
+    """A picture's bytes as the answer: its type sniffed (png / webp, else jpeg), never cached."""
+    from aiohttp import web
     kind = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
     return web.Response(body=data, content_type=kind, headers={"Cache-Control": "no-store", "X-Content-Type-Options":
                                                                 "nosniff"})
@@ -1939,6 +1947,7 @@ async def _tg_image(request, file_id: str):
 # carries "idem" (made when its form opens): a repeat of the same one gets the first answer, nothing is done twice.
 SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
 CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
+UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
 MAX_TEXT = 3500
@@ -1949,8 +1958,9 @@ HIDDEN = "•••••• (hidden)"
 
 
 def shop_actions_on() -> set:
-    """The actions switched on: the shop's (part A) and the support chatbot's (CHAT_ACTIONS, part B), one setting."""
-    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS)
+    """The actions switched on: the shop's (part A), the support chatbot's (CHAT_ACTIONS, part B) and @Utdreg_bot's
+    (UTD_ACTIONS, part C), one setting."""
+    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS)
     raw = _env("ADMIN_PANEL_ACTIONS").lower()
     if not raw or raw == "all":
         return every
@@ -2169,7 +2179,7 @@ def _idem_drop(data: dict) -> None:
 async def api_shop_work(request, sess):
     receipts = _orders("status = 'awaiting_confirmation' ORDER BY id LIMIT 100")
     counts = {"receipts": len(receipts), "pending": S.db_pending_order_count(), "tickets": S.db_unresolved_ticket_count(),
-              "messages": S.db_unread_inbox_count(), "chat": _chat_count()}
+              "messages": S.db_unread_inbox_count(), "chat": _chat_count(), "utd": _utd_count()}
     return _j({"ok": True, "counts": counts, "can": _can(), "receipts": receipts})
 
 
@@ -3178,6 +3188,166 @@ async def http_panel_chatbot_state(request):
     _x("INSERT INTO panel_bot_stats (bot, at, json) VALUES ('chatbot_state', ?, ?) ON CONFLICT(bot) DO UPDATE SET "
        "at = excluded.at, json = excluded.json", (time.time(), json.dumps(clean, ensure_ascii=False)))
     return web.json_response({"ok": True})
+
+
+# --- utdreg actions (phase 1c, part C) ---------------------------------------------------------------------------------
+# Work → Utdreg: @Utdreg_bot's renewals and registrations waiting for approval, its pending orders and 🆘 problem reports.
+# The panel calls the bot's own routes (/api/panel/work*, MAP G9) with PANEL_UTDREG_KEY; the bot runs the same cores as
+# its Telegram buttons and tells the owner there too ("🖥 From the panel"). Runs go on in the bot: their questions and
+# results come in Telegram and the Inbox; the page looks again every 8 s while one runs. Switches: "utdapprove"
+# (approve / fail / decline / deliver again), "utdrun" (▶️ run, start / dismiss an order), "utdproblem" (🆘 answers and
+# 👁 the changed password), in ADMIN_PANEL_ACTIONS like the others. A report's changed password exists here only inside
+# the reveal answer (never in the DB, the audit, the idem store or a log).
+UTD_STATE_TIMEOUT = 6
+UTD_ACT_TIMEOUT = 30
+UTD_SHOT_TIMEOUT = 15
+UTD_SHOT_MAX = 6 * 1024 * 1024
+UTD_COUNT_SECONDS = 20
+_UTD_COUNT = {"at": -1e9, "n": 0, "busy": False}
+_UTD_MASKED = ("text", "note", "error", "banner")
+
+
+def _utd_can() -> dict:
+    on = shop_actions_on()
+    return {a: a in on for a in UTD_ACTIONS}
+
+
+class _UtdDown(Exception):
+    def __init__(self, timeout: bool):
+        super().__init__("timeout" if timeout else "down")
+        self.timeout = timeout
+
+
+async def _utd(method: str, path: str, timeout: float, **kw):
+    """A call to @Utdreg_bot (AUTOMATION_API_URL + path) with PANEL_UTDREG_KEY: (status, httpx response). 503 when the
+    link isn't set up; _UtdDown when it doesn't answer (timeout: it may still be doing it)."""
+    url, key = getattr(S, "AUTOMATION_API_URL", "") or "", _env("PANEL_UTDREG_KEY")
+    if not url or len(key) < 16:
+        raise PanelError(503, "@Utdreg_bot isn't connected to the panel (address or key not set).", "unavailable")
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as http:
+            r = await http.request(method, url.rstrip("/") + path, headers={"X-Api-Key": key}, **kw)
+    except httpx.TimeoutException:
+        raise _UtdDown(True)
+    except Exception:
+        raise _UtdDown(False)
+    return r.status_code, r
+
+
+def _utd_json(r) -> dict:
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    return data if isinstance(data, dict) else {}
+
+
+def _utd_mask(obj):
+    """Every text @Utdreg_bot gives is masked like the chat log before the page sees it."""
+    if isinstance(obj, dict):
+        return {k: (S._mask_secrets(v) if k in _UTD_MASKED and isinstance(v, str) else _utd_mask(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_utd_mask(v) for v in obj]
+    return obj
+
+
+DOWN_TEXT = "@Utdreg_bot isn't answering; use Telegram."
+
+
+async def _utd_get(path: str, params: dict) -> dict:
+    try:
+        st, r = await _utd("GET", path, UTD_STATE_TIMEOUT, params=params)
+    except _UtdDown:
+        raise PanelError(503, DOWN_TEXT, "unavailable")
+    data = _utd_json(r)
+    if st != 200 or data.get("ok") is not True:
+        if st == 404 and not data:
+            raise PanelError(503, "@Utdreg_bot's panel actions are off or not deployed yet; use Telegram.", "unavailable")
+        raise PanelError(st if st in (400, 404) else 503, str(data.get("error") or DOWN_TEXT)[:300], "unavailable")
+    return data
+
+
+def _utd_counts(data: dict) -> int:
+    c = data.get("counts") or {}
+    return sum(int(c.get(k) or 0) for k in ("approvals", "orders", "problems"))
+
+
+async def _utd_count_refresh() -> None:
+    try:
+        data = await _utd_get("/api/panel/work", {})
+        _UTD_COUNT["n"] = _utd_counts(data)
+    except Exception:
+        _UTD_COUNT["n"] = 0
+    finally:
+        _UTD_COUNT.update(at=time.monotonic(), busy=False)
+
+
+def _utd_count() -> int:
+    """For the Work badge: what waits in @Utdreg_bot (approvals + orders not started + open 🆘 reports), from a copy at
+    most UTD_COUNT_SECONDS old, refreshed in the background (never delays shop/work; 0 when it doesn't answer)."""
+    if not set(UTD_ACTIONS) & shop_actions_on():
+        return 0
+    if time.monotonic() - _UTD_COUNT["at"] > UTD_COUNT_SECONDS and not _UTD_COUNT["busy"]:
+        try:
+            _UTD_COUNT["busy"] = True
+            asyncio.get_running_loop().create_task(_utd_count_refresh())
+        except RuntimeError:
+            _UTD_COUNT["busy"] = False
+    return _UTD_COUNT["n"]
+
+
+@route("utd/state", "GET")
+async def api_utd_state(request, sess):
+    """Everything Work → Utdreg shows, from @Utdreg_bot (?closed=1 adds the latest closed 🆘 reports)."""
+    if not set(UTD_ACTIONS) & shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    data = await _utd_get("/api/panel/work", {"closed": "1"} if request.query.get("closed") == "1" else {})
+    _UTD_COUNT.update(n=_utd_counts(data), at=time.monotonic())
+    data = _utd_mask(data)
+    data["bot_can"] = data.pop("can", {})
+    return _j({**data, "ok": True, "can": _utd_can()})
+
+
+@route("utd/detail", "GET")
+async def api_utd_detail(request, sess):
+    """?kind=renewal|problem|order&id=: the 📑 Uni / 🗑 lines, asked live by @Utdreg_bot (up to 12 s)."""
+    if not set(UTD_ACTIONS) & shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    kind = request.query.get("kind")
+    if kind not in ("renewal", "problem", "order"):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    try:
+        st, r = await _utd("GET", "/api/panel/work/detail", 15, params={"kind": kind, "id": str(_q_id(request))})
+    except _UtdDown:
+        raise PanelError(503, DOWN_TEXT, "unavailable")
+    data = _utd_json(r)
+    if st != 200 or data.get("ok") is not True:
+        raise PanelError(404 if st == 404 else 503, str(data.get("error") or DOWN_TEXT)[:300], "unavailable")
+    return _j({"ok": True, "text": S._mask_secrets(str(data.get("text") or ""))[:4000]})
+
+
+@route("utd/shot", "GET")
+async def api_utd_shot(request, sess):
+    """?kind=result|request|regresult|problem&id=: a screenshot @Utdreg_bot keeps in Telegram (only it can fetch it)."""
+    if not set(UTD_ACTIONS) & shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    kind = request.query.get("kind")
+    if kind not in ("result", "request", "regresult", "problem"):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    try:
+        st, r = await _utd("GET", "/api/panel/work/shot", UTD_SHOT_TIMEOUT, params={"kind": kind, "id": str(_q_id(request))})
+    except _UtdDown:
+        raise PanelError(503, DOWN_TEXT, "unavailable")
+    if st != 200:
+        raise PanelError(st if st in (404, 413, 415) else 502, str(_utd_json(r).get("error") or "The picture couldn't be loaded.")[:300],
+                         "not_found" if st == 404 else "unavailable")
+    data = r.content
+    if len(data) > UTD_SHOT_MAX:
+        raise PanelError(413, "The picture is too large to show here.", "too_large")
+    if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+        raise PanelError(415, "That file isn't a picture. Open it in Telegram.", "not_image")
+    return _image_response(data)
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------

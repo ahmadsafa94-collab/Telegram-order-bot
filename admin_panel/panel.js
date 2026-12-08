@@ -640,6 +640,11 @@
         gw.addEventListener("click", function () { st.work.order = null; st.work.customer = null; st.work.seg = "chat"; st.tab = "work"; screenReady(); });
         body.appendChild(h("div", { class: "row live" }, [gw]));
       }
+      if (it.bot === "utdreg" && it.ref && /^(renewal|registration|problem|utdorder):\d+$/.test(it.ref)) {
+        var gu = h("button", { class: "btn line small", type: "button", text: "Open in Work" });
+        gu.addEventListener("click", function () { utdOpen(it.ref); });
+        body.appendChild(h("div", { class: "row live" }, [gu]));
+      }
       var dot = h("span", { class: "dot", "aria-label": it.read ? "read" : "unread" });
       var head = h("button", { type: "button", class: "ihead", "aria-expanded": "false" }, [dot,
         h("span", { class: "iic", "aria-hidden": "true", text: (it.title || "").indexOf(KIND_IC[it.kind] || "🔔") === 0 ? "" : (KIND_IC[it.kind] || "🔔") }),
@@ -688,9 +693,9 @@
 
   // --- work: the shop's queue (phase 1c) --------------------------------------------------------------------------------
   st.work = { seg: "receipts", tstatus: "unresolved", order: null, focus: null, q: "", customer: null };
-  var SEGS = [["receipts", "Receipts"], ["pending", "To deliver"], ["tickets", "Tickets"], ["messages", "Messages"], ["chat", "Chatbot"], ["customers", "Customers"]];
+  var SEGS = [["receipts", "Receipts"], ["pending", "To deliver"], ["tickets", "Tickets"], ["messages", "Messages"], ["chat", "Chatbot"], ["utd", "Utdreg"], ["customers", "Customers"]];
   function setWorkBadge(c) {
-    var b = document.getElementById("workBadge"), n = c ? (c.receipts || 0) + (c.pending || 0) + (c.tickets || 0) + (c.messages || 0) + (c.chat || 0) : 0;
+    var b = document.getElementById("workBadge"), n = c ? (c.receipts || 0) + (c.pending || 0) + (c.tickets || 0) + (c.messages || 0) + (c.chat || 0) + (c.utd || 0) : 0;
     if (!b) return; b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
   }
   async function refreshWorkBadge() { var r = await api("GET", "shop/work"); if (r && r.ok) setWorkBadge(r.counts); return r; }
@@ -754,7 +759,7 @@
       st.can = r.can;
       SEGS.forEach(function (p) { var n = r.counts[p[0]]; var b = seg.querySelector('[data-seg="' + p[0] + '"]'); if (b && n) b.textContent = p[1] + " · " + n; });
     }
-    var fn = { receipts: workReceipts, pending: workPending, tickets: workTickets, messages: workMessages, chat: workChat, customers: workCustomers }[w.seg];
+    var fn = { receipts: workReceipts, pending: workPending, tickets: workTickets, messages: workMessages, chat: workChat, utd: workUtd, customers: workCustomers }[w.seg];
     await fn(list, box, r);
   }
   function empty(list, text) { list.textContent = ""; list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: text })])); }
@@ -1155,6 +1160,136 @@
     });
     holder.appendChild(ta); holder.appendChild(h("div", { class: "wacts" }, [send, cont]));
   }
+
+  // --- @Utdreg_bot (phase 1c, part C): renewals and registrations to approve, pending orders, 🆘 problem reports ------
+  // Everything comes from @Utdreg_bot through utd/state; its runs go on there (questions and results in Telegram and the
+  // Inbox), so while one runs the list is drawn again every 8 s (not while you type or a dialog is open).
+  st.utd = { chip: "approvals", focus: null, timer: null };
+  var UTD_CHIPS = [["approvals", "Approvals"], ["orders", "Pending orders"], ["problems", "Problems"], ["recent", "Recent"]];
+  function utdOpen(ref) {   // "Open in Work" from an Inbox item (renewal:12, registration:3, problem:4, utdorder:55)
+    var p = ref.split(":");
+    st.utd.chip = { renewal: "approvals", registration: "approvals", problem: "problems", utdorder: "orders" }[p[0]] || "approvals";
+    st.utd.focus = (p[0] === "utdorder" ? "uorder-" : p[0] === "problem" ? "uprob-" : (p[0] === "renewal" ? "urnw-" : "ureg-")) + p[1];
+    st.work.order = null; st.work.customer = null; st.work.seg = "utd"; st.tab = "work"; screenReady();
+  }
+  function utdQuiet() {   // nothing would be lost by drawing the list again
+    var a = document.activeElement, list = document.getElementById("workList");
+    if (document.hidden || document.querySelector(".overlay")) return false;
+    if (a && /^(TEXTAREA|SELECT|INPUT)$/.test(a.tagName) && list && list.contains(a)) return false;
+    return !Array.prototype.some.call(list ? list.querySelectorAll("textarea") : [], function (t) { return t.value.trim(); });
+  }
+  function utdLater() {
+    clearTimeout(st.utd.timer);
+    st.utd.timer = setTimeout(function again() {
+      if (st.tab !== "work" || st.work.seg !== "utd" || st.work.order) return;
+      if (!utdQuiet()) { st.utd.timer = setTimeout(again, 8000); return; }
+      screenWork();
+    }, 8000);
+  }
+  async function workUtd(list, box) {
+    clearTimeout(st.utd.timer);
+    var u = st.utd, r = await api("GET", "utd/state" + (u.chip === "problems" && u.closed ? "?closed=1" : ""));
+    if (st.tab !== "work" || st.work.seg !== "utd") return;
+    list.textContent = "";
+    if (!r.ok) { list.appendChild(msg("err", r.error || "@Utdreg_bot isn't answering; use Telegram.")); return; }
+    var c = r.counts || {}, seg = h("div", { class: "seg wseg" });
+    UTD_CHIPS.forEach(function (p) {
+      var n = { approvals: c.approvals, orders: c.orders, problems: c.problems }[p[0]];
+      var b = h("button", { type: "button", class: u.chip === p[0] ? "on" : "", text: p[1] + (n ? " · " + n : "") });
+      b.addEventListener("click", function () { u.chip = p[0]; u.focus = null; screenWork(); });
+      seg.appendChild(b);
+    });
+    list.appendChild(seg);
+    if (r.busy) list.appendChild(msg("warn", "⏳ An automation is running in @Utdreg_bot right now."));
+    var rows = [];
+    if (u.chip === "approvals") {
+      rows = (r.renewals || []).concat(r.registrations || []).sort(function (a, b) { return utdRank(a) - utdRank(b) || (a.updated_at < b.updated_at ? 1 : -1); });
+      rows.forEach(function (x) { list.appendChild(utdCard(x, r, box)); });
+      if (!rows.length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: "Nothing waits for your approval. 🎉" })]));
+    } else if (u.chip === "orders") {
+      (r.orders || []).forEach(function (o) { list.appendChild(utdOrderCard(o, r, box)); });
+      if (!(r.orders || []).length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: "No pending orders. 🎉" })]));
+    } else if (u.chip === "problems") {
+      (r.problems || []).forEach(function (p) { list.appendChild(utdProblemCard(p, r, box)); });
+      if (!(r.problems || []).length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: "No open problem reports. 🎉" })]));
+      var cl = h("button", { class: "btn line small more", type: "button", text: u.closed ? "Hide closed reports" : "Closed reports" });
+      cl.addEventListener("click", function () { u.closed = !u.closed; screenWork(); });
+      list.appendChild(cl);
+      (r.closed_problems || []).forEach(function (p) { list.appendChild(utdProblemCard(p, r, box)); });
+    } else {
+      rows = r.recent || [];
+      rows.forEach(function (x) { list.appendChild(utdCard(x, r, box, true)); });
+    }
+    if (u.focus) { focusCard(u.focus); u.focus = null; }
+    var running = rows.some(function (x) { return x.status === "running"; }) || (r.renewals || []).concat(r.registrations || []).some(function (x) { return x.status === "running"; });
+    if (running || r.busy) utdLater();
+  }
+  function utdRank(x) { return { awaiting_approval: 0, running: 1, completed: 2, requested: 3, new: 3, failed: 4 }[x.status] || 5; }
+  function utdStatusClass(s) {
+    return { awaiting_approval: "unresolved", running: "awaiting_confirmation", completed: "resolved", failed: "rejected", declined: "rejected",
+      open: "unresolved", resolved: "resolved", ignored: "rejected", pending: "unresolved", started: "awaiting_confirmation" }[s] || "missing";
+  }
+  function utdMore(kind, id, holder) {   // the 📑 Uni / 🗑 lines, asked live (slow: only when tapped)
+    var b = h("button", { class: "btn line small", type: "button", text: "More" });
+    b.addEventListener("click", async function () {
+      var old = holder.querySelector(".udetail");
+      if (old) { old.remove(); b.textContent = "More"; return; }
+      busy(b, true); var x = await api("GET", "utd/detail?kind=" + kind + "&id=" + id); busy(b, false);
+      holder.appendChild(x && x.ok ? h("pre", { class: "itext udetail", text: x.text || "Nothing more to show." }) : msg("err", (x && x.error) || "Couldn't load."));
+      b.textContent = "Less";
+    });
+    return b;
+  }
+  function utdCard(x, r, box, compact) {   // a renewal (R) or registration (N)
+    var ren = x.kind === "renewal", pic = h("div"), acts = h("div", { class: "stack" }), extra = h("div");
+    var btns = [];
+    if (x.has_shot) btns.push(picButton("🖼 Result screenshot", "utd/shot?kind=" + (ren ? "result" : "regresult") + "&id=" + x.id, pic));
+    if (x.has_request_photo) btns.push(picButton("🖼 Customer's screenshot", "utd/shot?kind=request&id=" + x.id, pic));
+    if (ren) btns.push(utdMore("renewal", x.id, extra));
+    var card = h("section", { class: "card stack wcard", id: (ren ? "urnw-" : "ureg-") + x.id }, [
+      h("div", { class: "whead" }, [h("b", { text: (ren ? "🔄 " : "🆕 ") + x.number + " · " + (x.user || "?") }),
+        h("span", { class: "chip st-" + utdStatusClass(x.status), text: x.status_label })]),
+      h("pre", { class: "itext", text: x.text }), extra, btns.length ? h("div", { class: "row" }, btns) : null, pic, acts]);
+    if (!compact) utdActions(x, r, acts, box);
+    return card;
+  }
+  function utdActions(x, r, acts, box) {
+    if (x.status === "running") acts.appendChild(h("p", { class: "muted small", text: "▶️ Running… a question (reload, code) comes in Telegram." }));
+    if (x.hand_made) acts.appendChild(h("p", { class: "muted small", text: "Made by hand in Telegram (no order): decide it there." }));
+  }
+  function utdOrderCard(o, r, box) {
+    var extra = h("div"), acts = h("div", { class: "stack" }), btns = [utdMore("order", o.fid, extra)];
+    if (o.linked) {
+      var go = h("button", { class: "btn line small", type: "button", text: "Started as " + o.linked.number + " (" + o.linked.status.replace(/_/g, " ") + ")" });
+      go.addEventListener("click", function () { utdOpen(o.linked.kind + ":" + o.linked.id); });
+      btns.push(go);
+    }
+    var card = h("section", { class: "card stack wcard", id: "uorder-" + o.fid }, [
+      h("div", { class: "whead" }, [h("b", { text: "📥 Order #" + o.order_id + " · " + (o.kind === "new" ? "🆕 New account" : "🔄 Renewal") }),
+        h("span", { class: "chip st-" + utdStatusClass(o.status), text: { pending: "Not started", started: "▶️ Started", waiting: "⌛ Asked again" }[o.status] || o.status })]),
+      h("pre", { class: "itext", text: o.text }), extra, h("div", { class: "row" }, btns), acts]);
+    utdOrderActions(o, r, acts, box);
+    return card;
+  }
+  function utdOrderActions(o, r, acts, box) {
+    if (o.status === "waiting") acts.appendChild(h("p", { class: "muted small", text: "⌛ The customer is being asked for the details again." }));
+  }
+  function utdProblemCard(p, r, box) {
+    var pic = h("div"), extra = h("div"), acts = h("div", { class: "stack" }), btns = [];
+    if (p.has_shot) btns.push(picButton("🖼 Customer's screenshot", "utd/shot?kind=problem&id=" + p.id, pic));
+    btns.push(utdMore("problem", p.id, extra));
+    if (p.renewal) {
+      var go = h("button", { class: "btn line small", type: "button", text: "Renewal " + p.renewal.number + " (" + p.renewal.status.replace(/_/g, " ") + ")" });
+      go.addEventListener("click", function () { utdOpen("renewal:" + p.renewal.id); });
+      btns.push(go);
+    }
+    var card = h("section", { class: "card stack wcard", id: "uprob-" + p.id }, [
+      h("div", { class: "whead" }, [h("b", { text: "🆘 " + p.number + " · " + (p.user || "?") }), h("span", { class: "chip st-" + utdStatusClass(p.status), text: p.status_label })]),
+      h("pre", { class: "itext", text: p.text }), extra, h("div", { class: "row" }, btns), pic, acts]);
+    if (p.status === "open") utdProblemActions(p, r, acts, box);
+    return card;
+  }
+  function utdProblemActions(p, r, acts, box) {}
 
   // find a customer
   async function workCustomers(list, box) {
