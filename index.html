@@ -227,6 +227,34 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
 .ad-promo.ad-dark .ad-cta{margin-top:6px}
 .ad-dark .ad-cta{color:#111;background:#facc15}
 .ad-dark .ad-art .a3{font-size:34px;font-weight:900;color:#facc15;font-family:inherit}
+/* Medical Toolkit banner (owner, 8 Dec 2026): the Toolkit's own blues and its logo */
+.ad-slide.ad-promo.ad-toolkit{background:radial-gradient(90% 120% at 88% 50%,rgba(255,255,255,.34) 0%,rgba(255,255,255,0) 52%),
+  radial-gradient(60% 80% at 0% 100%,rgba(13,59,102,.55) 0%,rgba(13,59,102,0) 70%),
+  linear-gradient(130deg,#5DB6F7 0%,#2C8BE6 45%,#1C74D2 70%,#0D3B66 100%)}
+.ad-toolkit .ad-overlay{padding:10px 118px 10px 14px}
+.ad-toolkit .ad-kicker{background:#fff;color:#1C74D2;margin-bottom:4px}
+.ad-toolkit .ad-kicker::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:#22c55e;
+  margin-right:5px;vertical-align:1px;box-shadow:0 0 0 3px rgba(34,197,94,.25)}
+.ad-toolkit .ad-title{font-size:17px;font-weight:800;letter-spacing:-.2px;text-shadow:0 2px 10px rgba(13,59,102,.35)}
+.ad-toolkit .ad-desc{font-size:10.5px;color:rgba(255,255,255,.95);margin-top:1px}
+.ad-toolkit .tk-chips{display:flex;flex-wrap:nowrap;gap:3px;margin-top:5px;overflow:hidden}
+.ad-toolkit .tk-chips span{font-size:9px;font-weight:700;color:#fff;background:rgba(13,59,102,.38);border:1px solid rgba(255,255,255,.28);
+  padding:2px 6px;border-radius:99px;white-space:nowrap}
+.ad-toolkit .tk-foot{display:flex;align-items:center;gap:8px;margin-top:7px}
+.ad-toolkit .ad-cta{margin-top:0;color:#1C74D2;box-shadow:0 4px 12px rgba(13,59,102,.35)}
+.ad-toolkit .tk-price{font-size:10.5px;color:#fff;font-weight:600}
+.ad-toolkit .tk-price b{font-size:13px;font-weight:800}
+.ad-toolkit .tk-logo{position:absolute;right:14px;top:50%;width:88px;height:88px;transform:translateY(-50%) rotate(-6deg);
+  border-radius:24px;border:3px solid rgba(255,255,255,.9);box-shadow:0 12px 28px rgba(13,59,102,.55),0 0 0 8px rgba(255,255,255,.14);
+  animation:tkFloat 4s ease-in-out infinite}
+.ad-toolkit .tk-spark{position:absolute;font-size:16px;filter:drop-shadow(0 3px 6px rgba(13,59,102,.4))}
+.ad-toolkit .tk-spark.s1{right:94px;top:12px;transform:rotate(-12deg)}
+.ad-toolkit .tk-spark.s2{right:10px;bottom:10px;transform:rotate(10deg)}
+.ad-toolkit .tk-spark.s3{right:8px;top:10px;font-size:13px}
+@keyframes tkFloat{0%,100%{transform:translateY(-50%) rotate(-6deg)}50%{transform:translateY(-56%) rotate(-3deg)}}
+@media (prefers-reduced-motion:reduce){.ad-toolkit .tk-logo{animation:none}}
+@media (max-width:370px){.ad-toolkit .ad-overlay{padding-right:100px}.ad-toolkit .tk-logo{width:74px;height:74px;right:12px;border-radius:20px}
+  .ad-toolkit .tk-spark.s1{right:80px}}
 .ad-dots{display:flex;justify-content:center;gap:5px;margin-top:7px}
 .ad-dot{width:5.5px;height:5.5px;border-radius:50%;background:rgba(var(--fg-rgb),.22);transition:background .15s}
 .ad-dot.active{background:var(--teal2)}
@@ -540,6 +568,7 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 #tabsTop:empty{display:none}
 #tabsTop .tab{flex:1 1 100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 12px;font-size:15px;font-weight:700;
   background:linear-gradient(135deg,rgba(var(--acc-rgb),.16),rgba(34,211,238,.10));border:1.5px solid rgba(var(--acc-rgb),.45)}
+#tabsTop .tab-logo{height:30px;width:30px;border-radius:8px;padding:0;background:none;vertical-align:0}
 #tabsTop .tab .tk-new{font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#fff;background:var(--teal);
   padding:2px 7px;border-radius:99px}
 #catLanding{padding:22px 16px 6px}
@@ -1640,6 +1669,8 @@ const LOGOS = {
   adAmboss2026: 'img/ad-amboss-2026.jpg',
   adMksap: 'img/ad-mksap.jpg',
   adMedicToolkit: 'img/ad-medic-toolkit.jpg',
+  // the Medical Toolkit's own logo (its bot picture, 192 px): its wide tab and its banner (8 Dec 2026)
+  toolkit: 'img/logo-medical-toolkit.png',
   uworld: 'img/ad-uworld.jpg'
 };
 
@@ -5223,11 +5254,13 @@ const ADS = [
   // Medical Toolkit (owner, 8 Dec 2026): right after any time-limited promotion, wherever its tab is shown (sales on, or the admin).
   ...(CATALOG.some(c => c.id === 'toolkit') ? [{
     promo: true,
-    kicker: 'New',
-    title: 'Medical Toolkit: your AI study assistant',
-    desc: 'Books, flashcards and drug checks · from $5 a month',
+    toolkit: true,
+    kicker: 'New · AI',
+    title: 'Medical Toolkit',
+    desc: 'Your AI study and clinical assistant',
+    chips: ['📚 Ask your books', '💊 Drug checks'],
+    price: 'from <b>$5</b>/month',
     cta: 'See plans ›',
-    art: ['🩺','📚','🤖'],
     goToCategory: 'toolkit'
   }] : []),
   // Referral credits (16 Nov 2026): opens 🎁 How to get accounts for free, with the customer's link. Not for coworkers.
@@ -5309,7 +5342,15 @@ function buildAdBanner(){
       slide.onclick = () => { switchCat(ad.goToCategory); if (ad.goToItem) showCatalogItem(ad.goToCategory, ad.goToItem); };
     }
     if (ad.bright) slide.classList.add('ad-bright');
-    if (ad.promo) {
+    if (ad.toolkit) {
+      slide.classList.add('ad-promo', 'ad-toolkit');
+      slide.innerHTML = '<div class="ad-overlay"><span class="ad-kicker">' + escHtml(ad.kicker) + '</span><div class="ad-title">' + escHtml(ad.title) + '</div>'
+        + '<div class="ad-desc">' + escHtml(ad.desc) + '</div><div class="tk-chips">' + ad.chips.map(c => '<span>' + escHtml(c) + '</span>').join('') + '</div>'
+        + '<div class="tk-foot"><span class="ad-cta">' + escHtml(ad.cta) + '</span><span class="tk-price">' + ad.price + '</span></div></div>'
+        + '<span class="tk-spark s1" aria-hidden="true">✨</span><span class="tk-spark s3" aria-hidden="true">✦</span>'
+        + '<img class="tk-logo" src="' + LOGOS.toolkit + '" alt="Medical Toolkit">'
+        + '<span class="tk-spark s2" aria-hidden="true">🩺</span>';
+    } else if (ad.promo) {
       slide.classList.add('ad-promo');
       if (ad.dark) slide.classList.add('ad-dark');
       slide.innerHTML = '<div class="ad-overlay"><span class="ad-kicker">' + escHtml(ad.kicker) + '</span><div class="ad-title">' + escHtml(ad.title) + '</div>'
