@@ -21555,36 +21555,41 @@ async def http_admin_deliver(request):
         fid, text = data["fulfilment_id"], data["text"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = await admin_deliver_core(request.app["application"], fid, text, data.get("access"))
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_deliver_core(application, fid, text, access) -> tuple:
+    """Delivers a pending unit with the typed account details (the admin Shop's Pending Orders and the admin panel):
+    the same checks and the same _deliver_credentials as 📤 Send Credentials. Returns (HTTP status, JSON payload)."""
     if isinstance(fid, bool) or not isinstance(fid, int) or not isinstance(text, str) or not text.strip() or len(text) > 3500:
-        return web.json_response({"ok": False, "error": "Type the account details to send."}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Type the account details to send."}
     # Access (column H of the delivered sheet): required, kept in the database, never shown to the customer.
-    access = data.get("access")
     if not isinstance(access, str) or not access.strip():
-        return web.json_response({"ok": False, "error": "Fill in Access first."}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Fill in Access first."}
     access = access.strip()[:100]
     row = db_get_fulfilment(fid)
     if not row:
-        return web.json_response({"ok": False, "error": "That order unit no longer exists."}, status=404, headers=headers)
+        return 404, {"ok": False, "error": "That order unit no longer exists."}
     if row[5] == "delivered":
-        return web.json_response({"ok": False, "error": "Already delivered."}, status=409, headers=headers)
+        return 409, {"ok": False, "error": "Already delivered."}
     if row[3] in IMD_TRIGGER_ITEMS:
-        return web.json_response({"ok": False, "error": "iMD is renewed or registered from the chat — use Open in chat."},
-                                 status=409, headers=headers)
-    application = request.app["application"]
+        return 409, {"ok": False, "error": "iMD is renewed or registered from the chat — use Open in chat."}
     try:
         result = await _deliver_credentials(_HttpContext(application, ADMIN_CHAT_ID), fid, text.strip(), access=access,
                                             only_if_undelivered=True)
     except UnitAlreadyDelivered:
         # Delivered from the chat (or a second tap here) while this request was on its way.
-        return web.json_response({"ok": False, "error": "Already delivered."}, status=409, headers=headers)
+        return 409, {"ok": False, "error": "Already delivered."}
     except OrderRejected as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=409, headers=headers)
+        return 409, {"ok": False, "error": str(exc)}
     except Exception:
         logger.exception("Admin Shop delivery of unit %s failed", fid)
-        return web.json_response({"ok": False, "error": "Could not send it to the customer (they may have blocked the bot). Nothing was marked delivered."},
-                                 status=502, headers=headers)
+        return 502, {"ok": False, "error": "Could not send it to the customer (they may have blocked the bot). Nothing was marked delivered."}
+    if result is None:   # removed while this request was on its way
+        return 404, {"ok": False, "error": "That order unit no longer exists."}
     name, order_id, delivery_id = result
-    return web.json_response({"ok": True, "name": name, "order_id": order_id, "delivery_id": delivery_id}, headers=headers)
+    return 200, {"ok": True, "name": name, "order_id": order_id, "delivery_id": delivery_id}
 
 
 # 🧾 New order (by admin), owner 23 Nov 2026: a sale made outside the bot, with no Telegram customer. Stored with

@@ -831,7 +831,40 @@
       list.appendChild(card);
     });
   }
-  function unitActions(u, fields, acts, box) { }   // 👁 / 📤 (phase 1c, S3)
+  // a hidden detail shown after a fresh check, dropped again after 60 seconds
+  function revealButton(label, name, body, onShow, onHide, box) {
+    var b = h("button", { class: "btn line small", type: "button", text: label }), timer = null;
+    b.addEventListener("click", async function () {
+      if (timer) { clearTimeout(timer); timer = null; onHide(); b.textContent = label; return; }
+      busy(b, true);
+      var r = await withStepUp(function () { return api("POST", name, body); });
+      busy(b, false);
+      if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error); return; }
+      onShow(r); b.textContent = "Hide";
+      timer = setTimeout(function () { timer = null; onHide(); b.textContent = label; }, 60000);
+    });
+    return b;
+  }
+  function unitActions(u, fields, acts, box) {   // 👁 show details / 📤 deliver (phase 1c, S3)
+    if (!st.can || !st.can.deliver) return;
+    var masked = fields.firstChild;
+    var show = revealButton("👁 Show details", "shop/unit/reveal", { fid: u.fid }, function (r) {
+      fields.textContent = ""; fields.appendChild(kv(r.fields.map(function (f) { return [f.label, f.value]; })));
+    }, function () { fields.textContent = ""; fields.appendChild(masked); }, box);
+    acts.appendChild(h("div", { class: "row" }, [show]));
+    if (u.imd) { acts.appendChild(h("p", { class: "muted small", text: "iMD is renewed or registered from Telegram: deliver it there." })); return; }
+    var ta = textBox("Account details to send (username, password …)"), key = idem();
+    var access = h("input", { type: "text", maxlength: "100", placeholder: "Access (column H, never shown to the customer)", "aria-label": "Access" });
+    var send = h("button", { class: "btn gold", type: "button", text: "📤 Send to the customer" });
+    send.addEventListener("click", async function () {
+      if (!ta.value.trim()) { ta.focus(); return; }
+      if (!access.value.trim()) { access.focus(); setMsg(box, "err", "Fill in Access first."); return; }
+      if (!confirm("Send these details to " + (u.customer || "the customer") + " for " + u.name + " (order #" + u.order_id + ")?")) return;
+      var r = await act(send, "shop/unit/deliver", { fid: u.fid, text: ta.value, access: access.value, idem: key }, box, true);
+      if (r && (r.ok || r.status === 409 || r.status === 404)) { if (!r.ok) st.work.flash = ["err", r.error]; screenWork(); }
+    });
+    acts.appendChild(ta); acts.appendChild(access); acts.appendChild(h("div", { class: "wacts" }, [send]));
+  }
 
   // tickets
   async function workTickets(list, box) {
@@ -996,7 +1029,11 @@
     });
     list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Chat with the bot" }), cb, chat]));
   }
-  function deliveryReveal(d, pre, acts, box) { }   // 👁 show (phase 1c, S3)
+  function deliveryReveal(d, pre, acts, box) {   // 👁 the full delivered text (phase 1c, S3)
+    var masked = pre.textContent;
+    acts.appendChild(revealButton("👁 Show", "shop/delivery/reveal", { delivery_id: d.id }, function (r) { pre.textContent = r.text; },
+      function () { pre.textContent = masked; }, box));
+  }
 
   // a sign-in ended by "🚫 Not me" in Telegram: for 2 minutes it can only lock Telegram admin (re-review R2)
   function screenGrace(s) {

@@ -2361,6 +2361,77 @@ async def api_shop_messages_read(request, sess):
     return _j({"ok": True, "marked": n})
 
 
+# S3: showing a hidden detail, and delivering a unit (a fresh check for both) -------------------------------------------
+
+def _reveal_allowed(request, sess) -> None:
+    _need_stepup(sess, SHOP_STEPUP_SECONDS)
+    if not S._web_rate(f"apanel:reveal:{sess['id']}", 30, 300):
+        raise PanelError(429, "Too many details shown. Wait a few minutes.", "rate")
+
+
+@route("shop/unit/reveal", "POST")
+async def api_shop_unit_reveal(request, sess):
+    """{fid}: what the customer filled in for a unit, passwords included (logged; the page drops it after 60 s)."""
+    if "deliver" not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    _reveal_allowed(request, sess)
+    data = await _body(request)
+    fid = _int_id(data.get("fid"))
+    row = S.db_get_fulfilment(fid)
+    if not row:
+        raise PanelError(404, "That order unit no longer exists.", "missing")
+    audit("shop_reveal", request, sess, {"what": "unit", "id": fid, "order": row[1]})
+    return _j({"ok": True, "fields": [{"label": l, "value": v} for l, v in S.fulfilment_info_fields(row[6])]})
+
+
+@route("shop/delivery/reveal", "POST")
+async def api_shop_delivery_reveal(request, sess):
+    """{delivery_id}: the full text that was delivered (logged)."""
+    _reveal_allowed(request, sess)
+    data = await _body(request)
+    did = _int_id(data.get("delivery_id"))
+    conn = _shop_db()
+    try:
+        row = conn.execute("SELECT order_id, message FROM deliveries WHERE id = ?", (did,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        raise PanelError(404, "That delivery no longer exists.", "missing")
+    audit("shop_reveal", request, sess, {"what": "delivery", "id": did, "order": row[0]})
+    return _j({"ok": True, "text": row[1] or ""})
+
+
+@route("shop/unit/deliver", "POST")
+async def api_shop_unit_deliver(request, sess):
+    """{fid, text, access, idem}: 📤 the account details to the customer, exactly like the admin Shop's Pending Orders
+    (bot.admin_deliver_core: one delivery per unit, a rejected order's units stay closed, iMD stays in Telegram)."""
+    data, replay = await _shop_action(request, sess, "deliver", stepup=True)
+    if replay is not None:
+        return replay
+    fid = data.get("fid")
+    text, access = data.get("text"), data.get("access")
+    row = S.db_get_fulfilment(fid) if isinstance(fid, int) and not isinstance(fid, bool) and 0 < fid < 2 ** 62 else None
+    status, payload = await S.admin_deliver_core(request.app["application"], fid, text, access)
+    if status == 409 and row and row[3] in S.IMD_TRIGGER_ITEMS:
+        payload = {"ok": False, "error": "iMD is renewed or registered from Telegram: deliver it there."}
+    detail = {"fid": fid if isinstance(fid, int) else None, "order": row[1] if row else None,
+              "delivery": payload.get("delivery_id"), "text_len": len(text) if isinstance(text, str) else 0,
+              "result": "ok" if status == 200 else str(status)}
+    audit("shop_deliver", request, sess, detail, "ok" if status == 200 else "refused")
+    if status == 400:
+        _idem_drop(data)
+        return _j({**payload, "code": "bad_request"}, 400)
+    if status == 200:
+        _pop_waiting(request, "awaiting_credentials_fulfilment", fid)
+        payload["note"] = f"📤 Sent to the customer: {payload['name']} (order #{payload['order_id']})."
+    elif status in (404, 409):
+        payload["code"] = "missing" if status == 404 else "changed"
+    elif status == 502:
+        _idem_drop(data)   # nothing was marked delivered: the same form may try again
+        return _j(payload, status)
+    return _done(data, payload, status)
+
+
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
 _PERIODS = {"today": 1, "7": 7, "30": 30, "all": None}   # "all" = Overall (owner, 8 Dec 2026): everything kept
