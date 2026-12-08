@@ -1087,7 +1087,7 @@ async def http_api(request):
             return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
     elif not S._web_rate(f"apanel:anon:{ip}", 120, 60):
         return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
-    if name.startswith("shop/"):
+    if name.startswith(("shop/", "chat/")):
         # the shop actions (phase 1c) answer the owner himself: what this very task sends him isn't an inbox item
         mark_from_owner(True)
     try:
@@ -1910,6 +1910,7 @@ async def _tg_image(request, file_id: str):
 # deliver and showing a hidden detail need a passkey / authenticator check in the last SHOP_STEPUP_SECONDS. Every POST
 # carries "idem" (made when its form opens): a repeat of the same one gets the first answer, nothing is done twice.
 SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
+CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
 MAX_TEXT = 3500
@@ -1920,12 +1921,14 @@ HIDDEN = "•••••• (hidden)"
 
 
 def shop_actions_on() -> set:
+    """The actions switched on: the shop's (part A) and the support chatbot's (CHAT_ACTIONS, part B), one setting."""
+    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS)
     raw = _env("ADMIN_PANEL_ACTIONS").lower()
     if not raw or raw == "all":
-        return set(SHOP_ACTIONS)
+        return every
     if raw in ("none", "off", "0"):
         return set()
-    return {a.strip() for a in raw.split(",")} & set(SHOP_ACTIONS)
+    return {a.strip() for a in raw.split(",")} & every
 
 
 def _can() -> dict:
@@ -2138,7 +2141,7 @@ def _idem_drop(data: dict) -> None:
 async def api_shop_work(request, sess):
     receipts = _orders("status = 'awaiting_confirmation' ORDER BY id LIMIT 100")
     counts = {"receipts": len(receipts), "pending": S.db_pending_order_count(), "tickets": S.db_unresolved_ticket_count(),
-              "messages": S.db_unread_inbox_count()}
+              "messages": S.db_unread_inbox_count(), "chat": _chat_count()}
     return _j({"ok": True, "counts": counts, "can": _can(), "receipts": receipts})
 
 
@@ -2540,6 +2543,210 @@ async def api_shop_order_reject(request, sess):
         "changed": (409, f"Order #{oid} changed meanwhile (now: {live['status'].replace('_', ' ')}). Look again."),
     }[code]
     return _done(data, {"ok": False, "error": error, "code": code, "live": live}, status)
+
+
+# --- chatbot actions (phase 1c, part B) --------------------------------------------------------------------------------
+# Work → Chatbot: the support chatbot's customers waiting for the owner, its paid-order confirmations and its pause
+# switch. Website chats live in this shop's DB: the panel answers them in-process (bot.web_chat_apply, the core of
+# POST /api/webchat/reply). Switches: "chat" (reply / bot continues / read a chat), "chatorder" (✅ / ❌ a paid order),
+# "chatpause", in ADMIN_PANEL_ACTIONS like the shop's.
+CHAT_THREAD = 30
+
+
+def _chat_can() -> dict:
+    on = shop_actions_on()
+    return {a: a in on for a in CHAT_ACTIONS}
+
+
+def _web_chat_on() -> bool:
+    try:
+        return bool(S._web_chat_enabled())
+    except Exception:
+        return False
+
+
+def _web_who(user_id: int) -> str:
+    try:
+        return S._web_account_label(S.db_web_account(user_id=user_id))[2:][:80]
+    except Exception:
+        return f"website customer {user_id}"
+
+
+def _web_waiting() -> list:
+    """Website chats waiting for the owner (the assistant handed over) or with him (he answered and the assistant stays
+    quiet until ▶️ Bot continues): newest first, 50 at most."""
+    if not _web_chat_on():
+        return []
+    conn = S._web_db()
+    try:
+        rows = conn.execute(
+            "SELECT s.user_id, s.waiting_since, s.owner_since, (SELECT body FROM web_chat_messages m WHERE m.user_id = "
+            "s.user_id AND m.role = 'customer' ORDER BY m.id DESC LIMIT 1) AS last, (SELECT created_at FROM "
+            "web_chat_messages m WHERE m.user_id = s.user_id AND m.role = 'customer' ORDER BY m.id DESC LIMIT 1) AS "
+            "last_at FROM web_chat_state s WHERE s.waiting_since IS NOT NULL OR s.owner_since IS NOT NULL "
+            "ORDER BY COALESCE(s.waiting_since, s.owner_since) DESC LIMIT 50").fetchall()
+    except sqlite3.OperationalError:   # the website chat's tables don't exist yet
+        return []
+    finally:
+        conn.close()
+    return [{"uid": r["user_id"], "name": _web_who(r["user_id"]), "since": (r["waiting_since"] or "")[:19],
+             "with_owner": bool(r["owner_since"]), "waiting": bool(r["waiting_since"]),
+             "last": S._mask_secrets(" ".join((r["last"] or "").split()))[:200], "last_at": (r["last_at"] or "")[:19]}
+            for r in rows]
+
+
+def _chat_count() -> int:
+    """For the Work badge: customers waiting for the owner (Telegram and website) + paid orders to confirm."""
+    try:
+        if not set(CHAT_ACTIONS) & shop_actions_on():
+            return 0
+        snap = _chat_snapshot()
+        n = sum(1 for w in (snap or {}).get("waiting", []) if w.get("since"))
+        n += sum(1 for o in (snap or {}).get("orders", []) if o.get("state") == "pending")
+        return n + sum(1 for w in _web_waiting() if w["waiting"])
+    except Exception:
+        logger.exception("panel: chatbot count")
+        return 0
+
+
+def _chat_snapshot():
+    """The chatbot's last pushed state (part B2); None until it reports."""
+    return None
+
+
+def _web_customer(uid) -> int:
+    uid = _int_id(uid)
+    if not _web_chat_on():
+        raise PanelError(404, "The website chat is off.", "off")
+    if S._web_chat_customer(uid) is None:
+        raise PanelError(404, "That website customer no longer exists.", "missing")
+    return uid
+
+
+def _web_thread(uid: int) -> list:
+    conn = S._web_db()
+    try:
+        rows = conn.execute("SELECT role, body, created_at FROM web_chat_messages WHERE user_id = ? ORDER BY id DESC "
+                            "LIMIT ?", (uid, CHAT_THREAD)).fetchall()[::-1]
+    finally:
+        conn.close()
+    roles = {"customer": "customer", "bot": "bot", "owner": "owner"}
+    return [{"role": roles.get(r["role"], "system"), "text": S._mask_secrets(r["body"] or "")[:1000],
+             "at": (r["created_at"] or "")[:19]} for r in rows]
+
+
+@route("chat/state", "GET")
+async def api_chat_state(request, sess):
+    out = {"ok": True, "can": _chat_can(), "web_on": _web_chat_on(), "web_waiting": _web_waiting()}
+    out.update(_chat_tg_state())
+    return _j(out)
+
+
+def _chat_tg_state() -> dict:
+    return {"alive": False, "at": 0, "snapshot": None}
+
+
+@route("chat/thread", "GET")
+async def api_chat_thread(request, sess):
+    """?channel=tg|web&chat=<id>: the last 30 messages of one chat (secrets masked; nothing of it is stored here)."""
+    if "chat" not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    if not S._web_rate(f"apanel:thread:{sess['id']}", 30, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    channel, chat = request.query.get("channel"), _q_id(request, "chat")
+    if channel == "web":
+        uid = _web_customer(chat)
+        audit("chat_view", request, sess, {"channel": "web", "chat": uid})
+        conn = S._web_db()
+        try:
+            state = S._web_chat_state(conn, uid)
+        finally:
+            conn.close()
+        return _j({"ok": True, "messages": _web_thread(uid), "name": _web_who(uid),
+                   "state": S._web_chat_state_name(state), "seen_at": time.time()})
+    if channel == "tg":
+        return await _chat_tg_thread(request, sess, chat)
+    raise PanelError(400, "Invalid request.", "bad_request")
+
+
+async def _chat_tg_thread(request, sess, chat: int):
+    raise PanelError(503, "The chatbot isn't connected to the panel right now.", "chatbot_off")
+
+
+def _chat_body(data: dict) -> tuple:
+    channel = data.get("channel")
+    if channel not in ("tg", "web"):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return channel, _int_id(data.get("chat"))
+
+
+@route("chat/reply", "POST")
+async def api_chat_reply(request, sess):
+    """{channel: tg|web, chat, text, seen_at, force?, idem}: 💬 the owner's own answer in a customer's chat. Website:
+    posted in-process like his Telegram reply to the website alert (emailed unless the customer is looking; the
+    assistant then stays quiet there until ▶️ Bot continues)."""
+    data, replay = await _shop_action(request, sess, "chat")
+    if replay is not None:
+        return replay
+    try:
+        channel, chat = _chat_body(data)
+        text = _text(data, "text")
+        if channel == "web":
+            uid = _web_customer(chat)
+    except PanelError:
+        _idem_drop(data)
+        raise
+    if channel == "tg":
+        return await _chat_tg_reply(request, sess, data, chat, text)
+    status, out = S.web_chat_apply(uid, "owner", text)
+    ok = status == 200 and out.get("ok") is True
+    audit("chat_reply", request, sess, {"channel": "web", "chat": uid, "len": len(text), "result": "ok" if ok else "failed"},
+          "ok" if ok else "refused")
+    if not ok:
+        return _done(data, {"ok": False, "error": "Not sent: the website chat refused it.", "code": "failed"}, 409)
+    _web_synced(uid, "reply")
+    return _done(data, {"ok": True, "note": f"✅ Sent to {_web_who(uid)} on the website. The assistant stays quiet in "
+                                             "that chat until you tap ▶️ Bot continues.", "state": out.get("state")})
+
+
+async def _chat_tg_reply(request, sess, data, chat, text):
+    _idem_drop(data)
+    raise PanelError(503, "The chatbot isn't connected to the panel right now. Nothing was sent.", "chatbot_off")
+
+
+@route("chat/resume", "POST")
+async def api_chat_resume(request, sess):
+    """{channel, chat, idem}: ▶️ Bot continues: the assistant answers that customer again (from their next message)."""
+    data, replay = await _shop_action(request, sess, "chat")
+    if replay is not None:
+        return replay
+    try:
+        channel, chat = _chat_body(data)
+        if channel == "web":
+            uid = _web_customer(chat)
+    except PanelError:
+        _idem_drop(data)
+        raise
+    if channel == "tg":
+        return await _chat_tg_resume(request, sess, data, chat)
+    status, out = S.web_chat_apply(uid, "bot", "", resume=True)
+    ok = status == 200 and out.get("ok") is True
+    audit("chat_resume", request, sess, {"channel": "web", "chat": uid, "result": "ok" if ok else "failed"},
+          "ok" if ok else "refused")
+    if not ok:
+        return _done(data, {"ok": False, "error": "Nothing changed: the website chat refused it.", "code": "failed"}, 409)
+    _web_synced(uid, "resume")
+    return _done(data, {"ok": True, "note": f"▶️ The assistant answers {_web_who(uid)} in the website chat again.",
+                        "state": out.get("state")})
+
+
+async def _chat_tg_resume(request, sess, data, chat):
+    _idem_drop(data)
+    raise PanelError(503, "The chatbot isn't connected to the panel right now. Nothing was sent.", "chatbot_off")
+
+
+def _web_synced(uid: int, what: str) -> None:
+    """Part B2: the chatbot is told (its waiting flag and a note under its Telegram alert)."""
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------
