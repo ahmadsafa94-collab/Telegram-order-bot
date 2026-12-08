@@ -462,7 +462,7 @@ def _set_lock(on: bool) -> None:
     _meta_set(LOCK_META, "1" if on else "0")
     _LOCK_CACHE.update(at=-1e9)
     if on and S is not None and hasattr(S, "admin_shop_sessions_revoke"):
-        S.admin_shop_sessions_revoke()   # B10: every open Admin Shop ends; unlocking doesn't bring them back
+        S.admin_shop_sessions_revoke()   # G5: every open Admin Shop ends; unlocking doesn't bring them back
 
 
 async def tg_lock_gate(update, context):

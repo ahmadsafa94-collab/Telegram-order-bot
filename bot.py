@@ -6077,7 +6077,7 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
     # means the Mini App can always authenticate even when subs= can't be
     # parsed at all.
     from urllib.parse import quote as _urlquote
-    # B10 (8 Dec 2026): the admin's links carry no token at all; the Shop swaps Telegram's signed data (or a one-time
+    # G5 (8 Dec 2026): the admin's links carry no token at all; the Shop swaps Telegram's signed data (or a one-time
     # /adminshop code) for a 12-hour one when it opens (http_admin_session). Customers' links are unchanged.
     auth_params = (
         f"&uid={user_id}" + ("" if user_id == ADMIN_CHAT_ID else f"&tok={_mini_app_token(user_id)}")
@@ -20649,7 +20649,7 @@ def _verify_mini_app_token(uid_str: str, token: str):
         # 🌐 a web shop session (1 Dec 2026): refused unless WEB_SHOP_ENABLED; never the admin or a coworker
         return _web_session_user_id(uid_str, token)
     if isinstance(token, str) and token.startswith(ADMIN_SHOP_TOKEN_PREFIX):
-        return _admin_shop_session_user(uid_str, token)   # B10: the admin's 12-hour Shop session
+        return _admin_shop_session_user(uid_str, token)   # G5: the admin's 12-hour Shop session
     try:
         user_id = int(uid_str)
     except ValueError:
@@ -20657,14 +20657,14 @@ def _verify_mini_app_token(uid_str: str, token: str):
     if is_web_user(user_id):
         return None   # a web customer logs in with a session only, never with a token derived from the bot's
     if user_id == ADMIN_CHAT_ID:
-        return None   # B10: the admin's lasting HMAC token is never accepted (a seen link was full admin access)
+        return None   # G5: the admin's lasting HMAC token is never accepted (a seen link was full admin access)
     expected = _mini_app_token(user_id)
     if not hmac.compare_digest(expected, token):
         return None
     return user_id
 
 
-# ── B10 (8 Dec 2026): the admin's Shop session ─────────────────────────────────────────────────────────────────────
+# ── G5 (8 Dec 2026): the admin's Shop session ─────────────────────────────────────────────────────────────────────
 # Before: the admin's Shop links carried HMAC(BOT_TOKEN, admin id), which never expired and was full admin access for
 # anyone who saw a link. Now the links carry no token; the Shop swaps Telegram's signed initData (opened from the
 # bot, at most ADMIN_SHOP_INITDATA_MAX_AGE old) or a one-time /adminshop code for a random 12-hour token. Only its
@@ -20749,7 +20749,7 @@ def _admin_shop_code_take(code: str) -> bool:
 
 
 async def http_admin_session(request):
-    """POST /api/admin_session {initData} or {ac}: the admin's 12-hour Shop token (B10). Anyone else: 403."""
+    """POST /api/admin_session {initData} or {ac}: the admin's 12-hour Shop token (G5). Anyone else: 403."""
     from aiohttp import web
     headers = _post_cors_headers()
     if not _web_rate("admin_session:" + _web_client_ip(request), 20, 600) or not _web_rate("admin_session", 120, 600):
@@ -21100,7 +21100,7 @@ async def http_bootstrap(request):
         db_upsert_user(uid, user.get("username"))
     return web.json_response(
         {"ok": True, "uid": uid, "api": BOT_API_URL, "subs": _shop_data_for(uid),
-         # B10: the admin gets a 12-hour session (only from fresh initData, and never while 🔒 locked)
+         # G5: the admin gets a 12-hour session (only from fresh initData, and never while 🔒 locked)
          "tok": (admin_shop_session_new() if _verify_init_data(init_data, max_age=ADMIN_SHOP_INITDATA_MAX_AGE)
                  and not _tg_admin_locked() else "") if uid == ADMIN_CHAT_ID else _mini_app_token(uid)},
         headers=headers)

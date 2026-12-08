@@ -1339,7 +1339,7 @@ if (WEB_MODE && window.fetch) {
     return _webFetch(input, init);
   };
 }
-// ── B10 (8 Dec 2026): the admin's links carry no lasting token. An admin link (uid without tok, the ✏️ editor, a
+// ── G5 (8 Dec 2026): the admin's links carry no lasting token. An admin link (uid without tok, the ✏️ editor, a
 // coworker preview, an edit/re-register view, or a one-time /adminshop code) swaps Telegram's signed data (or the
 // code) for a 12-hour token. Anyone else's initData is refused by the bot, and a customer's link has its tok. ──
 const _AC = WEB_MODE ? '' : (_qs.get('ac') || '');
