@@ -1017,8 +1017,12 @@
       var q = await api("GET", "chat/cmd?id=" + encodeURIComponent(r.cmd));
       if (q && (q.pending || q.ok || q.code)) r = q; else return q;
     }
+    if (r && r.pending) return { ok: false, code: "unfinished", status: 202, cmd: r.cmd, error: "Still not finished: check Telegram before trying again." };
     return r;
   }
+  // a final answer that isn't a success: the next try is a new command (a fresh idem), except "changed" (look first)
+  function retryable(x) { return !!x && !x.ok && !x.pending && x.code !== "changed"; }
+  function redraws(x) { return !!x && (x.ok || x.status === 409 || x.status === 504); }
   st.chat = { open: null };
   async function workChat(list, box) {
     var r = await api("GET", "chat/state");
@@ -1041,7 +1045,8 @@
           if (!confirm(snap.paused ? "Turn auto-replies back on in every chat? Chats paused one by one are handed back to the bot too." :
             "Pause auto-replies in every chat? Customers get no answer from the bot until you resume.")) return;
           var x = await act(pb, "chat/pause", { on: !snap.paused, idem: pk }, box);
-          if (x && (x.ok || x.status === 409)) screenWork();
+          if (retryable(x)) pk = idem();
+          if (redraws(x)) screenWork();
         });
         sc.appendChild(h("div", { class: "wacts" }, [pb]));
       }
@@ -1069,16 +1074,18 @@
       h("div", { class: "whead" }, [h("b", { text: "🧾 Paid order · " + (o.name || "customer") }), h("span", { class: "chip st-" + (o.state === "pending" ? "unresolved" : o.state === "created" ? "paid" : "rejected"), text: label + (o.order_id ? " #" + o.order_id : "") })]),
       h("pre", { class: "itext", text: o.text || "" }), acts]);
     if (o.state === "pending" && can.chatorder && live) {
-      var ok = h("button", { class: "btn gold", type: "button", text: "✅ Create paid order" }), no = h("button", { class: "btn red", type: "button", text: "❌ Cancel" }), key = idem();
+      var ok = h("button", { class: "btn gold", type: "button", text: "✅ Create paid order" }), no = h("button", { class: "btn red", type: "button", text: "❌ Cancel" }), okKey = idem(), noKey = idem();
       ok.addEventListener("click", async function () {
         if (!confirm("Create this PAID order for " + (o.name || "the customer") + "? The shop delivers it and the customer is told.")) return;
-        var x = await act(ok, "chat/order", { token: o.token, action: "ok", idem: key }, box, true);
-        if (x && (x.ok || x.status === 409)) screenWork();
+        var x = await act(ok, "chat/order", { token: o.token, action: "ok", idem: okKey }, box, true);
+        if (retryable(x)) okKey = idem();
+        if (redraws(x)) screenWork();
       });
       no.addEventListener("click", async function () {
         if (!confirm("Cancel this paid order? Nothing is created.")) return;
-        var x = await act(no, "chat/order", { token: o.token, action: "no", idem: key }, box);
-        if (x && (x.ok || x.status === 409)) screenWork();
+        var x = await act(no, "chat/order", { token: o.token, action: "no", idem: noKey }, box);
+        if (retryable(x)) noKey = idem();
+        if (redraws(x)) screenWork();
       });
       acts.appendChild(ok); acts.appendChild(no);
     }
@@ -1107,6 +1114,7 @@
     if (r && r.pending) r = await cmdWait(r, holder.firstChild);
     holder.textContent = "";
     if (!r || !r.ok) { holder.appendChild(msg("err", (r && r.error) || "Couldn't load the chat.")); return; }
+    if (c.channel === "tg" && !r.data) { holder.appendChild(msg("err", "Couldn't load this chat (too long).")); return; }
     var d = r.data || r, t = h("div", { class: "thread" });
     (d.messages || []).forEach(function (m) {
       t.appendChild(h("div", { class: "tmsg " + (m.role === "customer" ? "in" : "out") }, [h("pre", { class: "itext", text: m.text }),
@@ -1126,12 +1134,15 @@
         if (force) body.force = true;
         var x = await act(send, "chat/reply", body, box);
         if (x && x.ok) { st.chat.open = null; screenWork(); return; }
+        if (retryable(x)) key = idem();
         if (x && x.code === "changed") {   // he answered in Telegram meanwhile: look again, then decide
           var keep = ta.value, again = h("button", { class: "btn line", type: "button", text: "Send anyway" });
           await loadThread(c, holder, box, canAct, h("div", { class: "stack" }, [msg("warn", x.error), again]));
           var nta = holder.querySelector("textarea"); if (nta) nta.value = keep;
-          again.addEventListener("click", function () { var t2 = holder.querySelector("textarea"); if (t2) t2.value = t2.value || keep; holder.querySelector(".csend").click(); }, { once: true });
-          holder.querySelector(".csend").dataset.force = "1";
+          var cs = holder.querySelector(".csend");
+          if (!cs) return;   // he can't answer from here any more (switched off, or the chatbot left)
+          cs.dataset.force = "1";
+          again.addEventListener("click", function () { var t2 = holder.querySelector("textarea"); if (t2) t2.value = t2.value || keep; cs.click(); }, { once: true });
         }
       };
     }
@@ -1139,7 +1150,8 @@
     send.addEventListener("click", function () { return reply(send.dataset.force === "1")(); });
     cont.addEventListener("click", async function () {
       var x = await act(cont, "chat/resume", { channel: c.channel, chat: c.id, idem: ck }, box);
-      if (x && (x.ok || x.status === 409)) { st.chat.open = null; screenWork(); }
+      if (retryable(x)) ck = idem();
+      if (redraws(x)) { st.chat.open = null; screenWork(); }
     });
     holder.appendChild(ta); holder.appendChild(h("div", { class: "wacts" }, [send, cont]));
   }

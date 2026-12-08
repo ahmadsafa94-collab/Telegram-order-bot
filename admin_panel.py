@@ -389,6 +389,10 @@ def _prune() -> None:
     _x("DELETE FROM admin_audit WHERE at < ?", ((datetime.utcnow() - timedelta(days=400)).isoformat(),))
     _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
     _x("DELETE FROM panel_commands WHERE created_at < ?", (time.time() - 7 * 86400,))
+    try:   # review L4: texts and chat data don't outlive their window while the chatbot isn't polling
+        _cmd_housekeeping()
+    except Exception:
+        logger.exception("panel: command housekeeping failed")
 
 
 # --- device and addresses --------------------------------------------------------------------------------------------
@@ -2669,6 +2673,7 @@ def _web_thread(uid: int) -> list:
 
 @route("chat/state", "GET")
 async def api_chat_state(request, sess):
+    _cmd_housekeeping()
     out = {"ok": True, "can": _chat_can(), "web_on": _web_chat_on(), "web_waiting": _web_waiting()}
     out.update(_chat_tg_state())
     return _j(out)
@@ -2972,7 +2977,12 @@ async def _chat_cmd(request, sess, data, action: str, args: dict, wait: float = 
         if row is not None:   # the same form sent again (after the in-memory answer expired): the same command
             status, payload = _cmd_payload(row)
             return _done(data, payload, status)
-    cid = _cmd_insert(action, args, sess["id"], idem, audit_as)
+    try:
+        cid = _cmd_insert(action, args, sess["id"], idem, audit_as)
+    except PanelError:
+        if data is not None:
+            _idem_drop(data)
+        raise
     ev = _CMD_WAIT.setdefault(cid, asyncio.Event())
     _cmd_event().set()
     try:
@@ -3073,6 +3083,11 @@ async def _cmd_results(request):
         row = _q("SELECT * FROM panel_commands WHERE cid = ? AND state = 'leased'", (it["id"],), one=True)
         if row is None:
             continue
+        if row["action"] == "order" and res["ok"] and res["code"] == "created" and not _shop_order_exists(
+                (res.get("data") or {}).get("order_id")):   # review L1: only an order this shop really has is shown
+            res = {"ok": False, "code": "failed", "note": "The chatbot reported an order that doesn't exist.",
+                   "data": {"state": "failed", "order_id": None}}
+            raw = json.dumps(res, ensure_ascii=False)
         if _x("UPDATE panel_commands SET state = ?, done_at = ?, result = ?, args = NULL WHERE id = ? AND state = "
               "'leased'", ("done" if res["ok"] else "failed", time.time(), raw, row["id"])):
             stored += 1
@@ -3083,6 +3098,16 @@ async def _cmd_results(request):
             if ev is not None:
                 ev.set()
     return web.json_response({"ok": True, "stored": stored}, headers={"Cache-Control": "no-store"})
+
+
+def _shop_order_exists(order_id) -> bool:
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or not 0 < order_id < 2 ** 62:
+        return False
+    conn = _shop_db()
+    try:
+        return conn.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone() is not None
+    finally:
+        conn.close()
 
 
 def _chat_mark_read(row: dict, res: dict) -> None:
