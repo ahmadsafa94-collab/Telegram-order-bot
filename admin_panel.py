@@ -2432,6 +2432,50 @@ async def api_shop_unit_deliver(request, sess):
     return _done(data, payload, status)
 
 
+# S4 / S5: ✅ confirm and ❌ reject a receipt (a fresh check for both) ---------------------------------------------------
+
+def _order_body(data: dict) -> tuple:
+    try:
+        oid = _int_id(data.get("order_id"))
+        expect = data.get("expect_status")
+        if not isinstance(expect, str) or expect not in S.ORDER_STATUSES:
+            raise PanelError(400, "Invalid request.", "bad_request")
+    except PanelError:
+        _idem_drop(data)
+        raise
+    return oid, expect
+
+
+@route("shop/order/confirm", "POST")
+async def api_shop_order_confirm(request, sess):
+    """{order_id, expect_status, idem}: ✅ the payment is confirmed (bot.panel_confirm_order → the same
+    finalize_order_confirmation as the receipt's button: credits, discount, referral, delivery, once)."""
+    data, replay = await _shop_action(request, sess, "confirm", stepup=True)
+    if replay is not None:
+        return replay
+    oid, expect = _order_body(data)
+    result = await S.panel_confirm_order(_ctx(request), oid, expect)
+    bot, tg = _bot(request), "none"
+    if result == "ok":
+        tg = await _tg_mark_handled(bot, f"admin_confirm:{oid}", f"✅ Order #{oid} confirmed as paid. (from the panel)")
+    elif result == "already":
+        tg = await _tg_mark_handled(bot, f"admin_confirm:{oid}",
+                                    f"✅ Order #{oid} was already confirmed as paid. Nothing was done twice.")
+    audit("shop_confirm", request, sess, {"order": oid, "result": result, "tg": tg},
+          "ok" if result == "ok" else "refused")
+    live = _live_order(oid)
+    if result == "ok":
+        return _done(data, {"ok": True, "tg": tg, "live": live, "note": f"✅ Order #{oid} confirmed as paid."})
+    status, error = {
+        "missing": (404, "That order no longer exists."),
+        "already": (409, f"Order #{oid} was already confirmed as paid. Nothing was done twice."),
+        "changed": (409, f"Order #{oid} changed meanwhile (now: {live['status'].replace('_', ' ')}). Look again."),
+        "credits_short": (409, "Not confirmed: the credits reserved on it are no longer in the customer's balance. "
+                               "See the message in Telegram."),
+    }[result]
+    return _done(data, {"ok": False, "error": error, "code": result, "tg": tg, "live": live}, status)
+
+
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
 _PERIODS = {"today": 1, "7": 7, "30": 30, "all": None}   # "all" = Overall (owner, 8 Dec 2026): everything kept

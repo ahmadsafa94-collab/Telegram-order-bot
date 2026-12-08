@@ -3066,6 +3066,18 @@ def unit_lock(fulfilment_id: int) -> asyncio.Lock:
     return lock
 
 
+_ORDER_LOCKS: dict = {}
+
+
+def order_lock(order_id: int) -> asyncio.Lock:
+    """One payment decision on an order at a time (admin panel, phase 1c): the panel's ✅ confirm and ❌ reject, and the
+    chat's reject (reject_order_core). The chat's ✅ Confirm doesn't need it: its paid move is one atomic UPDATE."""
+    lock = _ORDER_LOCKS.get(order_id)
+    if lock is None:
+        lock = _ORDER_LOCKS[order_id] = asyncio.Lock()
+    return lock
+
+
 def db_set_fulfilment_state(fulfilment_id: int, state: str):
     conn = sqlite3.connect(DB_PATH)
     conn.execute("UPDATE fulfilment SET state = ? WHERE id = ?", (state, fulfilment_id))
@@ -10411,6 +10423,24 @@ async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Type a reason to send the customer, or send /skip for a generic message:"
             ),
         )
+
+
+async def panel_confirm_order(context, order_id: int, expect_status: str) -> str:
+    """✅ Confirm from the admin panel (phase 1c): the same finalize_order_confirmation as the receipt's Confirm button,
+    only for the status the owner saw (awaiting_confirmation, or a rejected order confirmed after all). Returns "ok",
+    "missing", "already" (paid by now: nothing done twice), "changed" (its status moved meanwhile) or "credits_short"
+    (its reserved credits are gone: not confirmed, the admin got the usual message with ✅ Confirm without the credits)."""
+    async with order_lock(order_id):
+        order = db_get_order(order_id)
+        if not order:
+            return "missing"
+        if db_order_payment_confirmed(order_id):
+            return "already"
+        if expect_status not in ("awaiting_confirmation", "rejected") or order[5] != expect_status:
+            return "changed"
+        if await finalize_order_confirmation(context, order_id, order[1], order[3]):
+            return "ok"
+        return "already" if db_order_payment_confirmed(order_id) else "credits_short"
 
 
 async def admin_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):

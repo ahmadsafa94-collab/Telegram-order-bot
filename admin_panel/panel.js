@@ -766,7 +766,21 @@
     orderActions(o, acts, box, redraw);
     return card;
   }
-  function orderActions(o, acts, box, redraw) { }   // ✅ / ❌ (phase 1c, S4 / S5)
+  function orderActions(o, acts, box, redraw) {   // ✅ confirm / ❌ reject (phase 1c, S4 / S5)
+    var can = st.can || {}, row = h("div", { class: "wacts" });
+    if (can.confirm && !o.paid && (o.status === "awaiting_confirmation" || o.status === "rejected")) {
+      var ok = h("button", { class: "btn gold", type: "button", text: "✅ Confirm payment" }), key = idem();
+      ok.addEventListener("click", async function () {
+        if (!confirm("Confirm order #" + o.order_id + " (" + money(o.total) + ", " + o.customer + ") as paid? The customer is told and delivery starts.")) return;
+        var r = await act(ok, "shop/order/confirm", { order_id: o.order_id, expect_status: o.status, idem: key }, box, true);
+        if (r && (r.ok || r.status === 409 || r.status === 404)) redraw();
+      });
+      row.appendChild(ok);
+    }
+    rejectAction(o, row, acts, box, redraw);
+    if (row.children.length) acts.insertBefore(row, acts.firstChild);
+  }
+  function rejectAction(o, row, acts, box, redraw) { }   // ❌ (phase 1c, S5)
   async function workReceipts(list, box, r) {
     if (!r || !r.ok) { list.textContent = ""; list.appendChild(msg("err", (r && r.error) || "Couldn't load.")); return; }
     if (!r.receipts.length) return empty(list, "No receipts to check. 🎉");
