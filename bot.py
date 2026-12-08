@@ -20674,6 +20674,7 @@ ADMIN_SHOP_SESSION_SECONDS = 12 * 3600
 ADMIN_SHOP_INITDATA_MAX_AGE = 3600
 ADMIN_SHOP_CODE_SECONDS = 600
 _ADMIN_SHOP_CODES: dict = {}       # sha256(code) -> expiry (time.time()); one use each, lost on restart (harmless)
+_ADMIN_SHOP_REVOKED = {"at": 0.0}  # sessions made before this (time.time()) are dead, even if the DELETE failed
 
 
 def _admin_shop_db():
@@ -20704,6 +20705,7 @@ def admin_shop_session_new() -> str:
 def admin_shop_sessions_revoke() -> None:
     """Every Admin Shop session ends (🔒 Lock Telegram admin turned on calls this)."""
     _ADMIN_SHOP_CODES.clear()
+    _ADMIN_SHOP_REVOKED["at"] = time.time()
     try:
         conn = _admin_shop_db()
         try:
@@ -20722,14 +20724,14 @@ def _admin_shop_session_user(uid_str: str, token: str):
     try:
         conn = _admin_shop_db()
         try:
-            row = conn.execute("SELECT expires_at FROM admin_shop_sessions WHERE token_hash = ?",
+            row = conn.execute("SELECT expires_at, created_at FROM admin_shop_sessions WHERE token_hash = ?",
                                (_sha(token),)).fetchone()
         finally:
             conn.close()
     except Exception:
         logger.exception("admin shop: session unreadable")
         return None
-    return ADMIN_CHAT_ID if row and row[0] > time.time() else None
+    return ADMIN_CHAT_ID if row and row[0] > time.time() and row[1] > _ADMIN_SHOP_REVOKED["at"] else None
 
 
 def admin_shop_code_new() -> str:
@@ -20749,20 +20751,23 @@ def _admin_shop_code_take(code: str) -> bool:
 
 
 async def http_admin_session(request):
-    """POST /api/admin_session {initData} or {ac}: the admin's 12-hour Shop token (G5). Anyone else: 403."""
+    """POST /api/admin_session {initData} and/or {ac}: the admin's 12-hour Shop token (G5). Anyone else: 403.
+    Only failed tries count towards the limit (20 per address in 10 min), so nobody can use it up for the admin."""
     from aiohttp import web
     headers = _post_cors_headers()
-    if not _web_rate("admin_session:" + _web_client_ip(request), 20, 600) or not _web_rate("admin_session", 120, 600):
-        return web.json_response({"ok": False, "error": "Too many tries; wait a few minutes."}, status=429,
-                                 headers=headers)
+    rate_key = "admin_session:" + _web_client_ip(request)
+    if not _web_rate(rate_key, 20, 600, record=False):
+        return web.json_response({"ok": False, "error": "Too many tries; wait a few minutes, or open the Shop from "
+                                  "the bot's menu button."}, status=429, headers=headers)
     try:
         data = await _web_body(request, WEB_MAX_BODY)
     except Exception:
+        data = None
+    if not isinstance(data, dict):
+        _web_rate(rate_key, 20, 600)
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    ok = False
-    if isinstance(data, dict) and data.get("ac"):
-        ok = _admin_shop_code_take(data.get("ac"))
-    elif isinstance(data, dict) and data.get("initData"):
+    ok = bool(data.get("ac")) and _admin_shop_code_take(data.get("ac"))
+    if not ok and data.get("initData"):   # a used or lost code still opens with Telegram's signed data (review M2)
         user = _verify_init_data(data.get("initData"))
         if user and ADMIN_CHAT_ID and user.get("id") == ADMIN_CHAT_ID:
             ok = bool(_verify_init_data(data.get("initData"), max_age=ADMIN_SHOP_INITDATA_MAX_AGE))
@@ -20770,6 +20775,7 @@ async def http_admin_session(request):
                 return web.json_response({"ok": False, "error": "This Shop was opened over an hour ago. Close it "
                                           "and open it again from the bot."}, status=401, headers=headers)
     if not ok:
+        _web_rate(rate_key, 20, 600)
         return web.json_response({"ok": False, "error": "Admin only"}, status=403, headers=headers)
     if _tg_admin_locked():
         import admin_panel
@@ -20780,7 +20786,8 @@ async def http_admin_session(request):
 async def admin_shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/adminshop (admin only): a fresh Shop button with a one-time code, for when Telegram didn't hand the Shop its
     signed data. The code works once, within 10 minutes."""
-    if not update.effective_user or update.effective_user.id != ADMIN_CHAT_ID or not update.message:
+    if not update.effective_user or update.effective_user.id != ADMIN_CHAT_ID or not update.message \
+            or not update.effective_chat or update.effective_chat.type != "private":
         return
     url = _shop_url(ADMIN_CHAT_ID, admin_edit=True)
     if not url:

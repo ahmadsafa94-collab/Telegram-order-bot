@@ -1352,14 +1352,15 @@ if (ADMIN_LINK) {
     const x = new XMLHttpRequest();
     x.open('POST', BOT_API_DEFAULT + '/api/admin_session', false);
     x.setRequestHeader('Content-Type', 'application/json');
-    x.send(JSON.stringify(_AC ? {ac: _AC} : {initData: tg.initData}));
+    x.send(JSON.stringify(Object.assign({}, _AC ? {ac: _AC} : {}, tg.initData ? {initData: tg.initData} : {})));
     const d = JSON.parse(x.responseText || '{}');
     if (x.status === 200 && d && d.ok && d.tok) ADMIN_SESSION = d.tok;
-    else if ((x.status === 423 || x.status === 401) && d && d.error) why = d.error;
+    else if ((x.status === 423 || x.status === 401 || x.status === 429) && d && d.error) why = d.error;
     else if (x.status === 403 && !_AC) why = '';   // not the admin: a customer's page, nothing to say
   } catch(e) { /* the notice below */ }
   if (!ADMIN_SESSION && why) setTimeout(() => { try { tg.showAlert(why); } catch(e) { alert(why); } }, 400);
 }
+if (BOOT && BOOT.ok && BOOT.tok === '') setTimeout(() => { const m = "Couldn't sign you in to the Shop. Close it and open it again, or send /adminshop in the bot."; try { tg.showAlert(m); } catch(e) { alert(m); } }, 400);
 const AUTH_UID = _qs.get('uid') || (BOOT && String(BOOT.uid)) || (SUBS_DATA && SUBS_DATA.uid) || '';
 const AUTH_TOK = ADMIN_SESSION || _qs.get('tok') || (BOOT && BOOT.tok) || (SUBS_DATA && SUBS_DATA.tok) || '';
 // An api= in the link (or in the subs= blob) is used only when it is this shop's own API: a link pointing the page
