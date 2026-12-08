@@ -1915,7 +1915,7 @@ IDEM_SECONDS = 10 * 60
 MAX_TEXT = 3500
 _IDEM: dict = {}                     # (session id, idem) -> (expires, status, payload); payload None = still running
 _IDEM_RE = re.compile(r"[A-Za-z0-9_-]{16,40}")
-_SECRET_LABEL_RE = re.compile(r"(?i)pass|serial|code|otp")
+_SECRET_LABEL_RE = re.compile(r"(?i)pass|serial|code|otp|pin\b|key|token|pwd|secret")
 HIDDEN = "•••••• (hidden)"
 
 
@@ -2188,8 +2188,12 @@ async def api_shop_pending(request, sess):
 @route("shop/tickets", "GET")
 async def api_shop_tickets(request, sess):
     status = "resolved" if request.query.get("status") == "resolved" else "unresolved"
-    return _j({"ok": True, "tickets": S.db_admin_tickets(status, 60), "open": S.db_unresolved_ticket_count(),
-               "can": _can()})
+    tickets = S.db_admin_tickets(status, 60)
+    for t in tickets if isinstance(tickets, list) else []:   # review L2: customers type passwords into tickets
+        for k in ("message", "answer", "resolution", "resolution_message"):
+            if isinstance(t, dict) and isinstance(t.get(k), str):
+                t[k] = S._mask_secrets(t[k])
+    return _j({"ok": True, "tickets": tickets, "open": S.db_unresolved_ticket_count(), "can": _can()})
 
 
 @route("shop/ticket/photo", "GET")
@@ -2331,7 +2335,8 @@ async def api_shop_order_message(request, sess):
         _idem_drop(data)
         raise PanelError(429, "Too many messages on this order. Wait a minute.", "rate")
     result = await S.admin_message_core(_ctx(request), oid, text)
-    S.db_mark_order_messages_read(oid)
+    if result == "sent":   # review L5: an undelivered answer leaves the customer's message unread
+        S.db_mark_order_messages_read(oid)
     _pop_waiting(request, "awaiting_admin_message_for_order", oid)
     await S.refresh_admin_keyboard(_ctx(request))
     audit("shop_message", request, sess, {"order": oid, "len": len(text), "result": result})
@@ -2358,6 +2363,10 @@ async def api_shop_messages_read(request, sess):
         conn.commit()
     finally:
         conn.close()
+    try:   # review L5: the Telegram keyboard's unread count follows
+        await S.refresh_admin_keyboard(_ctx(request))
+    except Exception:
+        logger.exception("panel: keyboard not refreshed")
     return _j({"ok": True, "marked": n})
 
 
@@ -2386,7 +2395,9 @@ async def api_shop_unit_reveal(request, sess):
 
 @route("shop/delivery/reveal", "POST")
 async def api_shop_delivery_reveal(request, sess):
-    """{delivery_id}: the full text that was delivered (logged)."""
+    """{delivery_id}: the full text that was delivered (logged). Follows the deliver switch (review L1)."""
+    if "deliver" not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
     _reveal_allowed(request, sess)
     data = await _body(request)
     did = _int_id(data.get("delivery_id"))
@@ -2412,7 +2423,7 @@ async def api_shop_unit_deliver(request, sess):
     text, access = data.get("text"), data.get("access")
     row = S.db_get_fulfilment(fid) if isinstance(fid, int) and not isinstance(fid, bool) and 0 < fid < 2 ** 62 else None
     status, payload = await S.admin_deliver_core(request.app["application"], fid, text, access)
-    if status == 409 and row and row[3] in S.IMD_TRIGGER_ITEMS:
+    if status == 409 and row and row[3] in S.IMD_TRIGGER_ITEMS and "lready" not in str(payload.get("error", "")):
         payload = {"ok": False, "error": "iMD is renewed or registered from Telegram: deliver it there."}
     detail = {"fid": fid if isinstance(fid, int) else None, "order": row[1] if row else None,
               "delivery": payload.get("delivery_id"), "text_len": len(text) if isinstance(text, str) else 0,
@@ -2455,6 +2466,8 @@ async def api_shop_order_confirm(request, sess):
         return replay
     oid, expect = _order_body(data)
     result = await S.panel_confirm_order(_ctx(request), oid, expect)
+    if result in ("ok", "already"):   # review M1: a reason typed later in Telegram must not reverse the now-paid order
+        _pop_waiting(request, "awaiting_reject_comment_for_order", oid)
     bot, tg = _bot(request), "none"
     if result == "ok":
         tg = await _tg_mark_handled(bot, f"admin_confirm:{oid}", f"✅ Order #{oid} confirmed as paid. (from the panel)")
