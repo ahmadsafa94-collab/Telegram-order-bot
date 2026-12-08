@@ -1164,7 +1164,7 @@
   // --- @Utdreg_bot (phase 1c, part C): renewals and registrations to approve, pending orders, 🆘 problem reports ------
   // Everything comes from @Utdreg_bot through utd/state; its runs go on there (questions and results in Telegram and the
   // Inbox), so while one runs the list is drawn again every 8 s (not while you type or a dialog is open).
-  st.utd = { chip: "approvals", focus: null, timer: null };
+  st.utd = { chip: "approvals", focus: null, timer: null, site: {} };
   var UTD_CHIPS = [["approvals", "Approvals"], ["orders", "Pending orders"], ["problems", "Problems"], ["recent", "Recent"]];
   function utdOpen(ref) {   // "Open in Work" from an Inbox item (renewal:12, registration:3, problem:4, utdorder:55)
     var p = ref.split(":");
@@ -1176,6 +1176,7 @@
     var a = document.activeElement, list = document.getElementById("workList");
     if (document.hidden || document.querySelector(".overlay")) return false;
     if (a && /^(TEXTAREA|SELECT|INPUT)$/.test(a.tagName) && list && list.contains(a)) return false;
+    if (Date.now() - (st.utd.changedAt || 0) < 30000) return false;   // a website just chosen: let him act first
     return !Array.prototype.some.call(list ? list.querySelectorAll("textarea") : [], function (t) { return t.value.trim(); });
   }
   function utdLater() {
@@ -1254,11 +1255,12 @@
     return card;
   }
   // one button of a form: its own idem (a new one after a final answer that isn't a success), drawn again after
-  function utdButton(cls, label, run) {
+  // keepOn504: a 🆘 answer that timed out keeps its idem, so trying again can't send it twice (review L2)
+  function utdButton(cls, label, run, keepOn504) {
     var b = h("button", { class: "btn " + cls, type: "button", text: label }), key = idem();
     b.addEventListener("click", async function () {
       var x = await run(b, key);
-      if (retryable(x)) key = idem();
+      if (retryable(x) && !(keepOn504 && x.status === 504)) key = idem();
       if (redraws(x)) screenWork();
     });
     return b;
@@ -1295,7 +1297,7 @@
         return decide("decline")(b, key);
       }));
     }
-    if (can.utdapprove && x.status === "completed" && x.fulfilment_id && x.delivery_status !== "delivered") {
+    if (can.utdapprove && x.status === "completed" && x.fulfilment_id && x.delivery_status !== "delivered" && !x.superseded) {
       acts.appendChild(msg("warn", "⚠️ Not delivered to the customer yet."));
       row.appendChild(utdButton("gold", "🔁 Deliver again", decide("deliver", null, true)));
     }
@@ -1303,10 +1305,14 @@
     utdRunRow(x, r, acts, box);
   }
   // ▶️ Start / 🔁 Run again on a chosen site (fresh check); 🗑 a deleted subscription is asked first ("Run it anyway?")
-  function utdSites(r, kind, pick) {
+  // the website chosen on a card is kept across the 8 s redraws (review M3)
+  function utdSites(r, kind, pick, cardKey) {
     var sites = (r.sites || {})[kind === "registration" ? "register" : "renew"] || [];
     var sel = h("select", { "aria-label": "Website" }, sites.map(function (s) { return h("option", { value: String(s.id), text: "🌐 " + s.label }); }));
-    if (pick && sites.some(function (s) { return s.id === pick; })) sel.value = String(pick);
+    var kept = Number(st.utd.site[cardKey]);
+    if (kept && sites.some(function (s) { return s.id === kept; })) sel.value = String(kept);
+    else if (pick && sites.some(function (s) { return s.id === pick; })) sel.value = String(pick);
+    sel.addEventListener("change", function () { st.utd.site[cardKey] = sel.value; st.utd.changedAt = Date.now(); });
     return sites.length ? sel : null;
   }
   async function utdRun(b, key, route, body, box) {
@@ -1318,7 +1324,7 @@
   }
   function utdRunRow(x, r, acts, box) {
     if (!(r.can || {}).utdrun || ["requested", "new", "awaiting_approval", "failed"].indexOf(x.status) < 0) return;
-    var sel = utdSites(r, x.kind, x.site_id);
+    var sel = utdSites(r, x.kind, x.site_id, x.kind + ":" + x.id);
     if (!sel) { acts.appendChild(h("p", { class: "muted small", text: "No website can run this yet (record one in Telegram first)." })); return; }
     var first = x.status === "requested" || x.status === "new";
     acts.appendChild(h("div", { class: "row" }, [sel, utdButton(first ? "em" : "line", first ? "▶️ Start" : "🔁 Run again", function (b, key) {
@@ -1344,7 +1350,7 @@
     if (!(r.can || {}).utdrun) return;
     var busyLink = o.linked && (o.linked.status === "running" || o.linked.status === "awaiting_approval" || o.linked.status === "completed");
     if ((o.status === "pending" || o.status === "started") && !busyLink) {
-      var sel = utdSites(r, o.kind === "new" ? "registration" : "renewal");
+      var sel = utdSites(r, o.kind === "new" ? "registration" : "renewal", null, "order:" + o.fid);
       if (sel) acts.appendChild(h("div", { class: "row" }, [sel, utdButton("em", o.linked ? "▶️ Run " + o.linked.number : "▶️ Start", function (b, key) {
         return utdRun(b, key, "utd/order", { fid: o.fid, action: "start", site_id: Number(sel.value) }, box);
       })]));
@@ -1404,11 +1410,11 @@
       });
     });
     acts.appendChild(tpl); acts.appendChild(ta);
-    acts.appendChild(h("div", { class: "wacts" }, [utdButton("em", "✉️ Send", answer(false)), utdButton("em", "✉️ Send and resolve", answer(true))]));
+    acts.appendChild(h("div", { class: "wacts" }, [utdButton("em", "✉️ Send", answer(false), true), utdButton("em", "✉️ Send and resolve", answer(true), true)]));
     acts.appendChild(h("div", { class: "wacts" }, [
-      utdButton("gold", "✅ Renewed: tell the customer and close", answer(true, r.renewed_text || "")), renew,
-      utdButton("line", "✅ Resolved (no message)", close("done", "Close " + p.number + " without a message to the customer?")),
-      utdButton("line", "❌ Not ours / ignore", close("ignore", "Close " + p.number + " as not ours (no message)?"))]));
+      utdButton("gold", "✅ Renewed: tell the customer and close", answer(true, r.renewed_text || ""), true), renew,
+      utdButton("line", "✅ Resolved (no message)", close("done", "Close " + p.number + " without a message to the customer?"), true),
+      utdButton("line", "❌ Not ours / ignore", close("ignore", "Close " + p.number + " as not ours (no message)?"), true)]));
   }
 
   // find a customer

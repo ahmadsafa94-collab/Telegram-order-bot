@@ -3306,7 +3306,9 @@ async def api_utd_state(request, sess):
         raise PanelError(404, "This action is switched off.", "off")
     data = await _utd_get("/api/panel/work", {"closed": "1"} if request.query.get("closed") == "1" else {})
     _UTD_COUNT.update(n=_utd_counts(data), at=time.monotonic())
+    templates = data.pop("templates", [])   # the owner's own texts for customers: shown as they are (review L6)
     data = _utd_mask(data)
+    data["templates"] = templates if isinstance(templates, list) else []
     data["bot_can"] = data.pop("can", {})
     return _j({**data, "ok": True, "can": _utd_can()})
 
@@ -3416,6 +3418,10 @@ async def _utd_act(request, sess, data: dict, bot_action: str, args: dict):
         if e.timeout:
             return 504, {"ok": False, "code": "unknown", "error": UNKNOWN_TEXT}
         return 503, {"ok": False, "code": "unavailable", "error": DOWN_TEXT}
+    if st in (401, 403, 429):   # the key refused or the bot's wrong-key limit: nothing was done there (review L3)
+        _idem_drop(data)
+        return 503, {"ok": False, "code": "unavailable",
+                     "error": "@Utdreg_bot isn't connected right now (key or rate). Use Telegram."}
     payload = _utd_mask(_utd_json(r))
     payload.pop("pending", None)   # (the page's "pending" means a chatbot command)
     if st == 404 and not payload:
