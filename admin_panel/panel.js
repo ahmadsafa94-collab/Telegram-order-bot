@@ -368,7 +368,7 @@
 
   function screenDash() {
     var seg = h("div", { class: "seg", role: "tablist" });
-    [["today", "Today"], ["7", "7 days"], ["30", "30 days"]].forEach(function (p) {
+    [["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["all", "Overall"]].forEach(function (p) {
       var b = h("button", { type: "button", class: st.period === p[0] ? "on" : "", text: p[1] });
       b.addEventListener("click", function () { st.period = p[0]; screenDash(); });
       seg.appendChild(b);
@@ -457,6 +457,17 @@
         ["AI calls in this period", num(d.ai_calls)]]));
       var c = mini("AI cost by feature", (d.cost_by_feature || []).map(function (r) { return [r[0], money(r[1])]; }));
       if (c) b.appendChild(c);
+      if (d.visits) {   // 📊 visits (owner, 8 Dec 2026): the bot, the Mini App and the website
+        var V = d.visits, ch = [["bot", "🤖 Telegram bot", "Actions"], ["miniapp", "📱 Mini App", "Opens"], ["website", "🌐 Website", "Visits"]];
+        b.appendChild(mini("Visits in this period", ch.map(function (c) {
+          var x = V[c[0]] || {}; return [c[1], num(x.visits) + " " + c[2].toLowerCase() + " · " + num(x.people) + " people"]; })));
+        ch.forEach(function (c) {
+          var x = V[c[0]] || {};
+          var m = mini(c[0] === "bot" ? "Bot: features used" : c[1] + ": screens viewed", (x.top || []).map(function (r) { return [r[0], num(r[1])]; }));
+          if (m) b.appendChild(m);
+        });
+        b.appendChild(h("p", { class: "muted small", text: "People are counted once a day per place, without keeping who they are; admins aren't counted." }));
+      }
       if (d.sales) b.appendChild(toolkitSales(d.sales));
       if (d.stats_since) b.appendChild(h("p", { class: "muted small",   // the Toolkit's statistics start (8 Dec 2026)
         text: "Toolkit figures counted from " + new Date(d.stats_since * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" }));

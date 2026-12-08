@@ -607,7 +607,7 @@ async def http_panel_chatbot_stats(request):
         return web.json_response({"error": "Invalid request"}, status=400)
     num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10 ** 9 else 0
     clean = {"periods": {}}
-    for p in ("today", "7", "30"):
+    for p in ("today", "7", "30", "all"):
         src = data["periods"].get(p) if isinstance(data["periods"].get(p), dict) else {}
         clean["periods"][p] = {k: num(src.get(k)) for k in _CHATBOT_FIELDS}
     now = data.get("now") if isinstance(data.get("now"), dict) else {}
@@ -1841,7 +1841,7 @@ async def api_inbox_image(request, sess):
 
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
-_PERIODS = {"today": 1, "7": 7, "30": 30}
+_PERIODS = {"today": 1, "7": 7, "30": 30, "all": None}   # "all" = Overall (owner, 8 Dec 2026): everything kept
 
 
 
@@ -1861,7 +1861,9 @@ def _period(request) -> str:
 
 
 def _shop_since(period: str) -> str:
-    """UTC start of the shop's local day (REPORT_UTC_OFFSET) N-1 days ago."""
+    """UTC start of the shop's local day (REPORT_UTC_OFFSET) N-1 days ago; Overall: from the beginning."""
+    if period == "all":
+        return "2000-01-01T00:00:00"
     offset = timedelta(hours=S.REPORT_UTC_OFFSET)
     local = (datetime.utcnow() + offset).replace(hour=0, minute=0, second=0, microsecond=0)
     return (local - timedelta(days=_PERIODS[period] - 1) - offset).isoformat()
@@ -1906,7 +1908,9 @@ def shop_card(period: str) -> dict:
 
 
 def web_card(period: str) -> dict:
-    first, last, label = S._web_stats_days(period)
+    first, last, label = S._web_stats_days("today" if period == "all" else period)
+    if period == "all":
+        first = "2000-01-01"
     try:
         S.web_stats_flush()
     except Exception:
@@ -1934,7 +1938,7 @@ async def _remote(url: str, key_var: str, period: str) -> dict:
     import httpx
     try:
         async with httpx.AsyncClient(timeout=5, follow_redirects=False) as http:
-            r = await http.get(url.rstrip("/") + "/api/panel/stats", params={"days": _PERIODS[period]},
+            r = await http.get(url.rstrip("/") + "/api/panel/stats", params={"days": _PERIODS[period] or "all"},
                                headers={"X-Api-Key": key})
     except Exception as e:
         return {"ok": False, "why": f"no answer ({type(e).__name__})"}
@@ -1957,6 +1961,8 @@ def chatbot_card(period: str) -> dict:
     if age > 30 * 60:
         return {"ok": False, "why": "last report " + datetime.utcfromtimestamp(row["at"]).strftime("%d %b %H:%M UTC")}
     data = json.loads(row["json"])
+    if period == "all" and not any((data["periods"].get("all") or {}).values()):
+        return {"ok": False, "why": "the chatbot hasn't sent its overall numbers yet"}
     return {"ok": True, "basis": "UTC days", "at": row["at"], **(data["periods"].get(period) or {}),
             "now": data.get("now") or {}}
 
