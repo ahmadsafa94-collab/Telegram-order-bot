@@ -358,6 +358,7 @@
   function screenReady() {
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
     if (st.tab === "inbox") return screenInbox();
+    if (st.tab === "work") return screenWork();
     if (st.tab === "security") return screenSecurity();
     if (st.tab === "activity") return screenActivity();
     return screenDash();
@@ -633,7 +634,7 @@
       body.appendChild(h("pre", { class: "itext", text: it.body }));
       if (it.buttons && it.buttons.length) body.appendChild(h("div", { class: "ibtns" }, it.buttons.map(function (b) { return h("span", { class: "chip", text: b }); })));
       if (it.media && !it.has_image) body.appendChild(h("p", { class: "muted small", text: "📎 " + it.media + " (open it in Telegram)" }));
-      body.appendChild(h("p", { class: "muted small", text: "Answer it in Telegram for now; actions from here come next." }));
+      if (it.bot === "shop" && it.ref && /^(order|ticket):\d+$/.test(it.ref)) body.appendChild(liveRow(it));
       var dot = h("span", { class: "dot", "aria-label": it.read ? "read" : "unread" });
       var head = h("button", { type: "button", class: "ihead", "aria-expanded": "false" }, [dot,
         h("span", { class: "iic", "aria-hidden": "true", text: (it.title || "").indexOf(KIND_IC[it.kind] || "🔔") === 0 ? "" : (KIND_IC[it.kind] || "🔔") }),
@@ -662,6 +663,276 @@
     await load(0);
   }
 
+  // what a shop inbox item is about, as it stands now (phase 1c): a status chip and a jump to its Work card
+  function liveRow(it) {
+    var p = it.ref.split(":"), kind = p[0], id = Number(p[1]), lv = it.live;
+    var chip = h("span", { class: "chip st-" + (lv ? lv.status : "missing"), text: lv ? statusText(kind, lv) : "no longer exists" });
+    var go = h("button", { class: "btn line small", type: "button", text: kind === "order" ? "Open order #" + id : "Open ticket #" + id });
+    go.addEventListener("click", function () {
+      if (kind === "order") { st.work.order = id; }
+      else { st.work.order = null; st.work.seg = "tickets"; st.work.tstatus = lv && lv.status === "resolved" ? "resolved" : "unresolved"; st.work.focus = id; }
+      st.tab = "work"; screenReady();
+    });
+    return h("div", { class: "row live" }, [chip, lv ? go : null]);
+  }
+  function statusText(kind, lv) {
+    if (kind === "ticket") return lv.status === "resolved" ? "✅ Resolved" : "🎫 Open";
+    return ({ awaiting_confirmation: "🧾 Receipt to check", awaiting_payment: "⏳ Not paid yet", awaiting_receipt: "⏳ Waiting for a receipt",
+      paid: "✅ Paid", delivered: lv.paid ? "📦 Delivered" : "📦 Delivered (not paid)", rejected: "❌ Rejected", cancelled: "Cancelled" })[lv.status] || lv.status;
+  }
+
+  // --- work: the shop's queue (phase 1c) --------------------------------------------------------------------------------
+  st.work = { seg: "receipts", tstatus: "unresolved", order: null, focus: null, q: "", customer: null };
+  var SEGS = [["receipts", "Receipts"], ["pending", "To deliver"], ["tickets", "Tickets"], ["messages", "Messages"], ["customers", "Customers"]];
+  function setWorkBadge(c) {
+    var b = document.getElementById("workBadge"), n = c ? (c.receipts || 0) + (c.pending || 0) + (c.tickets || 0) + (c.messages || 0) : 0;
+    if (!b) return; b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
+  }
+  async function refreshWorkBadge() { var r = await api("GET", "shop/work"); if (r && r.ok) setWorkBadge(r.counts); return r; }
+  function idem() {
+    var a = new Uint8Array(16); crypto.getRandomValues(a);
+    return Array.prototype.map.call(a, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+  }
+  function picButton(label, url, holder) {
+    var b = h("button", { class: "btn line small", type: "button", text: label });
+    b.addEventListener("click", async function () {
+      var old = holder.querySelector("img.iimg");
+      if (old) { URL.revokeObjectURL(old.src); old.remove(); b.textContent = label; return; }
+      busy(b, true);
+      try {
+        var r = await fetch("/admin/api/" + url, { credentials: "same-origin", cache: "no-store" });
+        if (!r.ok) { var js = {}; try { js = await r.json(); } catch (e) {} holder.appendChild(msg("err", js.error || "The picture couldn't be loaded.")); return; }
+        holder.appendChild(h("img", { class: "iimg", alt: label, src: URL.createObjectURL(await r.blob()) })); b.textContent = "Hide picture";
+      } finally { busy(b, false); }
+    });
+    return b;
+  }
+  function kv(rows) {
+    return h("ul", { class: "mini" }, rows.filter(function (r) { return r && r[1] !== "" && r[1] !== null && r[1] !== undefined; }).map(function (r) {
+      return h("li", null, [h("span", { text: r[0] }), h("span", { text: String(r[1]) })]);
+    }));
+  }
+
+  async function screenWork() {
+    var w = st.work, box = h("div", { id: "workMsg" });
+    if (w.order) return screenOrder(w.order);
+    var seg = h("div", { class: "seg wseg", role: "tablist" });
+    SEGS.forEach(function (p) {
+      var b = h("button", { type: "button", class: w.seg === p[0] ? "on" : "", text: p[1], "data-seg": p[0] });
+      b.addEventListener("click", function () { w.seg = p[0]; w.focus = null; screenWork(); });
+      seg.appendChild(b);
+    });
+    var list = h("div", { class: "inbox", id: "workList" }, [h("p", { class: "muted", text: "Loading…" })]);
+    show([h("div", { class: "bar" }, [h("h1", { text: "Work" })]), h("div", { class: "ifilters" }, [seg]), box, list]);
+    var r = await refreshWorkBadge();
+    if (st.tab !== "work" || w.order) return;
+    if (r && r.ok) {
+      st.can = r.can;
+      SEGS.forEach(function (p) { var n = r.counts[p[0]]; var b = seg.querySelector('[data-seg="' + p[0] + '"]'); if (b && n) b.textContent = p[1] + " · " + n; });
+    }
+    var fn = { receipts: workReceipts, pending: workPending, tickets: workTickets, messages: workMessages, customers: workCustomers }[w.seg];
+    await fn(list, box, r);
+  }
+  function empty(list, text) { list.textContent = ""; list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: text })])); }
+
+  // receipts to check
+  function receiptCard(o, box, redraw) {
+    var pic = h("div"), acts = h("div", { class: "stack" });
+    var card = h("section", { class: "card stack wcard", id: "order-" + o.order_id }, [
+      h("div", { class: "whead" }, [h("b", { text: "Order #" + o.order_id }), h("span", { class: "wtotal", text: money(o.total) })]),
+      h("p", { class: "muted small", text: o.customer + " · " + o.created }),
+      kv((o.items || []).map(function (i) { return [i.name, "× " + i.qty]; }).concat([["Payment method", o.method], ["Payer name", o.payer],
+        o.credits_applied ? ["Credits applied", num(o.credits_applied)] : null, o.discount_code ? ["Discount code", o.discount_code] : null])),
+      o.has_photo ? h("div", { class: "row" }, [picButton("Show receipt", "shop/receipt?order=" + o.order_id, pic)]) : h("p", { class: "muted small", text: "No picture here (a PDF or several files): see Telegram." }),
+      pic, acts]);
+    orderActions(o, acts, box, redraw);
+    return card;
+  }
+  function orderActions(o, acts, box, redraw) { }   // ✅ / ❌ (phase 1c, S4 / S5)
+  async function workReceipts(list, box, r) {
+    if (!r || !r.ok) { list.textContent = ""; list.appendChild(msg("err", (r && r.error) || "Couldn't load.")); return; }
+    if (!r.receipts.length) return empty(list, "No receipts to check. 🎉");
+    list.textContent = "";
+    r.receipts.forEach(function (o) { list.appendChild(receiptCard(o, box, screenWork)); });
+  }
+
+  // one order (from the inbox): its card, units and messages
+  async function screenOrder(id) {
+    var box = h("div"), back = h("button", { class: "btn line small", type: "button", text: "← Work" });
+    back.addEventListener("click", function () { st.work.order = null; screenWork(); });
+    show([h("div", { class: "bar" }, [h("h1", { text: "Order #" + id }), back]), box, h("p", { class: "muted", text: "Loading…" })]);
+    var r = await api("GET", "shop/order?id=" + id);
+    if (st.tab !== "work" || st.work.order !== id) return;
+    if (!r.ok) { show([h("div", { class: "bar" }, [h("h1", { text: "Order #" + id }), back]), msg("err", r.error)]); return; }
+    var o = r.order, parts = [h("div", { class: "bar" }, [h("h1", { text: "Order #" + id }), back]), box];
+    parts.push(h("div", { class: "row" }, [h("span", { class: "chip st-" + r.live.status, text: statusText("order", r.live) })]));
+    parts.push(receiptCard(o, box, function () { screenOrder(id); }));
+    if (r.units.length) parts.push(h("section", { class: "card" }, [mini("Units", r.units.map(function (u) { return [u.name + " · unit " + u.unit, u.state.replace(/_/g, " ")]; }))]));
+    parts.push(threadCard(o, r.messages, box, function () { screenOrder(id); }));
+    show(parts);
+  }
+  function threadCard(o, msgs, box, redraw) {
+    var t = h("div", { class: "thread" });
+    (msgs || []).forEach(function (m) {
+      t.appendChild(h("div", { class: "tmsg " + (m.direction === "from_customer" ? "in" : "out") }, [h("pre", { class: "itext", text: m.body }),
+        h("span", { class: "muted small", text: (m.direction === "from_customer" ? "Customer" : "You") + " · " + m.at + (m.delivered ? "" : " · not delivered") })]));
+    });
+    if (!t.children.length) t.appendChild(h("p", { class: "muted small", text: "No messages on this order." }));
+    var card = h("section", { class: "card stack" }, [h("h2", { text: "Messages" }), t]);
+    replyBox(o, card, box, redraw);
+    return card;
+  }
+  function replyBox(o, card, box, redraw) { }   // 💬 reply (phase 1c, S2)
+
+  // units to deliver
+  async function workPending(list, box) {
+    var r = await api("GET", "shop/pending");
+    if (st.tab !== "work" || st.work.seg !== "pending") return;
+    if (!r.ok) { list.textContent = ""; list.appendChild(msg("err", r.error)); return; }
+    if (!r.items.length) return empty(list, "Nothing to deliver. 🎉");
+    list.textContent = "";
+    r.items.forEach(function (u) {
+      var acts = h("div", { class: "stack" }), fields = h("div");
+      fields.appendChild(kv((u.fields || []).map(function (f) { return [f.label, f.value]; })));
+      var card = h("section", { class: "card stack wcard", id: "unit-" + u.fid }, [
+        h("div", { class: "whead" }, [h("b", { text: u.name }), h("span", { class: "muted small", text: "#" + u.order_id + " · unit " + u.unit })]),
+        h("p", { class: "muted small", text: (u.customer || "") + " · " + (u.date || "") + " · " + u.state.replace(/_/g, " ") }),
+        fields, u.admin_note ? h("p", { class: "small", text: "📝 " + u.admin_note }) : null, acts]);
+      unitActions(u, fields, acts, box);
+      list.appendChild(card);
+    });
+  }
+  function unitActions(u, fields, acts, box) { }   // 👁 / 📤 (phase 1c, S3)
+
+  // tickets
+  async function workTickets(list, box) {
+    var w = st.work, sub = h("div", { class: "seg" });
+    [["unresolved", "Open"], ["resolved", "Resolved"]].forEach(function (p) {
+      var b = h("button", { type: "button", class: w.tstatus === p[0] ? "on" : "", text: p[1] });
+      b.addEventListener("click", function () { w.tstatus = p[0]; w.focus = null; screenWork(); });
+      sub.appendChild(b);
+    });
+    var r = await api("GET", "shop/tickets?status=" + w.tstatus);
+    if (st.tab !== "work" || w.seg !== "tickets") return;
+    list.textContent = ""; list.appendChild(sub);
+    if (!r.ok) { list.appendChild(msg("err", r.error)); return; }
+    if (!r.tickets.length) { list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: w.tstatus === "resolved" ? "No resolved tickets." : "No open tickets. 🎉" })])); return; }
+    r.tickets.forEach(function (t) {
+      var pic = h("div"), acts = h("div", { class: "stack" });
+      var card = h("section", { class: "card stack wcard", id: "ticket-" + t.id }, [
+        h("div", { class: "whead" }, [h("b", { text: "🎫 Ticket #" + t.id }), h("span", { class: "muted small", text: t.date })]),
+        h("p", { class: "muted small", text: t.customer + " · " + t.category + (t.sub ? " · " + t.sub : "") }),
+        h("pre", { class: "itext", text: t.message || "(no message)" }),
+        t.self_help ? h("details", null, [h("summary", { text: "Self-help shown" }), h("pre", { class: "itext", text: t.self_help })]) : null,
+        t.resolved ? h("div", { class: "msg ok" }, [h("b", { text: "Answer (" + t.resolved_date + "): " }), t.answer]) : null,
+        t.photo ? h("div", { class: "row" }, [picButton("Show screenshot", "shop/ticket/photo?id=" + t.id, pic)]) : null, pic, acts]);
+      ticketActions(t, acts, box);
+      list.appendChild(card);
+    });
+    focusCard("ticket-" + w.focus);
+  }
+  function ticketActions(t, acts, box) { }   // ✅ resolve / ✏️ correct (phase 1c, S2)
+  function focusCard(id) {
+    var el = document.getElementById(id);
+    if (el) { el.classList.add("focus"); el.scrollIntoView({ block: "center" }); }
+  }
+
+  // customers' messages on their orders
+  async function workMessages(list, box) {
+    var r = await api("GET", "shop/messages");
+    if (st.tab !== "work" || st.work.seg !== "messages") return;
+    if (!r.ok) { list.textContent = ""; list.appendChild(msg("err", r.error)); return; }
+    if (!r.messages.length) return empty(list, "No unread messages. 🎉");
+    list.textContent = "";
+    r.messages.forEach(function (m) {
+      var acts = h("div", { class: "stack" });
+      var open = h("button", { class: "btn line small", type: "button", text: "Open order #" + m.order_id });
+      open.addEventListener("click", function () { st.work.order = m.order_id; screenWork(); });
+      list.appendChild(h("section", { class: "card stack wcard", id: "msg-" + m.id }, [
+        h("div", { class: "whead" }, [h("b", { text: "✉️ Order #" + m.order_id }), h("span", { class: "muted small", text: m.at })]),
+        h("p", { class: "muted small", text: m.customer || "" }), h("pre", { class: "itext", text: m.body }),
+        h("div", { class: "row" }, [open]), acts]));
+      messageActions(m, acts, box);
+    });
+  }
+  function messageActions(m, acts, box) { }   // 💬 reply / mark read (phase 1c, S2)
+
+  // find a customer
+  async function workCustomers(list, box) {
+    var w = st.work;
+    if (w.customer) return customerDetail(list, box, w.customer);
+    var search = h("input", { type: "text", placeholder: "Telegram ID or @username", value: w.q, "aria-label": "Find a customer", maxlength: "64" });
+    var res = h("div", { class: "inbox" });
+    list.textContent = ""; list.appendChild(search); list.appendChild(res);
+    var timer;
+    async function run() {
+      w.q = search.value.trim();
+      if (!w.q) { res.textContent = ""; return; }
+      var r = await api("GET", "shop/customers?q=" + encodeURIComponent(w.q));
+      if (st.tab !== "work" || w.seg !== "customers" || w.q !== search.value.trim()) return;
+      res.textContent = "";
+      if (!r.ok) { res.appendChild(msg("err", r.error)); return; }
+      if (!r.customers.length) { res.appendChild(h("p", { class: "muted", text: "No customer found." })); return; }
+      r.customers.forEach(function (c) {
+        var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: (c.username ? "@" + c.username : "ID " + c.user_id) }),
+          h("span", { class: "muted small", text: "ID " + c.user_id + " · " + num(c.orders) + " paid orders · " + money(c.spent) + " · " + num(c.credits) + " credits" + (c.last_seen ? " · seen " + c.last_seen : "") })])]);
+        b.addEventListener("click", function () { w.customer = c.user_id; screenWork(); });
+        res.appendChild(b);
+      });
+    }
+    search.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(run, 350); });
+    search.focus();
+    if (w.q) run();
+  }
+  async function customerDetail(list, box, uid) {
+    var w = st.work, back = h("button", { class: "btn line small", type: "button", text: "← Search" });
+    back.addEventListener("click", function () { w.customer = null; screenWork(); });
+    var r = await api("GET", "shop/customer?id=" + uid);
+    if (st.tab !== "work" || w.customer !== uid) return;
+    list.textContent = ""; list.appendChild(h("div", { class: "row" }, [back]));
+    if (!r.ok) { list.appendChild(msg("err", r.error)); return; }
+    var c = r.customer;
+    list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: (c.username ? "@" + c.username : "Customer") + " · ID " + c.user_id }),
+      kv([["Paid orders", num(c.orders)], ["Spent", money(c.spent)], ["Credits", num(c.credits) + " (" + money(c.credits_usd) + ")"],
+        ["First seen · last seen", c.seen ? c.seen.first + " · " + c.seen.last : "–"]])]));
+    if (r.orders.length) {
+      var ol = h("ul", { class: "mini" });
+      r.orders.forEach(function (o) {
+        var b = h("button", { class: "linkish", type: "button", text: "#" + o.order_id + " · " + o.items.join(", ") });
+        b.addEventListener("click", function () { w.order = o.order_id; screenWork(); });
+        ol.appendChild(h("li", null, [b, h("span", { text: money(o.total) + " · " + o.status.replace(/_/g, " ") })]));
+      });
+      list.appendChild(h("section", { class: "card" }, [h("h2", { text: "Orders" }), ol]));
+    }
+    [["pending", "Waiting"], ["delivered", "Delivered units"]].forEach(function (p) {
+      var units = c[p[0]] || [];
+      if (!units.length) return;
+      list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: p[1] })].concat(units.map(function (u) {
+        return h("div", { class: "unit" }, [h("b", { text: u.name + " · #" + u.order_id + (u.label ? " · " + u.label : "") }), h("pre", { class: "itext", text: u.info || "" })]);
+      }))));
+    });
+    if (r.deliveries.length) {
+      list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Deliveries" })].concat(r.deliveries.map(function (d) {
+        var pre = h("pre", { class: "itext", text: d.text }), acts = h("div", { class: "row" });
+        deliveryReveal(d, pre, acts, box);
+        return h("div", { class: "unit" }, [h("b", { text: (d.name || "Delivery") + " · #" + d.order_id + " · " + d.at }), pre, acts]);
+      }))));
+    }
+    var chat = h("div", { class: "thread" }), cb = h("button", { class: "btn line small", type: "button", text: "Show the chat" });
+    cb.addEventListener("click", async function () {
+      busy(cb, true); var c2 = await api("GET", "shop/customer/chat?id=" + uid + "&limit=100"); busy(cb, false);
+      chat.textContent = "";
+      if (!c2.ok) { chat.appendChild(msg("err", c2.error)); return; }
+      if (!c2.chat.length) chat.appendChild(h("p", { class: "muted small", text: "No chat kept." }));
+      c2.chat.forEach(function (m) {
+        chat.appendChild(h("div", { class: "tmsg " + (m.direction === "customer" ? "in" : "out") }, [h("pre", { class: "itext", text: m.body }), h("span", { class: "muted small", text: m.at })]));
+      });
+      cb.hidden = true;
+    });
+    list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Chat with the bot" }), cb, chat]));
+  }
+  function deliveryReveal(d, pre, acts, box) { }   // 👁 show (phase 1c, S3)
+
   // a sign-in ended by "🚫 Not me" in Telegram: for 2 minutes it can only lock Telegram admin (re-review R2)
   function screenGrace(s) {
     var box = h("div"), btn = h("button", { class: "btn gold wide", type: "button", text: "🔒 Lock Telegram admin now" });
@@ -687,7 +958,7 @@
     if (st.stage === "verify") return screenVerify(s);
     if (st.stage === "enroll") return screenEnroll(s);
     if (st.stage === "grace") return screenGrace(s);
-    if (st.stage === "ready") { refreshBadge(); return screenReady(); }
+    if (st.stage === "ready") { refreshBadge(); refreshWorkBadge(); return screenReady(); }
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);
   }

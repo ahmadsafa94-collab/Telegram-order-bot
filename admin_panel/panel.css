@@ -163,3 +163,31 @@ table.audit td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-alig
 .chip{font-size:12.5px;background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
 .empty{text-align:center}
 .more{align-self:center;margin-top:6px}
+
+/* work: the shop's queue (phase 1c) */
+.wseg{max-width:100%;overflow-x:auto;flex-wrap:nowrap}
+.wseg button{white-space:nowrap}
+.wcard{scroll-margin-top:120px}
+.wcard.focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(232,196,106,.45)}
+.whead{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.whead b{font-size:15.5px;min-width:0;overflow-wrap:anywhere}
+.wtotal{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}
+.wcard .mini li span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0}
+.wacts{display:flex;flex-wrap:wrap;gap:8px}
+.wacts .btn{flex:1 1 140px}
+textarea{width:100%;min-height:96px;border:1.5px solid var(--line2);border-radius:12px;padding:10px 12px;font:inherit;font-size:16px;
+  background:#fff;color:var(--ink);resize:vertical}
+textarea:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 4px rgba(15,107,79,.15)}
+.thread{display:flex;flex-direction:column;gap:8px}
+.tmsg{border-radius:14px;padding:8px 12px;max-width:92%}
+.tmsg.in{background:var(--soft);align-self:flex-start}
+.tmsg.out{background:var(--em-soft);align-self:flex-end}
+.tmsg .itext{margin:0 0 2px}
+.unit{border-top:1px solid var(--line);padding-top:10px}
+.unit .itext{margin:6px 0}
+.linkish{background:none;border:0;padding:0;font:inherit;color:var(--em);font-weight:600;cursor:pointer;text-align:left;overflow-wrap:anywhere}
+.live{margin:4px 0 10px}
+.chip.st-awaiting_confirmation,.chip.st-unresolved{background:#fff8e6;border-color:#f0c36a}
+.chip.st-paid,.chip.st-delivered,.chip.st-resolved{background:var(--em-soft);border-color:#bfdccd}
+.chip.st-rejected,.chip.st-missing{background:var(--red-soft);border-color:#f1c4bf}
+.busyline{font-size:13px;color:var(--mid)}

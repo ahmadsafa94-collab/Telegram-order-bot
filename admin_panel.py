@@ -292,10 +292,13 @@ def _db():
     conn.row_factory = sqlite3.Row
     if first:
         conn.executescript(SCHEMA)
-        for table, col in (("admin_passkeys", "created_session"), ("admin_totp", "created_session"),
-                           ("admin_sessions", "grace_until")):
+        for table, col, kind in (("admin_passkeys", "created_session", "INTEGER"),
+                                 ("admin_totp", "created_session", "INTEGER"),
+                                 ("admin_sessions", "grace_until", "REAL"),
+                                 ("panel_inbox", "cb", "TEXT")):   # cb: the Telegram buttons' callback data (phase 1c)
             if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'REAL' if col == 'grace_until' else 'INTEGER'}")
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+        conn.execute("CREATE INDEX IF NOT EXISTS panel_inbox_ref ON panel_inbox (ref)")
         conn.commit()
         _migrate(conn)
         _SCHEMA_DONE["path"] = path
@@ -1084,6 +1087,9 @@ async def http_api(request):
             return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
     elif not S._web_rate(f"apanel:anon:{ip}", 120, 60):
         return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
+    if name.startswith("shop/"):
+        # the shop actions (phase 1c) answer the owner himself: what this very task sends him isn't an inbox item
+        mark_from_owner(True)
     try:
         out = await fn(request, sess)
     except PanelError as e:
@@ -1366,8 +1372,8 @@ def _boot_hash(code: str) -> str:
     return hmac.new(_secret().encode(), ("boot:" + code).encode(), hashlib.sha256).hexdigest()
 
 
-def _need_stepup(sess) -> None:
-    if sess["stage"] == "full" and time.time() - (sess["stepup_at"] or 0) > STEPUP_SECONDS:
+def _need_stepup(sess, seconds: float = STEPUP_SECONDS) -> None:
+    if sess["stage"] == "full" and time.time() - (sess["stepup_at"] or 0) > seconds:
         raise PanelError(403, "Confirm it's you first.", "stepup")
 
 
@@ -1655,6 +1661,37 @@ def _ref_of(text: str) -> str:
     return ""
 
 
+# The Telegram buttons' callback data that tell for sure what a shop message is about (phase 1c): a receipt's
+# ✅ Confirm / ❌ Reject / 💬 Send Comment, 💬 Message Customer, ✅ Confirm without the credits → its order; a ticket's
+# ✅ Mark Resolved → the ticket. The guessed ref (_ref_of) can be wrong: "⚠️ Same receipt image as Order #12" heads the
+# receipt of order 55 (review finding 3), so actions and Telegram edits only ever go by these.
+_CB_REFS = ((re.compile(r"^(?:admin_confirm|admin_reject|admin_comment|admin_msg|confirm_nocredits):(\d{1,18})$"), "order"),
+            (re.compile(r"^ticketresolve:(\d{1,18})$"), "ticket"))
+
+
+def _markup_rows(markup) -> list:
+    if isinstance(markup, str):
+        markup = json.loads(markup)
+    return (markup or {}).get("inline_keyboard") or []
+
+
+def _callbacks(markup) -> list:
+    try:
+        return [str(b["callback_data"])[:64] for row in _markup_rows(markup) for b in row
+                if isinstance(b, dict) and b.get("callback_data")][:12]
+    except Exception:
+        return []
+
+
+def _ref_of_callbacks(cbs) -> str:
+    for cb in cbs or ():
+        for rx, name in _CB_REFS:
+            m = rx.match(cb)
+            if m:
+                return f"{name}:{m.group(1)}"
+    return ""
+
+
 def _labels(markup) -> list:
     try:
         if isinstance(markup, str):
@@ -1666,8 +1703,10 @@ def _labels(markup) -> list:
 
 
 def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_file_id: str = None,
-              tg_message_id: int = None, source_id: str = None, kind: str = None, at: float = None) -> int:
-    """Stores one inbox item (secrets masked); returns its id, or 0 when it was already stored (same bot + source_id)."""
+              tg_message_id: int = None, source_id: str = None, kind: str = None, at: float = None,
+              cb=None, ref: str = None) -> int:
+    """Stores one inbox item (secrets masked); returns its id, or 0 when it was already stored (same bot + source_id).
+    cb: the Telegram buttons' callback data (shop items); ref: the exact reference they give, instead of a guess."""
     if bot not in INBOX_BOTS:
         raise ValueError("bot")
     text = S._mask_secrets(str(text or "")[:20000].strip())[:INBOX_MAX_BODY]
@@ -1681,10 +1720,11 @@ def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_f
     try:
         cur = conn.execute(
             "INSERT OR IGNORE INTO panel_inbox (bot, source_id, kind, title, body, buttons, media_kind, media_file_id, "
-            "ref, tg_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "ref, tg_message_id, created_at, cb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (bot, (str(source_id)[:80] if source_id else None), kind, title, text,
              json.dumps([str(b)[:60] for b in (buttons or [])][:12], ensure_ascii=False), media_kind,
-             media_file_id, _ref_of(text), tg_message_id, at))
+             media_file_id, ref if ref else _ref_of(text), tg_message_id, at,
+             json.dumps([str(c)[:64] for c in cb][:12]) if cb else None))
         conn.commit()
         new_id = cur.lastrowid if cur.rowcount else 0
     finally:
@@ -1722,7 +1762,9 @@ def capture_shop_send(endpoint: str, params: dict, result) -> None:
         file_id = (msg["photo"][-1] or {}).get("file_id")
     elif media_kind in ("document", "video", "animation", "voice", "audio") and isinstance(msg.get(media_kind), dict):
         file_id = msg[media_kind].get("file_id")
-    inbox_add("shop", text or "", _labels(params.get("reply_markup")), media_kind, file_id, msg.get("message_id"))
+    cbs = _callbacks(params.get("reply_markup"))
+    inbox_add("shop", text or "", _labels(params.get("reply_markup")), media_kind, file_id, msg.get("message_id"),
+              cb=cbs, ref=_ref_of_callbacks(cbs) or None)
 
 
 async def http_panel_inbox(request):
@@ -1766,7 +1808,8 @@ def _inbox_row(r: dict) -> dict:
     return {"id": r["id"], "bot": r["bot"], "kind": r["kind"], "title": r["title"], "body": r["body"],
             "buttons": buttons, "media": r["media_kind"] or "", "has_image": bool(r["media_file_id"] and
                                                                                r["media_kind"] == "photo"),
-            "ref": r["ref"] or "", "at": r["created_at"], "read": bool(r["read_at"])}
+            "ref": r["ref"] or "", "at": r["created_at"], "read": bool(r["read_at"]),
+            "actionable": bool(r.get("cb"))}
 
 
 @route("inbox", "GET")
@@ -1791,7 +1834,16 @@ async def api_inbox(request, sess):
     rows = _q(f"SELECT * FROM panel_inbox WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT 41", tuple(args))
     counts = {r["bot"]: r["n"] for r in _q("SELECT bot, COUNT(*) AS n FROM panel_inbox WHERE read_at IS NULL "
                                            "GROUP BY bot")}
-    return _j({"ok": True, "items": [_inbox_row(r) for r in rows[:40]], "more": len(rows) > 40,
+    out = [_inbox_row(r) for r in rows[:40]]
+    try:   # phase 1c: what the shop item is about, as it stands now (an order's status, a ticket's)
+        live = _shop_live([i["ref"] for i in out if i["bot"] == "shop" and i["ref"]])
+    except Exception:
+        logger.exception("panel: the inbox's live states couldn't be read")
+        live = {}
+    for i in out:
+        if i["bot"] == "shop" and i["ref"] in live:
+            i["live"] = live[i["ref"]]
+    return _j({"ok": True, "items": out, "more": len(rows) > 40,
                "unread": {b: counts.get(b, 0) for b in INBOX_BOTS}, "unread_total": sum(counts.values())})
 
 
@@ -1827,16 +1879,385 @@ async def api_inbox_image(request, sess):
         item = None
     if not item or item["media_kind"] != "photo" or not item["media_file_id"]:
         raise PanelError(404, "No picture.", "not_found")
+    return await _tg_image(request, item["media_file_id"])
+
+
+async def _tg_image(request, file_id: str):
+    """A picture kept in Telegram (an inbox item's photo, a receipt, a ticket's screenshot), fetched by the shop bot.
+    10 MB at most; its type sniffed (png / webp, else jpeg)."""
+    from aiohttp import web
     bot = _bot(request)
     if bot is None:
         raise PanelError(503, "The bot isn't ready.", "unavailable")
-    tg_file = await bot.get_file(item["media_file_id"])
+    try:
+        tg_file = await bot.get_file(file_id)
+    except Exception:
+        logger.exception("panel: a picture couldn't be fetched from Telegram")
+        raise PanelError(502, "Telegram didn't give the picture. Open it in Telegram.", "unavailable")
     if (tg_file.file_size or 0) > 10 * 1024 * 1024:
         raise PanelError(413, "The picture is too large to show here.", "too_large")
     data = bytes(await tg_file.download_as_bytearray())
     kind = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
     return web.Response(body=data, content_type=kind, headers={"Cache-Control": "no-store", "X-Content-Type-Options":
                                                                 "nosniff"})
+
+
+# --- shop actions (phase 1c, part A) ---------------------------------------------------------------------------------
+# The owner works the shop's queue from here: receipts (✅ confirm / ❌ reject an unpaid order), units to deliver,
+# tickets, customers' messages on an order, and a customer search. Every action calls the same core the Telegram
+# buttons use (in-process, bot.py), so both stay consistent; the Telegram message it answers loses its buttons.
+# Switch: ADMIN_PANEL_ACTIONS (default: all five on; a subset like "tickets,messages", or "none"). Confirm, reject,
+# deliver and showing a hidden detail need a passkey / authenticator check in the last SHOP_STEPUP_SECONDS. Every POST
+# carries "idem" (made when its form opens): a repeat of the same one gets the first answer, nothing is done twice.
+SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
+SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
+IDEM_SECONDS = 10 * 60
+MAX_TEXT = 3500
+_IDEM: dict = {}                     # (session id, idem) -> (expires, status, payload); payload None = still running
+_IDEM_RE = re.compile(r"[A-Za-z0-9_-]{16,40}")
+_SECRET_LABEL_RE = re.compile(r"(?i)pass|serial|code|otp")
+HIDDEN = "•••••• (hidden)"
+
+
+def shop_actions_on() -> set:
+    raw = _env("ADMIN_PANEL_ACTIONS").lower()
+    if not raw or raw == "all":
+        return set(SHOP_ACTIONS)
+    if raw in ("none", "off", "0"):
+        return set()
+    return {a.strip() for a in raw.split(",")} & set(SHOP_ACTIONS)
+
+
+def _can() -> dict:
+    on = shop_actions_on()
+    return {a: a in on for a in SHOP_ACTIONS}
+
+
+def _int_id(x) -> int:
+    """A positive whole-number id from JSON (never a bool), else 400."""
+    if isinstance(x, bool) or not isinstance(x, int) or not 0 < x < 2 ** 62:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return x
+
+
+def _q_id(request, key: str = "id") -> int:
+    try:
+        v = int(request.query.get(key, ""))
+    except ValueError:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    if not 0 < v < 2 ** 62:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return v
+
+
+def _text(data: dict, key: str, limit: int = MAX_TEXT, required: bool = True) -> str:
+    v = data.get(key)
+    if v is None and not required:
+        return ""
+    if not isinstance(v, str):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    v = v.strip()
+    if required and not v:
+        raise PanelError(400, "Type the text first.", "empty")
+    if len(v) > limit:
+        raise PanelError(400, f"That's too long (at most {limit} characters).", "too_long")
+    return v
+
+
+def _shop_db():
+    return sqlite3.connect(S.DB_PATH, timeout=10)
+
+
+def _mask_fields(fields) -> list:
+    return [{"label": f.get("label", ""), "value": HIDDEN if _SECRET_LABEL_RE.search(str(f.get("label", ""))) else
+             S._mask_secrets(str(f.get("value", "")))} for f in (fields or [])]
+
+
+def _order_can(status: str, paid: bool) -> list:
+    on, can = shop_actions_on(), []
+    if "confirm" in on and not paid and status in ("awaiting_confirmation", "rejected"):
+        can.append("confirm")
+    if "reject" in on and status == "awaiting_confirmation":
+        can.append("reject")
+    if "messages" in on:
+        can.append("message")
+    return can
+
+
+def _shop_live(refs) -> dict:
+    """{"order:55": {status, paid, can}, "ticket:7": {status}} as they stand now in the shop DB (two queries)."""
+    orders, tickets = set(), set()
+    for ref in refs or ():
+        kind, _, n = str(ref).partition(":")
+        if n.isdigit() and len(n) <= 18:
+            (orders if kind == "order" else tickets if kind == "ticket" else set()).add(int(n))
+    out = {}
+    conn = _shop_db()
+    try:
+        if orders:
+            ids = sorted(orders)[:500]
+            for oid, status, paid_at in conn.execute(
+                    f"SELECT id, status, paid_at FROM orders WHERE id IN ({','.join('?' * len(ids))})", ids):
+                paid = status == "paid" or (status == "delivered" and bool(paid_at))   # = db_order_payment_confirmed
+                out[f"order:{oid}"] = {"status": status, "paid": paid, "can": _order_can(status, paid)}
+        if tickets:
+            ids = sorted(tickets)[:500]
+            for tid, status in conn.execute(
+                    f"SELECT id, status FROM tickets WHERE id IN ({','.join('?' * len(ids))})", ids):
+                out[f"ticket:{tid}"] = {"status": status}
+    finally:
+        conn.close()
+    return out
+
+
+def _live_order(order_id: int) -> dict:
+    return _shop_live([f"order:{order_id}"]).get(f"order:{order_id}", {"status": "missing", "paid": False, "can": []})
+
+
+_ORDER_COLS = ("id, user_id, username, items_json, total, status, created_at, payment_method, payer_name, "
+               "receipt_photo_file_id, credits_applied, discount_code, paid_at, source")
+
+
+def _order_card(r) -> dict:
+    (oid, uid, uname, items_json, total, status, created, method, payer, photo, credits, code, paid_at, source) = r
+    try:
+        items = [{"name": S.MENU.get(i, (i,))[0], "qty": q} for i, q in json.loads(items_json or "{}").items()]
+    except (TypeError, ValueError, AttributeError):
+        items = []
+    return {"order_id": oid, "user_id": uid, "customer": S._who_id(uid, uname) if uid else "🧾 by admin",
+            "items": items, "total": round(float(total or 0), 2), "method": method or "", "payer": payer or "",
+            "created": (created or "")[:16].replace("T", " "), "has_photo": bool(photo),
+            "credits_applied": credits or 0, "discount_code": code or "", "status": status,
+            "paid": status == "paid" or (status == "delivered" and bool(paid_at)), "by_admin": source == "admin"}
+
+
+def _orders(where: str, args=()) -> list:
+    conn = _shop_db()
+    try:
+        rows = conn.execute(f"SELECT {_ORDER_COLS} FROM orders WHERE {where}", args).fetchall()
+    finally:
+        conn.close()
+    return [_order_card(r) for r in rows]
+
+
+async def _tg_mark_handled(bot, needle: str, text: str = None) -> str:
+    """The shop's Telegram message(s) to the owner whose buttons carry `needle` (e.g. "admin_confirm:55"): with text,
+    their caption / text becomes it (the buttons go, like a tap in Telegram does); without, only the buttons are
+    removed. Only messages the inbox captured with their callback data (newest 5). Returns "updated" (at least one
+    edited), "not_updated" (none could be) or "none" (no such message known). Never raises; marks those items read."""
+    try:
+        like = '%"' + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + '"%'
+        rows = _q("SELECT id, tg_message_id FROM panel_inbox WHERE bot = 'shop' AND tg_message_id IS NOT NULL AND "
+                  "cb LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 5", (like,))
+    except Exception:
+        logger.exception("panel: the Telegram messages for %s couldn't be looked up", needle)
+        return "not_updated"
+    if not rows:
+        return "none"
+    if bot is None:
+        return "not_updated"
+    done = 0
+    for r in rows:
+        mid = r["tg_message_id"]
+        try:
+            if text is None:
+                await bot.edit_message_reply_markup(chat_id=_admin_id(), message_id=mid, reply_markup=None)
+            else:
+                try:   # a receipt photo's caption, else a text message (like bot._safe_edit_confirmation)
+                    await bot.edit_message_caption(chat_id=_admin_id(), message_id=mid, caption=text)
+                except Exception:
+                    await bot.edit_message_text(chat_id=_admin_id(), message_id=mid, text=text)
+            done += 1
+        except Exception as e:
+            logger.info("panel: Telegram message %s not updated (%s)", mid, type(e).__name__)
+    try:
+        _x(f"UPDATE panel_inbox SET read_at = COALESCE(read_at, ?) WHERE id IN ({','.join('?' * len(rows))})",
+           (time.time(), *[r["id"] for r in rows]))
+    except Exception:
+        logger.exception("panel: inbox items not marked read")
+    return "updated" if done else "not_updated"
+
+
+def _pop_waiting(request, key: str, value) -> None:
+    """The owner had tapped the same thing in Telegram and the bot waits for his text: that wait ends (only when it is
+    for this very order / ticket / unit, like bot.http_admin_delete_order does)."""
+    try:
+        ud = request.app["application"].user_data[_admin_id()]
+        if ud.get(key) == value:
+            ud.pop(key, None)
+    except Exception:
+        logger.exception("panel: the Telegram prompt %s couldn't be cleared", key)
+
+
+def _ctx(request):
+    return S._HttpContext(request.app["application"], _admin_id())
+
+
+async def _shop_action(request, sess, action: str, stepup: bool = False):
+    """Switch → fresh check (if needed) → body → idempotency → rate. Returns (data, replay response or None)."""
+    if action not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    if stepup:
+        _need_stepup(sess, SHOP_STEPUP_SECONDS)
+    data = await _body(request)
+    idem = data.get("idem")
+    if not isinstance(idem, str) or not _IDEM_RE.fullmatch(idem):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    now = time.time()
+    for k in [k for k, v in _IDEM.items() if v[0] < now]:
+        _IDEM.pop(k, None)
+    key = (sess["id"], idem)
+    hit = _IDEM.get(key)
+    if hit is not None:
+        if hit[2] is None:
+            raise PanelError(409, "Still working on it…", "busy")
+        return data, _j(hit[2], hit[1])
+    if not S._web_rate(f"apanel:act:{sess['id']}", 30, 60):
+        raise PanelError(429, "Too many actions. Wait a minute.", "rate")
+    _IDEM[key] = (now + IDEM_SECONDS, 0, None)
+    data["_idem_key"] = key
+    return data, None
+
+
+def _done(data: dict, payload: dict, status: int = 200):
+    """The answer of an action, kept for a repeat of the same idem."""
+    key = data.get("_idem_key")
+    if key is not None:
+        _IDEM[key] = (time.time() + IDEM_SECONDS, status, payload)
+    return _j(payload, status)
+
+
+def _idem_drop(data: dict) -> None:
+    """The action failed before anything was done (a bad request): the same idem may be tried again."""
+    key = data.get("_idem_key")
+    if key is not None:
+        _IDEM.pop(key, None)
+
+
+@route("shop/work", "GET")
+async def api_shop_work(request, sess):
+    receipts = _orders("status = 'awaiting_confirmation' ORDER BY id LIMIT 100")
+    counts = {"receipts": len(receipts), "pending": S.db_pending_order_count(), "tickets": S.db_unresolved_ticket_count(),
+              "messages": S.db_unread_inbox_count()}
+    return _j({"ok": True, "counts": counts, "can": _can(), "receipts": receipts})
+
+
+@route("shop/order", "GET")
+async def api_shop_order(request, sess):
+    oid = _q_id(request)
+    cards = _orders("id = ?", (oid,))
+    if not cards:
+        raise PanelError(404, "That order no longer exists.", "not_found")
+    conn = _shop_db()
+    try:
+        units = [{"fid": f, "name": S.fid_title(f, i), "unit": n, "state": st}
+                 for f, i, n, st in conn.execute("SELECT id, item_id, unit_no, state FROM fulfilment WHERE order_id = ? "
+                                                 "ORDER BY id", (oid,))]
+        thread = [{"id": m, "direction": d, "body": S._mask_secrets(b or "")[:3000], "at": (a or "")[:16].replace("T", " "),
+                   "read": bool(r), "delivered": bool(dl)}
+                  for m, d, b, a, r, dl in conn.execute("SELECT id, direction, body, created_at, is_read, delivered "
+                                                        "FROM messages WHERE order_id = ? ORDER BY id DESC LIMIT 50",
+                                                        (oid,))]
+    finally:
+        conn.close()
+    return _j({"ok": True, "order": cards[0], "units": units, "messages": thread[::-1], "live": _live_order(oid)})
+
+
+@route("shop/receipt", "GET")
+async def api_shop_receipt(request, sess):
+    oid = _q_id(request, "order")
+    file_id = S.db_get_payment_record(oid)[2]
+    if not file_id:
+        raise PanelError(404, "No picture (a PDF or several files: see Telegram).", "not_found")
+    return await _tg_image(request, file_id)
+
+
+@route("shop/pending", "GET")
+async def api_shop_pending(request, sess):
+    keep = ("fid", "order_id", "name", "unit", "customer", "state", "date", "imd", "template", "admin_note",
+            "order_done")
+    items = []
+    for it in S.db_admin_pending():
+        row = {k: it.get(k) for k in keep}
+        row["fields"] = _mask_fields(it.get("fields"))
+        row["by_admin"] = bool(it.get("admin") and not it["admin"].get("customer"))
+        items.append(row)
+    return _j({"ok": True, "items": items, "can": _can()})
+
+
+@route("shop/tickets", "GET")
+async def api_shop_tickets(request, sess):
+    status = "resolved" if request.query.get("status") == "resolved" else "unresolved"
+    return _j({"ok": True, "tickets": S.db_admin_tickets(status, 60), "open": S.db_unresolved_ticket_count(),
+               "can": _can()})
+
+
+@route("shop/ticket/photo", "GET")
+async def api_shop_ticket_photo(request, sess):
+    ticket = S.db_get_ticket(_q_id(request))
+    if not ticket or not ticket[8]:
+        raise PanelError(404, "No screenshot.", "not_found")
+    return await _tg_image(request, ticket[8])
+
+
+@route("shop/messages", "GET")
+async def api_shop_messages(request, sess):
+    rows = S.db_inbox_messages(read=False)[:100]
+    return _j({"ok": True, "can": _can(), "messages": [
+        {"id": m, "order_id": o, "customer": f"@{u}" if u else "", "body": S._mask_secrets(b or "")[:3000],
+         "at": (a or "")[:16].replace("T", " "), "delivered": bool(d)} for m, o, u, b, a, d in rows]})
+
+
+@route("shop/customers", "GET")
+async def api_shop_customers(request, sess):
+    q = request.query.get("q", "")
+    if len(q) > 64:
+        raise PanelError(400, "Search is too long.", "bad_request")
+    return _j({"ok": True, "customers": S.db_admin_customer_search(q)})
+
+
+def _masked_info(text: str) -> str:
+    """A unit's "Label: value" lines with passwords, serials and codes hidden."""
+    out = []
+    for line in str(text or "").split("\n"):
+        label, sep, _ = line.partition(":")
+        out.append(f"{label}: {HIDDEN}" if sep and _SECRET_LABEL_RE.search(label) else S._mask_secrets(line))
+    return "\n".join(out)
+
+
+@route("shop/customer", "GET")
+async def api_shop_customer(request, sess):
+    uid = _q_id(request)
+    c = S.db_admin_customer(uid)
+    if not c:
+        raise PanelError(404, "No record of that customer.", "not_found")
+    for part in ("delivered", "pending"):
+        for u in c.get(part) or []:
+            u["info"] = _masked_info(u.get("info"))
+    orders = [{"order_id": o, "items": [S.MENU.get(i, (i,))[0] + (f" ×{q}" if q != 1 else "")
+                                        for i, q in (json.loads(j or "{}") or {}).items()],
+               "total": round(float(t or 0), 2), "status": st, "created": (a or "")[:10]}
+              for o, j, t, st, a in S.db_user_orders(uid, 20)]
+    conn = _shop_db()
+    try:
+        deliveries = [{"id": d, "order_id": o, "name": S.MENU.get(i, (i,))[0] if i else "",
+                       "text": _masked_info(m)[:300], "at": (a or "")[:16].replace("T", " ")}
+                      for d, o, i, m, a in conn.execute("SELECT id, order_id, item_id, message, delivered_at FROM "
+                                                        "deliveries WHERE user_id = ? ORDER BY id DESC LIMIT 50", (uid,))]
+    finally:
+        conn.close()
+    return _j({"ok": True, "customer": c, "orders": orders, "deliveries": deliveries})
+
+
+@route("shop/customer/chat", "GET")
+async def api_shop_customer_chat(request, sess):
+    uid = _q_id(request)
+    try:
+        limit = min(max(int(request.query.get("limit", "60")), 1), 200)
+    except ValueError:
+        limit = 60
+    return _j({"ok": True, "chat": [{"direction": d, "body": (b or "")[:2000], "at": (a or "")[:16].replace("T", " ")}
+                                    for d, b, a in S.db_customer_chat(uid, limit)]})
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------
