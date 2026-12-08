@@ -1562,6 +1562,15 @@ async def api_audit(request, sess):
 _PERIODS = {"today": 1, "7": 7, "30": 30}
 
 
+
+def _toolkit_items() -> frozenset:
+    """The shop's Toolkit products: TOOLKIT_ITEMS (plans and credits, 8 Dec 2026) or the older TOOLKIT_DAYS."""
+    for name in ("TOOLKIT_ITEMS", "TOOLKIT_DAYS"):
+        v = getattr(S, name, None)
+        if v:
+            return frozenset(v)
+    return frozenset()
+
 def _period(request) -> str:
     p = request.query.get("period", "today")
     if p not in _PERIODS:
@@ -1601,9 +1610,9 @@ def shop_card(period: str) -> dict:
             items = json.loads(items_json or "{}")
         except ValueError:
             continue
-        units = sum(int(q) for k, q in items.items() if k in S.TOOLKIT_DAYS)
+        units = sum(int(q) for k, q in items.items() if k in _toolkit_items())
         toolkit_units += units
-        if units and all(k in S.TOOLKIT_DAYS for k in items):
+        if units and all(k in _toolkit_items() for k in items):
             toolkit_revenue += float(total or 0)
     return {"ok": True, "basis": f"local days ({_offset_label()})", "revenue": round(revenue, 2),
             "orders": sum(c for _, _, c in methods), "units": sum(q for _, q in counts),
