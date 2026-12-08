@@ -1588,7 +1588,11 @@ import contextvars  # noqa: E402
 INBOX_DAYS = 90
 INBOX_BOTS = ("shop", "utdreg", "chatbot", "toolkit")
 INBOX_MAX_BODY = 4000
-_FROM_OWNER = contextvars.ContextVar("panel_from_owner", default=False)
+# The task answering the owner's own update or Mini App call (review M2/M3): only sends made by that very task are menu
+# traffic. Work it starts on its own (create_task, a job, a delivery that finishes minutes later) runs in other tasks,
+# so its messages are notifications, even though they inherit this variable.
+_OWNER_TASK = contextvars.ContextVar("panel_owner_task", default=None)
+_INBOX_ADDS = {"n": 0}
 _SEND_ENDPOINTS = {"sendMessage": None, "sendPhoto": "photo", "sendDocument": "document", "sendVideo": "video",
                    "sendAnimation": "animation", "sendVoice": "voice", "sendAudio": "audio", "sendMediaGroup": "album"}
 _KEY_CALLER_BOT = {"PANEL_UTDREG_KEY": "utdreg", "PANEL_TOOLKIT_KEY": "toolkit", "PANEL_CHATBOT_KEY": "chatbot"}
@@ -1612,15 +1616,27 @@ _REF_RES = (("order", re.compile(r"(?i)\border\s*(?:no\.?|number|#)?\s*#?(\d{1,9
             ("problem", re.compile(r"\bP(\d{1,9})\b")))
 
 
+def _current_task():
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
 def mark_from_owner(value: bool = True) -> None:
-    """The work going on now answers the owner himself (menu traffic): its messages to him aren't inbox items."""
-    _FROM_OWNER.set(bool(value))
+    """The task running now answers the owner himself (menu traffic): its own messages to him aren't inbox items."""
+    _OWNER_TASK.set(_current_task() if value else None)
+
+
+def _from_owner() -> bool:
+    task = _OWNER_TASK.get()
+    return task is not None and task is _current_task()
 
 
 async def tg_mark_update(update, context):
     """First handler group (before the lock gate): marks whether this update comes from the owner."""
     user = getattr(update, "effective_user", None)
-    _FROM_OWNER.set(bool(user is not None and _admin_id() and user.id == _admin_id()))
+    mark_from_owner(bool(user is not None and _admin_id() and user.id == _admin_id()))
 
 
 def _kind_of(text: str) -> str:
@@ -1654,11 +1670,11 @@ def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_f
     """Stores one inbox item (secrets masked); returns its id, or 0 when it was already stored (same bot + source_id)."""
     if bot not in INBOX_BOTS:
         raise ValueError("bot")
-    text = S._mask_secrets(str(text or "").strip())[:INBOX_MAX_BODY]
+    text = S._mask_secrets(str(text or "")[:20000].strip())[:INBOX_MAX_BODY]
     if not text and not media_kind:
         return 0
     title = (text.split("\n", 1)[0] if text else f"[{media_kind}]")[:200]
-    kind = kind if kind in {k for k, _ in _KINDS} | {"other"} else _kind_of(text)
+    kind = kind if isinstance(kind, str) and kind in {k for k, _ in _KINDS} | {"other"} else _kind_of(text)
     now = time.time()
     at = at if isinstance(at, (int, float)) and now - 7 * 86400 < at <= now + 60 else now
     conn = _db()
@@ -1670,15 +1686,22 @@ def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_f
              json.dumps([str(b)[:60] for b in (buttons or [])][:12], ensure_ascii=False), media_kind,
              media_file_id, _ref_of(text), tg_message_id, at))
         conn.commit()
-        return cur.lastrowid if cur.rowcount else 0
+        new_id = cur.lastrowid if cur.rowcount else 0
     finally:
         conn.close()
+    _INBOX_ADDS["n"] += 1
+    if _INBOX_ADDS["n"] % 200 == 1:   # the 90 days are kept also while nobody signs in (review M1)
+        try:
+            _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
+        except Exception:
+            logger.exception("panel: old inbox items not removed")
+    return new_id
 
 
 def capture_shop_send(endpoint: str, params: dict, result) -> None:
     """Called by bot.ChatLoggingRequest.post after a send went out: a message to the owner that wasn't an answer to his
     own update becomes an inbox item. Never raises (the caller wraps it too)."""
-    if endpoint not in _SEND_ENDPOINTS or S is None or _FROM_OWNER.get() or not enabled():
+    if endpoint not in _SEND_ENDPOINTS or S is None or _from_owner() or not enabled():
         return
     try:
         if not _admin_id() or int(params.get("chat_id")) != _admin_id():
@@ -1715,6 +1738,8 @@ async def http_panel_inbox(request):
         return _key_refused(request)
     if not enabled():
         return web.json_response({"ok": False, "panel": "off"}, status=503)
+    if not S._web_rate(f"apanel:inbox:{caller}", 120, 60):   # review L2: a leaked key can't fill the volume
+        return web.json_response({"ok": False, "error": "Too many requests"}, status=429)
     try:
         data = await S._web_body(request, 256 * 1024)
         items = data.get("items")
@@ -1758,7 +1783,7 @@ async def api_inbox(request, sess):
         like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         args += [like, like]
     try:
-        before = int(q.get("before") or 0)
+        before = min(max(int(q.get("before") or 0), 0), 2 ** 62)
     except ValueError:
         before = 0
     if before > 0:
@@ -1782,7 +1807,7 @@ async def api_inbox_read(request, sess):
             n = _x("UPDATE panel_inbox SET read_at = ? WHERE read_at IS NULL", (now,))
         audit("inbox_read_all", request, sess, {"bot": bot if bot in INBOX_BOTS else "all", "items": n})
         return _j({"ok": True, "marked": n})
-    ids = [i for i in (data.get("ids") or []) if isinstance(i, int) and not isinstance(i, bool)][:200]
+    ids = [i for i in (data.get("ids") or []) if isinstance(i, int) and not isinstance(i, bool) and 0 < i < 2 ** 62][:200]
     unread = bool(data.get("unread"))
     if not ids:
         raise PanelError(400, "Nothing to mark.", "bad_request")
@@ -1796,8 +1821,8 @@ async def api_inbox_image(request, sess):
     """The photo of a shop inbox item (a receipt, …), fetched from Telegram by the shop bot. Images only."""
     from aiohttp import web
     try:
-        item = _q("SELECT media_kind, media_file_id FROM panel_inbox WHERE id = ?", (int(request.query.get("id", "0")),),
-                  one=True)
+        item = _q("SELECT media_kind, media_file_id FROM panel_inbox WHERE id = ?",
+                  (min(max(int(request.query.get("id", "0")), 0), 2 ** 62),), one=True)
     except ValueError:
         item = None
     if not item or item["media_kind"] != "photo" or not item["media_file_id"]:

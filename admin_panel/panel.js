@@ -576,6 +576,8 @@
   async function refreshBadge() { var r = await api("GET", "inbox?unread=1"); if (r && r.ok) setBadge(r.unread_total); }
   async function screenInbox(append) {
     var f = st.inbox;
+    var typed = document.querySelector(".ifilters input[type=text]");   // a search typed just before a filter tap
+    if (typed && st.tab === "inbox") f.q = typed.value.trim();
     var seg = h("div", { class: "seg", role: "tablist" });
     [["", "All"]].concat(Object.keys(BOTS).map(function (k) { return [k, BOTS[k][0] + " " + BOTS[k][1]]; })).forEach(function (p) {
       var b = h("button", { type: "button", class: f.bot === p[0] ? "on" : "", text: p[1], "data-bot": p[0] });
@@ -586,7 +588,7 @@
     only.querySelector("input").addEventListener("change", function (e) { f.unread = e.target.checked; screenInbox(); });
     var search = h("input", { type: "text", placeholder: "Search", value: f.q, "aria-label": "Search the inbox" });
     var timer;
-    search.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(function () { f.q = search.value.trim(); screenInbox(); }, 350); });
+    search.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(function () { f.q = search.value.trim(); shown = []; load(0); }, 350); });
     var allBtn = h("button", { class: "btn line small", type: "button", text: "Mark all read" });
     var list = h("div", { class: "inbox", id: "inboxList" }, [h("p", { class: "muted", text: "Loading…" })]);
     show([h("div", { class: "bar" }, [h("h1", { text: "Inbox" }), allBtn]), h("div", { class: "ifilters" }, [seg, h("div", { class: "row" }, [search, only])]), list]);
