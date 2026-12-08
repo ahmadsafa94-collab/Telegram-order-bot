@@ -3359,6 +3359,10 @@ _UTD_ACTS = {   # (kind, action) -> (@Utdreg_bot's action, switch, fresh check, 
     ("renewal", "fail"): ("rnw_fail", "utdapprove", False, "utd_fail"),
     ("renewal", "decline"): ("rnw_decline", "utdapprove", False, "utd_decline"),
     ("renewal", "deliver"): ("rnw_deliver", "utdapprove", True, "utd_deliver"),
+    ("renewal", "run"): ("rnw_run", "utdrun", True, "utd_run"),
+    ("registration", "run"): ("reg_run", "utdrun", True, "utd_run"),
+    ("order", "start"): ("ord_start", "utdrun", True, "utd_order"),
+    ("order", "dismiss"): ("ord_dismiss", "utdrun", False, "utd_order"),
     ("registration", "approve"): ("reg_approve", "utdapprove", True, "utd_approve"),
     ("registration", "fail"): ("reg_fail", "utdapprove", False, "utd_fail"),
     ("registration", "deliver"): ("reg_deliver", "utdapprove", True, "utd_deliver"),
@@ -3436,8 +3440,10 @@ async def _utd_decide(request, sess, kind: str):
         return replay
     try:
         args = _utd_args(data)
-        if "id" not in args:
+        if ("fid" if kind == "order" else "id") not in args:
             raise PanelError(400, "Invalid request.", "bad_request")
+        if data["action"] in ("run",) and "site_id" not in args:
+            raise PanelError(400, "Choose a website first.", "bad_request")
         if bot_action == "prob_answer":
             args["text"] = _text(data, "text", 2000)
             args["resolve"] = bool(data.get("resolve"))
@@ -3447,7 +3453,10 @@ async def _utd_decide(request, sess, kind: str):
     st, payload = await _utd_act(request, sess, data, bot_action, args)
     result = payload.get("code") or ("ok" if payload["ok"] else "refused")
     row = payload.get("row") if isinstance(payload.get("row"), dict) else {}
-    if kind == "problem":
+    if kind == "order":
+        detail = {"fid": args["fid"], "action": data["action"], "site": args.get("site_id"),
+                  "deleted_ok": bool(args.get("deleted_ok")), "started": payload.get("started") or "", "result": result}
+    elif kind == "problem":
         detail = {"id": args["id"], "action": data["action"], "result": result}
         if bot_action == "prob_answer":
             detail.update(len=len(args["text"]), resolve=args["resolve"])
@@ -3459,9 +3468,14 @@ async def _utd_decide(request, sess, kind: str):
             detail.update(order=row.get("order_id"), forced=bool(args.get("force")), delivery=payload.get("delivery") or "")
         elif data["action"] == "deliver":
             detail["delivery"] = payload.get("delivery") or ""
+        elif data["action"] == "run":
+            detail.update(site=args["site_id"], deleted_ok=bool(args.get("deleted_ok")))
     audit(event, request, sess, detail, "ok" if payload["ok"] else ("unknown" if st == 504 else "refused"))
     if payload["ok"]:
-        _utd_mark_read([f"{kind}:{args['id']}"] + ([f"renewal:{payload['renewal']}"] if payload.get("renewal") else []))
+        refs = [f"utdorder:{args['fid']}"] if kind == "order" else [f"{kind}:{args['id']}"]
+        if payload.get("renewal"):
+            refs.append(f"renewal:{payload['renewal']}")
+        _utd_mark_read(refs)
     if st in (504, 503) or (st >= 500 and st != 502):
         return _j(payload, st)
     return _done(data, payload, st)
@@ -3469,14 +3483,23 @@ async def _utd_decide(request, sess, kind: str):
 
 @route("utd/renewal", "POST")
 async def api_utd_renewal(request, sess):
-    """{id, action: approve|fail|decline|deliver, idem, expect?, force?}: a decision on renewal R`id` in @Utdreg_bot."""
+    """{id, action: approve|fail|decline|deliver|run, idem, expect?, force?, site_id?, deleted_ok?}: a decision on renewal
+    R`id` in @Utdreg_bot (run: ▶️ on that site; its questions and result come in Telegram and the Inbox)."""
     return await _utd_decide(request, sess, "renewal")
 
 
 @route("utd/registration", "POST")
 async def api_utd_registration(request, sess):
-    """{id, action: approve|fail|deliver, idem, expect?, force?}: a decision on registration N`id` (from an order)."""
+    """{id, action: approve|fail|deliver|run, idem, expect?, force?, site_id?, deleted_ok?}: a decision on registration
+    N`id` (from an order)."""
     return await _utd_decide(request, sess, "registration")
+
+
+@route("utd/order", "POST")
+async def api_utd_order(request, sess):
+    """{fid, action: start|dismiss, idem, site_id?, deleted_ok?}: ▶️ start a pending order (its R / N; with a site it runs
+    at once, after the 🗑 check) or ✋ remove it from @Utdreg_bot's list. Start needs the fresh check."""
+    return await _utd_decide(request, sess, "order")
 
 
 @route("utd/problem", "POST")

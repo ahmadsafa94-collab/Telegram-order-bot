@@ -1203,7 +1203,7 @@
     if (r.busy) list.appendChild(msg("warn", "⏳ An automation is running in @Utdreg_bot right now."));
     var rows = [];
     if (u.chip === "approvals") {
-      rows = (r.renewals || []).concat(r.registrations || []).sort(function (a, b) { return utdRank(a) - utdRank(b) || (a.updated_at < b.updated_at ? 1 : -1); });
+      rows = (r.renewals || []).concat(r.registrations || []).sort(function (a, b) { return utdRank(a) - utdRank(b) || (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : b.id - a.id); });
       rows.forEach(function (x) { list.appendChild(utdCard(x, r, box)); });
       if (!rows.length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: "Nothing waits for your approval. 🎉" })]));
     } else if (u.chip === "orders") {
@@ -1299,10 +1299,32 @@
       acts.appendChild(msg("warn", "⚠️ Not delivered to the customer yet."));
       row.appendChild(utdButton("gold", "🔁 Deliver again", decide("deliver", null, true)));
     }
-    utdRunRow(x, r, acts, box);
     if (row.children.length) acts.appendChild(row);
+    utdRunRow(x, r, acts, box);
   }
-  function utdRunRow(x, r, acts, box) {}
+  // ▶️ Start / 🔁 Run again on a chosen site (fresh check); 🗑 a deleted subscription is asked first ("Run it anyway?")
+  function utdSites(r, kind, pick) {
+    var sites = (r.sites || {})[kind === "registration" ? "register" : "renew"] || [];
+    var sel = h("select", { "aria-label": "Website" }, sites.map(function (s) { return h("option", { value: String(s.id), text: "🌐 " + s.label }); }));
+    if (pick && sites.some(function (s) { return s.id === pick; })) sel.value = String(pick);
+    return sites.length ? sel : null;
+  }
+  async function utdRun(b, key, route, body, box) {
+    var x = await act(b, route, Object.assign({}, body, { idem: key }), box, true);
+    if (x && x.status === 409 && x.code === "deleted" && confirm((x.banner || "This subscription was deleted.") + "\n\nRun it anyway?")) {
+      x = await act(b, route, Object.assign({}, body, { idem: idem(), deleted_ok: true }), box, true);
+    }
+    return x;
+  }
+  function utdRunRow(x, r, acts, box) {
+    if (!(r.can || {}).utdrun || ["requested", "new", "awaiting_approval", "failed"].indexOf(x.status) < 0) return;
+    var sel = utdSites(r, x.kind, x.site_id);
+    if (!sel) { acts.appendChild(h("p", { class: "muted small", text: "No website can run this yet (record one in Telegram first)." })); return; }
+    var first = x.status === "requested" || x.status === "new";
+    acts.appendChild(h("div", { class: "row" }, [sel, utdButton(first ? "em" : "line", first ? "▶️ Start" : "🔁 Run again", function (b, key) {
+      return utdRun(b, key, x.kind === "renewal" ? "utd/renewal" : "utd/registration", { id: x.id, action: "run", site_id: Number(sel.value) }, box);
+    })]));
+  }
   function utdOrderCard(o, r, box) {
     var extra = h("div"), acts = h("div", { class: "stack" }), btns = [utdMore("order", o.fid, extra)];
     if (o.linked) {
@@ -1319,6 +1341,21 @@
   }
   function utdOrderActions(o, r, acts, box) {
     if (o.status === "waiting") acts.appendChild(h("p", { class: "muted small", text: "⌛ The customer is being asked for the details again." }));
+    if (!(r.can || {}).utdrun) return;
+    var busyLink = o.linked && (o.linked.status === "running" || o.linked.status === "awaiting_approval" || o.linked.status === "completed");
+    if ((o.status === "pending" || o.status === "started") && !busyLink) {
+      var sel = utdSites(r, o.kind === "new" ? "registration" : "renewal");
+      if (sel) acts.appendChild(h("div", { class: "row" }, [sel, utdButton("em", o.linked ? "▶️ Run " + o.linked.number : "▶️ Start", function (b, key) {
+        return utdRun(b, key, "utd/order", { fid: o.fid, action: "start", site_id: Number(sel.value) }, box);
+      })]));
+      else acts.appendChild(h("p", { class: "muted small", text: "No website can run this yet (record one in Telegram first)." }));
+    }
+    if (o.status === "pending" || o.status === "started" || o.status === "waiting") {
+      acts.appendChild(h("div", { class: "wacts" }, [utdButton("line", "✋ Dismiss (deliver it yourself)", function (b, key) {
+        if (!confirm("Remove order #" + o.order_id + " from @Utdreg_bot's pending orders? You deliver it from the shop yourself.")) return null;
+        return act(b, "utd/order", { fid: o.fid, action: "dismiss", idem: key }, box);
+      })]));
+    }
   }
   function utdProblemCard(p, r, box) {
     var pic = h("div"), extra = h("div"), acts = h("div", { class: "stack" }), btns = [];
