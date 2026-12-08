@@ -780,7 +780,30 @@
     rejectAction(o, row, acts, box, redraw);
     if (row.children.length) acts.insertBefore(row, acts.firstChild);
   }
-  function rejectAction(o, row, acts, box, redraw) { }   // ❌ (phase 1c, S5)
+  function rejectAction(o, row, acts, box, redraw) {   // ❌ reject an unpaid receipt (phase 1c, S5)
+    if (!(st.can || {}).reject || o.paid || o.status !== "awaiting_confirmation") return;
+    var no = h("button", { class: "btn red", type: "button", text: "❌ Reject" }), key = idem();
+    var form = h("div", { class: "stack", hidden: true }), ta = textBox("Reason for the customer (optional)", 1000);
+    var withReason = h("button", { class: "btn red", type: "button", text: "Send this reason" });
+    var standard = h("button", { class: "btn line", type: "button", text: "Send the standard text" });
+    form.appendChild(h("p", { class: "muted small", text: "Standard text: “We couldn't verify the receipt for order #" + o.order_id + ". Please double check and send a clearer screenshot, or contact us directly.”" }));
+    form.appendChild(ta); form.appendChild(h("div", { class: "wacts" }, [withReason, standard]));
+    no.addEventListener("click", function () { form.hidden = !form.hidden; if (!form.hidden) ta.focus(); });
+    function go(btn, std) {
+      return async function () {
+        if (!std && !ta.value.trim()) { ta.focus(); return; }
+        if (!confirm("Reject order #" + o.order_id + " (" + money(o.total) + ", " + o.customer + ")? The customer is told.")) return;
+        var body = std ? { order_id: o.order_id, expect_status: o.status, standard: true, idem: key }
+          : { order_id: o.order_id, expect_status: o.status, reason: ta.value, idem: key };
+        var r = await act(btn, "shop/order/reject", body, box, true);
+        if (r && (r.ok || r.status === 409 || r.status === 404)) redraw();
+      };
+    }
+    withReason.addEventListener("click", go(withReason, false));
+    standard.addEventListener("click", go(standard, true));
+    row.appendChild(no);
+    acts.appendChild(form);
+  }
   async function workReceipts(list, box, r) {
     if (!r || !r.ok) { list.textContent = ""; list.appendChild(msg("err", (r && r.error) || "Couldn't load.")); return; }
     if (!r.receipts.length) return empty(list, "No receipts to check. 🎉");

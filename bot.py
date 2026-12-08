@@ -10420,7 +10420,9 @@ async def admin_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat_id=ADMIN_CHAT_ID,
             text=(
                 f"❌ Rejecting order #{order_id}.\n\n"
-                "Type a reason to send the customer, or send /skip for a generic message:"
+                # a stale Reject button (or 🚩 Flag as fraudulent) on a paid order reverses it: said plainly (8 Dec 2026)
+                + ("⚠️ This order is PAID: rejecting it will reverse it.\n\n" if db_order_payment_confirmed(order_id) else "")
+                + "Type a reason to send the customer, or send /skip for a generic message:"
             ),
         )
 
@@ -10794,55 +10796,92 @@ async def reject_comment_reply(update: Update, context: ContextTypes.DEFAULT_TYP
     if not order:
         await update.message.reply_text("Order not found.")
         return
-    user_id = order[1]
-
-    was_paid = db_order_payment_confirmed(order_id)
-    moved = db_update_status(order_id, "rejected")
-    if moved and was_paid:
-        # Flagged after it was paid (owner, 26 Nov 2026): what the payment did is taken back once, and nothing more
-        # of it is delivered (the queue, Pending Orders, the iMD run and @Utdreg_bot all go by its status now).
-        reversed_ = db_reverse_order_payment(order_id)
-        if reversed_:
-            _, used, code, referrer, took_back = reversed_
-            notes = []
-            if used:
-                notes.append(f"{used} credit(s) given back to the customer")
-            if code:
-                notes.append(f"discount code {code}'s use restored")
-            if referrer:
-                notes.append(f"the referral credit taken back from {referrer}" if took_back
-                             else f"the referral credit of {referrer} couldn't be taken back (they already used it)")
-            left = len(db_order_undelivered_items(order_id))
-            if left:
-                notes.append(f"{left} undelivered unit(s) won't be delivered")
-            if notes:
-                await update.message.reply_text(f"↩️ Order #{order_id}: " + "; ".join(notes) + ".")
 
     body = update.message.text.strip()
-    if body == "/skip":
-        customer_text = (
-            f"❌ We couldn't verify the receipt for order #{order_id}. "
-            "Please double check and send a clearer screenshot, or contact us directly."
-        )
-    else:
-        customer_text = f"❌ Order #{order_id} rejected:\n\n{body}"
-        db_add_message(order_id, user_id, "to_customer", body, delivered=True)
-
+    result = await reject_order_core(context, order_id, None if body == "/skip" else body,
+                                     on_notes=update.message.reply_text)
+    if result["code"] == "missing":
+        await update.message.reply_text("Order not found.")
+        return
     try:
-        with web_event("payment_rejected", order_id):   # 🌐 a website customer: emailed "About your payment"
-            await context.bot.send_message(
-                chat_id=user_id,
-                text=customer_text,
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("↩️ Reply", callback_data=f"cust_reply:{order_id}")]]
-                ),
-            )
+        if not result["notified"]:
+            raise RuntimeError("customer not reached")
         await update.message.reply_text(f"✅ Order #{order_id} rejected — customer notified.")
     except Exception:
-        logger.exception("Failed to notify customer of rejection for order #%s", order_id)
+        if result["notified"]:
+            logger.exception("Failed to notify customer of rejection for order #%s", order_id)
         await update.message.reply_text(
             f"⚠️ Order #{order_id} marked rejected, but couldn't reach the customer live."
         )
+
+
+async def reject_order_core(context, order_id: int, reason, *, unpaid_only: bool = False, expect_status: str = None,
+                            on_notes=None) -> dict:
+    """Rejects an order and tells its customer (with ↩️ Reply): the typed reason, or the standard "couldn't verify the
+    receipt" text when reason is None. A paid order is reversed (credits, discount use, referral credit; its
+    undelivered units closed); on_notes(text) gets the "↩️ Order #N: …" summary of that. Shared by the chat's ❌ Reject
+    (reject_comment_reply) and the admin panel, which passes unpaid_only=True and the status the owner saw: then a paid
+    order is refused ("paid"), an order rejected already is "already" and any other status "changed" — checked right
+    before the move, so a panel reject crossing a Confirm never becomes a reversal.
+    Returns {"code": "ok" | "missing" | "paid" | "already" | "changed", "was_paid", "notes", "notified"}."""
+    out = {"code": "ok", "was_paid": False, "notes": [], "notified": False}
+    async with order_lock(order_id):
+        order = db_get_order(order_id)
+        if not order:
+            return {**out, "code": "missing"}
+        user_id = order[1]
+        was_paid = db_order_payment_confirmed(order_id)
+        out["was_paid"] = was_paid
+        if unpaid_only and was_paid:
+            return {**out, "code": "paid"}
+        if unpaid_only and order[5] == "rejected":
+            return {**out, "code": "already"}
+        if expect_status is not None and order[5] != expect_status:
+            return {**out, "code": "changed"}
+        moved = db_update_status(order_id, "rejected")
+        if moved and was_paid:
+            # Flagged after it was paid (owner, 26 Nov 2026): what the payment did is taken back once, and nothing more
+            # of it is delivered (the queue, Pending Orders, the iMD run and @Utdreg_bot all go by its status now).
+            reversed_ = db_reverse_order_payment(order_id)
+            if reversed_:
+                _, used, code, referrer, took_back = reversed_
+                notes = []
+                if used:
+                    notes.append(f"{used} credit(s) given back to the customer")
+                if code:
+                    notes.append(f"discount code {code}'s use restored")
+                if referrer:
+                    notes.append(f"the referral credit taken back from {referrer}" if took_back
+                                 else f"the referral credit of {referrer} couldn't be taken back (they already used it)")
+                left = len(db_order_undelivered_items(order_id))
+                if left:
+                    notes.append(f"{left} undelivered unit(s) won't be delivered")
+                out["notes"] = notes
+                if notes and on_notes is not None:
+                    await on_notes(f"↩️ Order #{order_id}: " + "; ".join(notes) + ".")
+
+        if reason is None:
+            customer_text = (
+                f"❌ We couldn't verify the receipt for order #{order_id}. "
+                "Please double check and send a clearer screenshot, or contact us directly."
+            )
+        else:
+            customer_text = f"❌ Order #{order_id} rejected:\n\n{reason}"
+            db_add_message(order_id, user_id, "to_customer", reason, delivered=True)
+
+        try:
+            with web_event("payment_rejected", order_id):   # 🌐 a website customer: emailed "About your payment"
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text=customer_text,
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("↩️ Reply", callback_data=f"cust_reply:{order_id}")]]
+                    ),
+                )
+            out["notified"] = True
+        except Exception:
+            logger.exception("Failed to notify customer of rejection for order #%s", order_id)
+    return out
 
 
 async def admin_comment_start(update: Update, context: ContextTypes.DEFAULT_TYPE):

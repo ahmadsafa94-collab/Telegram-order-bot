@@ -2476,6 +2476,47 @@ async def api_shop_order_confirm(request, sess):
     return _done(data, {"ok": False, "error": error, "code": result, "tg": tg, "live": live}, status)
 
 
+@route("shop/order/reject", "POST")
+async def api_shop_order_reject(request, sess):
+    """{order_id, expect_status: "awaiting_confirmation", reason | standard: true, idem}: ❌ an UNPAID order's receipt
+    is rejected and the customer told (bot.reject_order_core with unpaid_only). Reversing a paid order stays in
+    Telegram (🚩 Flag as fraudulent / reverse)."""
+    data, replay = await _shop_action(request, sess, "reject", stepup=True)
+    if replay is not None:
+        return replay
+    oid, expect = _order_body(data)
+    try:
+        if expect != "awaiting_confirmation":
+            raise PanelError(400, "Invalid request.", "bad_request")
+        standard = data.get("standard") is True
+        reason = None if standard else _text(data, "reason", 1000)
+        if standard and data.get("reason") not in (None, ""):
+            raise PanelError(400, "Invalid request.", "bad_request")
+    except PanelError:
+        _idem_drop(data)
+        raise
+    result = await S.reject_order_core(_ctx(request), oid, reason, unpaid_only=True, expect_status=expect)
+    code, tg = result["code"], "none"
+    if code in ("ok", "already"):
+        _pop_waiting(request, "awaiting_reject_comment_for_order", oid)
+    if code == "ok":
+        tg = await _tg_mark_handled(_bot(request), f"admin_reject:{oid}", f"❌ Order #{oid} rejected. (from the panel)")
+    audit("shop_reject", request, sess, {"order": oid, "standard": standard, "reason_len": len(reason or ""),
+                                         "result": code, "tg": tg}, "ok" if code == "ok" else "refused")
+    live = _live_order(oid)
+    if code == "ok":
+        return _done(data, {"ok": True, "tg": tg, "live": live, "notified": result["notified"], "note": (
+            f"❌ Order #{oid} rejected — customer notified." if result["notified"] else
+            f"⚠️ Order #{oid} marked rejected, but couldn't reach the customer live.")})
+    status, error = {
+        "missing": (404, "That order no longer exists."),
+        "paid": (409, "This order is already paid. Reversing a paid order stays in Telegram."),
+        "already": (409, f"Order #{oid} was already rejected."),
+        "changed": (409, f"Order #{oid} changed meanwhile (now: {live['status'].replace('_', ' ')}). Look again."),
+    }[code]
+    return _done(data, {"ok": False, "error": error, "code": code, "live": live}, status)
+
+
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
 _PERIODS = {"today": 1, "7": 7, "30": 30, "all": None}   # "all" = Overall (owner, 8 Dec 2026): everything kept
