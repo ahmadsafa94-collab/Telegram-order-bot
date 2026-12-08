@@ -17,15 +17,20 @@ Sessions: cookie __Host-ma_admin (Secure, HttpOnly, SameSite=Strict, Path=/, no 
 idle / 12 h absolute, bound to the browser's User-Agent; a new token at each step up (Telegram → second factor).
 Every request re-checks the session in the database. Every POST: Origin must be the panel's exact origin AND the
 X-Admin-Csrf header must match the session. Strict CSP (no inline script or style), no-store everywhere, no CORS.
-Everything is recorded in admin_audit. Off unless ADMIN_PANEL_ENABLED=1 and ADMIN_PANEL_SECRET (≥ 32 characters) is set;
+Everything is recorded in admin_audit. All of the panel's data (sessions, passkeys, authenticator, recovery codes,
+set-up codes, audit, the lock, the reset marker) lives in its OWN SQLite file next to DB_PATH (db_path(): admin_panel.db),
+which the nightly backup, 🗄 Backup and /restore never touch, so restoring a backup can't change who gets in. A sign-in
+alert's "🚫 Not me" button signs out that one sign-in, once; passkeys are never refused by the wrong-code counters (only
+authenticator and recovery codes are: 5 per sign-in, 20 an hour, 60 a day in all). Off unless ADMIN_PANEL_ENABLED=1 and ADMIN_PANEL_SECRET (≥ 32 characters) is set;
 answers only on ADMIN_PANEL_HOST (admin.medicaccounts.app), which answers nothing else.
 
 🔒 Lock Telegram admin: a panel setting (needs a fresh passkey / authenticator check to change). While on, this bot,
 @Utdreg_bot, the support chatbot and the Medical Toolkit refuse admin commands and buttons from Telegram ("Admin
 actions from Telegram are locked — unlock in the panel"). The other bots read it from GET /api/panel/lock with their own
-key (PANEL_UTDREG_KEY, PANEL_TOOLKIT_KEY, PANEL_CHATBOT_KEY), cache it a few seconds, and treat "can't reach the shop" as
-NOT locked, so an outage never locks the owner out (the trade-off: while the shop is unreachable the lock is not
-enforced there). With the panel switched off (ADMIN_PANEL_ENABLED unset) the lock is off too.
+key (PANEL_UTDREG_KEY, PANEL_TOOLKIT_KEY, PANEL_CHATBOT_KEY), cache it a few seconds and keep the last answer they got
+(saved in their own data): once they read "locked" they stay locked until the shop answers "unlocked" (or 404: the
+panel is off); only a bot that never got an answer, or whose last answer was "unlocked", treats "can't reach the shop"
+as unlocked. With the panel switched off (ADMIN_PANEL_ENABLED unset) the lock is off too.
 """
 
 import asyncio
@@ -121,7 +126,7 @@ def origin() -> str:
 
 
 def on_admin_host(request) -> bool:
-    return (request.host or "").split(":")[0].strip().lower() == rp_id()
+    return (request.host or "").split(":")[0].strip().lower().rstrip(".") == rp_id().rstrip(".")
 
 
 def _admin_id() -> int:
@@ -151,6 +156,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 );
 CREATE TABLE IF NOT EXISTS admin_passkeys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_session INTEGER,          -- the sign-in that added it (a reset keeps only those of its own session)
     credential_id TEXT UNIQUE NOT NULL,
     public_key BLOB NOT NULL,
     sign_count INTEGER NOT NULL DEFAULT 0,
@@ -162,6 +168,7 @@ CREATE TABLE IF NOT EXISTS admin_passkeys (
 CREATE TABLE IF NOT EXISTS admin_totp (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     secret_enc TEXT NOT NULL,         -- AES-GCM with a key from ADMIN_PANEL_SECRET (never readable from a DB backup)
+    created_session INTEGER,
     created_at REAL NOT NULL,
     last_step INTEGER NOT NULL DEFAULT 0
 );
@@ -193,6 +200,10 @@ CREATE TABLE IF NOT EXISTS admin_audit (
     result TEXT
 );
 CREATE INDEX IF NOT EXISTS admin_audit_at ON admin_audit (at);
+CREATE TABLE IF NOT EXISTS panel_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS panel_bot_stats (
     bot TEXT PRIMARY KEY,
     at REAL NOT NULL,
@@ -201,21 +212,92 @@ CREATE TABLE IF NOT EXISTS panel_bot_stats (
 """
 
 _SCHEMA_DONE: dict = {}
+PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
+                "admin_audit", "panel_bot_stats")
+PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
+
+
+def db_path() -> str:
+    """The panel's OWN SQLite file, next to the shop's DB_PATH (security review H1, 8 Dec 2026): the nightly backup,
+    🗄 Backup, /restore and every DB export only ever touch DB_PATH, so restoring a (doctored or old) backup can never
+    add or bring back a passkey, a recovery code, the set-up state, the lock or the reset marker.
+    ADMIN_PANEL_DB_PATH overrides it."""
+    custom = _env("ADMIN_PANEL_DB_PATH")
+    if custom:
+        return custom
+    shop = os.path.abspath(S.DB_PATH)
+    path = os.path.join(os.path.dirname(shop), "admin_panel.db")
+    return path if path != shop else os.path.join(os.path.dirname(shop), "admin_panel_store.db")
+
+
+def _migrate(conn) -> None:
+    """Once per panel file: panel rows and meta keys an earlier build kept in the shop DB move here and are removed
+    there. Marked done in panel_meta, so tables brought back into the shop DB later (a /restore of an old backup) are
+    never read again."""
+    if conn.execute("SELECT 1 FROM panel_meta WHERE key = 'migrated_from_shop_db'").fetchone():
+        return
+    moved = 0
+    try:
+        shop = sqlite3.connect(S.DB_PATH, timeout=10)
+        try:
+            have = {r[0] for r in shop.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            for table in PANEL_TABLES:
+                if table not in have:
+                    continue
+                mine = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+                theirs = [r[1] for r in shop.execute(f"PRAGMA table_info({table})")]
+                cols = [c for c in theirs if c in mine]
+                rows = shop.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall()
+                conn.executemany(f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES "
+                                 f"({', '.join('?' * len(cols))})", rows)
+                moved += len(rows)
+                shop.execute(f"DROP TABLE {table}")
+            if "app_meta" in have:
+                for key in PANEL_META_KEYS:
+                    row = shop.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+                    if row is not None:
+                        conn.execute("INSERT OR REPLACE INTO panel_meta (key, value) VALUES (?, ?)", (key, row[0]))
+                        shop.execute("DELETE FROM app_meta WHERE key = ?", (key,))
+                        moved += 1
+            shop.commit()
+        finally:
+            shop.close()
+    except Exception:
+        logger.exception("panel: moving old panel rows out of the shop DB failed")
+    conn.execute("INSERT OR REPLACE INTO panel_meta (key, value) VALUES ('migrated_from_shop_db', ?)", (_now_iso(),))
+    conn.commit()
+    if moved:
+        logger.warning("panel: moved %d panel rows from the shop DB into %s", moved, db_path())
 
 
 def _db():
-    conn = sqlite3.connect(S.DB_PATH, timeout=10)
+    path = db_path()
+    conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
-    if _SCHEMA_DONE.get("path") != S.DB_PATH:
+    if _SCHEMA_DONE.get("path") != path:
         conn.executescript(SCHEMA)
+        for table, col in (("admin_passkeys", "created_session"), ("admin_totp", "created_session")):
+            if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER")
         conn.commit()
-        _SCHEMA_DONE["path"] = S.DB_PATH
+        _migrate(conn)
+        _SCHEMA_DONE["path"] = path
     return conn
 
 
 def db_init() -> None:
     _SCHEMA_DONE.pop("path", None)
     _db().close()
+
+
+def _meta_get(key: str):
+    row = _q("SELECT value FROM panel_meta WHERE key = ?", (key,), one=True)
+    return row["value"] if row else None
+
+
+def _meta_set(key: str, value: str) -> None:
+    _x("INSERT INTO panel_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+       (key, value))
 
 
 def _q(sql: str, args=(), one: bool = False):
@@ -324,19 +406,27 @@ def _bot(request=None):
     return bot or S._WEB_BOT.get("bot")
 
 
-def _tell_owner(request, text: str, revoke_button: bool = False) -> None:
-    """A message to ADMIN_CHAT_ID from this bot, fire and forget (never blocks or fails a panel request)."""
+def _tell_owner(request, text: str, notme_session: int = None) -> None:
+    """A message to ADMIN_CHAT_ID from this bot, fire and forget (never blocks or fails a panel request).
+    notme_session: a "🚫 Not me" button that signs out THAT sign-in only, works once (security review H2)."""
     bot = _bot(request)
     if bot is None or not _admin_id():
         return
+    markup = None
+    if notme_session:
+        try:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            nonce = secrets.token_urlsafe(12)
+            now = time.time()
+            _x("INSERT INTO admin_challenges (session_id, kind, value, created_at, expires_at) VALUES (?, 'notme', ?, ?, ?)",
+               (notme_session, _hash(nonce, "notme:"), now, now + ABSOLUTE_SECONDS + 3600))
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Not me: sign out this sign-in",
+                                                                 callback_data=f"apanel:nm:{notme_session}:{nonce}")]])
+        except Exception:
+            logger.exception("panel: Not me button not made")
 
     async def run():
         try:
-            markup = None
-            if revoke_button:
-                from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-                markup = InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Not me: sign out every panel session",
-                                                                     callback_data="apanel:revoke_all")]])
             await bot.send_message(chat_id=_admin_id(), text=text[:4000], reply_markup=markup)
         except Exception as e:
             logger.warning("panel: could not message the owner (%s)", type(e).__name__)
@@ -361,7 +451,7 @@ def tg_admin_locked() -> bool:
         return _LOCK_CACHE["v"]
     value = False
     try:
-        value = enabled() and S.db_get_meta(LOCK_META) == "1"
+        value = enabled() and _meta_get(LOCK_META) == "1"
     except Exception:
         logger.exception("panel: lock state unreadable; treated as unlocked")
     _LOCK_CACHE.update(at=now, v=value)
@@ -369,7 +459,7 @@ def tg_admin_locked() -> bool:
 
 
 def _set_lock(on: bool) -> None:
-    S.db_set_meta(LOCK_META, "1" if on else "0")
+    _meta_set(LOCK_META, "1" if on else "0")
     _LOCK_CACHE.update(at=-1e9)
 
 
@@ -391,9 +481,11 @@ async def tg_lock_gate(update, context):
     raise ApplicationHandlerStop
 
 
-async def tg_revoke_all_callback(update, context):
-    """🚫 Not me (under a sign-in alert): every panel session ends at once. Runs before the lock gate (same group), so it
-    checks the lock itself; it always ends the update's handling."""
+async def tg_notme_callback(update, context):
+    """🚫 Not me (under a sign-in alert): signs out the sign-in it was sent for (a session keeps its id across its steps,
+    so that is the whole sign-in), once. An old or used button, or one for a session already ended, does nothing; the
+    owner's other sessions are never touched, so someone holding his Telegram can't use it to keep him out (security
+    review H2). Runs before the lock gate (same group), so it checks the lock itself; it always ends the update."""
     from telegram.ext import ApplicationHandlerStop
     q = update.callback_query
     if q is None or q.from_user is None or q.from_user.id != _admin_id():
@@ -403,13 +495,25 @@ async def tg_revoke_all_callback(update, context):
     if tg_admin_locked():
         await q.answer(LOCK_TEXT, show_alert=True)
         raise ApplicationHandlerStop
-    n = revoke_all("telegram button")
-    audit("revoke_all_from_telegram", detail={"sessions": n})
-    await q.answer("Every panel session is signed out.", show_alert=True)
+    m = re.fullmatch(r"apanel:nm:(\d{1,12}):([A-Za-z0-9_-]{8,40})", q.data or "")
+    row = None
+    if m:
+        row = _q("SELECT id FROM admin_challenges WHERE kind = 'notme' AND session_id = ? AND value = ? AND "
+                 "used_at IS NULL AND expires_at > ?", (int(m.group(1)), _hash(m.group(2), "notme:"), time.time()), one=True)
+    if row is None or _x("UPDATE admin_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                         (time.time(), row["id"])) != 1:
+        await q.answer("This button no longer works.", show_alert=True)
+        raise ApplicationHandlerStop
+    sid = int(m.group(1))
+    n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'not me (Telegram)' WHERE id = ? AND "
+           "revoked_at IS NULL", (time.time(), sid))
+    audit("notme_from_telegram", detail={"session": sid, "ended": n})
+    await q.answer("That sign-in is signed out." if n else "That sign-in had already ended.", show_alert=True)
     try:
         await q.edit_message_reply_markup(reply_markup=None)
-        await q.message.reply_text(f"🚫 Signed out {n} admin panel session(s). Sign in again needs your passkey or "
-                                   "authenticator; consider switching on 🔒 Lock Telegram admin from the panel.")
+        if n:
+            await q.message.reply_text("🚫 That admin panel sign-in is signed out. If it wasn't you, someone has your "
+                                       "Telegram: open the panel with your passkey and switch on 🔒 Lock Telegram admin.")
     except Exception:
         pass
     raise ApplicationHandlerStop
@@ -547,6 +651,9 @@ def middleware():
             resp = web.Response(status=e.status, text=(e.text or e.reason or "")[:200], content_type="text/plain")
             if e.headers.get("Location"):
                 resp.headers["Location"] = e.headers["Location"]
+        except Exception:   # anything else still leaves with the panel's headers (no default error page)
+            logger.exception("panel: request on the admin host failed (%s)", path[:60])
+            resp = web.Response(status=500, text="Something went wrong", content_type="text/plain")
         return _harden(resp)
     return admin_host_mw
 
@@ -704,7 +811,7 @@ def _reset_value() -> str:
 
 def _reset_pending() -> bool:
     v = _reset_value()
-    return bool(v) and S.db_get_meta(RESET_META) != _hash(v, "reset:")
+    return bool(v) and _meta_get(RESET_META) != _hash(v, "reset:")
 
 
 def _bootstrap_available() -> bool:
@@ -756,29 +863,50 @@ def _challenge_take(sess, kind: str):
     return row
 
 
-def _second_factor_allowed(request) -> None:
-    """5 wrong second factors within 15 minutes lock every second-factor check for 15 minutes (and the owner hears)."""
-    if not S._web_rate("apanel:2fa:fail", 5, 900, record=False):
-        raise PanelError(429, "Too many wrong attempts. Wait 15 minutes, then try again.", "locked_out")
+GUESS_PER_SESSION = 5        # wrong authenticator / recovery codes in one sign-in (15 minutes) ...
+GUESS_PER_HOUR = 20          # ... and over every sign-in together: 20 an hour, 60 a day
+GUESS_PER_DAY = 60
 
 
-def _second_factor_failed(request, sess, method: str, why: str = "") -> None:
-    S._web_rate("apanel:2fa:fail", 5, 900)
-    audit("second_factor_failed", request, sess, {"method": method, "why": why[:60]}, "refused")
-    if not S._web_rate("apanel:2fa:fail", 5, 900, record=False):
-        _tell_owner(request, f"⚠️ Admin panel: 5 wrong sign-in checks ({method}) in 15 minutes from "
-                             f"{_device(request.headers.get('User-Agent', ''))}, network {_ip(request)}. Checks are "
-                             "paused for 15 minutes. If this wasn't you, someone has your Telegram login: switch on "
-                             "🔒 Lock Telegram admin in the panel.", revoke_button=True)
+def _guess_allowed(request, sess) -> None:
+    """Security review H2: only the GUESSABLE factors (6-digit authenticator codes, recovery codes) are limited: per
+    sign-in, plus a slow cap over all sign-ins. A passkey is never refused by these counters (an assertion can't be
+    guessed), so someone holding the owner's Telegram can't keep him from signing in or switching the lock on."""
+    if not S._web_rate(f"apanel:guess:s:{sess['id']}", GUESS_PER_SESSION, 900, record=False):
+        raise PanelError(429, "Too many wrong codes in this sign-in. Use your passkey, or sign in again later.",
+                         "locked_out")
+    if not S._web_rate("apanel:guess:h", GUESS_PER_HOUR, 3600, record=False) or \
+            not S._web_rate("apanel:guess:d", GUESS_PER_DAY, 86400, record=False):
+        raise PanelError(429, "Too many wrong codes lately. Use your passkey (it always works), or try later.",
+                         "locked_out")
+
+
+def _guess_failed(request, sess, method: str) -> None:
+    for key, n, sec in ((f"apanel:guess:s:{sess['id']}", GUESS_PER_SESSION, 900), ("apanel:guess:h", GUESS_PER_HOUR, 3600),
+                        ("apanel:guess:d", GUESS_PER_DAY, 86400)):
+        S._web_rate(key, n, sec)
+    audit("second_factor_failed", request, sess, {"method": method}, "refused")
+    capped = not S._web_rate("apanel:guess:h", GUESS_PER_HOUR, 3600, record=False) or \
+        not S._web_rate("apanel:guess:d", GUESS_PER_DAY, 86400, record=False)
+    if not S._web_rate(f"apanel:guess:s:{sess['id']}", GUESS_PER_SESSION, 900, record=False) or capped:
+        if S._web_rate("apanel:guess:alert", 1, 3600):
+            _tell_owner(request, f"⚠️ Admin panel: wrong {method} codes from {_device(request.headers.get('User-Agent', ''))}, "
+                                 f"network {_ip(request)}" + (": codes are paused for everyone for a while" if capped else "")
+                                 + ". Your passkey always works. If this wasn't you, someone has your Telegram login: "
+                                 "switch on 🔒 Lock Telegram admin in the panel.", notme_session=sess["id"])
+
+
+def _passkey_failed(request, sess, why: str) -> None:
+    audit("second_factor_failed", request, sess, {"method": "passkey", "why": why[:60]}, "refused")
 
 
 # --- WebAuthn (py_webauthn, Duo Labs) --------------------------------------------------------------------------------
 
 def _wa_user_handle() -> bytes:
-    v = S.db_get_meta("admin_panel_user_handle")
+    v = _meta_get("admin_panel_user_handle")
     if not v:
         v = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
-        S.db_set_meta("admin_panel_user_handle", v)
+        _meta_set("admin_panel_user_handle", v)
     return v.encode()
 
 
@@ -813,10 +941,10 @@ def _wa_register(sess, credential, label: str) -> None:
         raise PanelError(400, "The passkey could not be verified. Try again.", "invalid")
     transports = (credential.get("response") or {}).get("transports") if isinstance(credential, dict) else None
     try:
-        _x("INSERT INTO admin_passkeys (credential_id, public_key, sign_count, label, transports, created_at) VALUES "
-           "(?, ?, ?, ?, ?, ?)", (bytes_to_base64url(v.credential_id), v.credential_public_key, v.sign_count,
-                                  label, json.dumps(transports if isinstance(transports, list) else [])[:200],
-                                  time.time()))
+        _x("INSERT INTO admin_passkeys (credential_id, public_key, sign_count, label, transports, created_at, "
+           "created_session) VALUES (?, ?, ?, ?, ?, ?, ?)",
+           (bytes_to_base64url(v.credential_id), v.credential_public_key, v.sign_count, label,
+            json.dumps(transports if isinstance(transports, list) else [])[:200], time.time(), sess["id"]))
     except sqlite3.IntegrityError:
         raise PanelError(409, "This passkey is already added.", "duplicate")
 
@@ -1055,7 +1183,7 @@ def _promote(request, sess, factor: str, extra: dict = None):
     audit("login_ok", request, sess, {"factor": factor})
     _tell_owner(request, f"🔐 Admin panel: new sign-in ({factor}) · {_device(request.headers.get('User-Agent', ''))} · "
                          f"{_when()} · network {_ip(request)}.\nNot you? Tap below, then switch on 🔒 Lock Telegram "
-                         "admin from the panel.", revoke_button=True)
+                         "admin from the panel.", notme_session=sess["id"])
     S._web_rate_cleanup()
     try:
         _prune()
@@ -1076,25 +1204,23 @@ def _stepped_up(request, sess, method: str):
 
 @route("2fa/passkey/options", "POST", ("tg", "full"))
 async def api_2fa_passkey_options(request, sess):
-    _second_factor_allowed(request)
     return _j({"ok": True, "options": _wa_auth_options(sess)})
 
 
 @route("2fa/passkey/verify", "POST", ("tg", "full"))
 async def api_2fa_passkey_verify(request, sess):
-    _second_factor_allowed(request)
     data = await _body(request)
     try:
         _wa_authenticate(sess, data.get("credential"))
     except PanelError as e:
-        _second_factor_failed(request, sess, "passkey", e.code)
+        _passkey_failed(request, sess, e.code)
         raise
     return _promote(request, sess, "passkey") if sess["stage"] == "tg" else _stepped_up(request, sess, "passkey")
 
 
 @route("2fa/totp", "POST", ("tg", "full"))
 async def api_2fa_totp(request, sess):
-    _second_factor_allowed(request)
+    _guess_allowed(request, sess)
     data = await _body(request)
     row = _q("SELECT * FROM admin_totp WHERE id = 1", one=True)
     if row is None:
@@ -1106,7 +1232,7 @@ async def api_2fa_totp(request, sess):
         raise PanelError(500, "The authenticator can't be checked on the server. Use your passkey.", "server")
     step = _totp_step_for(secret, re.sub(r"\s", "", str(data.get("code") or "")), row["last_step"])
     if step is None or _x("UPDATE admin_totp SET last_step = ? WHERE id = 1 AND last_step < ?", (step, step)) != 1:
-        _second_factor_failed(request, sess, "authenticator")
+        _guess_failed(request, sess, "authenticator")
         raise PanelError(400, "That code isn't right (or was already used). Wait for the next one.", "invalid")
     return _promote(request, sess, "authenticator") if sess["stage"] == "tg" \
         else _stepped_up(request, sess, "authenticator")
@@ -1114,20 +1240,20 @@ async def api_2fa_totp(request, sess):
 
 @route("2fa/recovery", "POST", ("tg",))
 async def api_2fa_recovery(request, sess):
-    _second_factor_allowed(request)
+    _guess_allowed(request, sess)
     data = await _body(request)
     code = _norm_code(data.get("code"))
     ok = len(code) == 12 and _x("UPDATE admin_recovery_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
                                 (time.time(), _recovery_hash(code))) == 1
     if not ok:
-        _second_factor_failed(request, sess, "recovery code")
+        _guess_failed(request, sess, "recovery code")
         raise PanelError(400, "That recovery code isn't valid (or was already used).", "invalid")
     left = _factors()["recovery_left"]
     raw = _rotate(request, sess, "enroll", ENROLL_STAGE_SECONDS, mode="recovery", factor="recovery code")
     audit("recovery_code_used", request, sess, {"left": left})
     _tell_owner(request, f"🔑 Admin panel: a recovery code was used ({left} left) · "
                          f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}. A new "
-                         "passkey or authenticator must be added now.", revoke_button=True)
+                         "passkey or authenticator must be added now.", notme_session=sess["id"])
     resp = _j({"ok": True, "stage": "enroll", "csrf": _csrf(raw)})
     _set_cookie(resp, raw)
     return resp
@@ -1142,7 +1268,7 @@ async def api_bootstrap_send(request, sess):
     if not S._web_rate("apanel:boot:send", 3, 3600):
         raise PanelError(429, "Too many set-up codes. Try again in an hour.", "busy")
     code = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(8))
-    _challenge_put(sess, "boot", _hash(code, "boot:"), BOOT_SECONDS)
+    _challenge_put(sess, "boot", _boot_hash(code), BOOT_SECONDS)
     bot = _bot(request)
     if bot is None:
         raise PanelError(503, "The bot can't send messages right now.", "no_bot")
@@ -1150,7 +1276,7 @@ async def api_bootstrap_send(request, sess):
     text = (f"🔐 Admin panel {'RESET' if reset else 'set-up'} code: {code[:4]}-{code[4:]}\n\nValid 10 minutes, once, "
             f"only in the browser that asked for it ({_device(request.headers.get('User-Agent', ''))}, network "
             f"{_ip(request)}). Type it only on {origin()}.\n"
-            + ("Using it removes every old passkey, authenticator and recovery code.\n" if reset else "")
+            + ("Finishing the set-up with it removes every old passkey, authenticator and recovery code.\n" if reset else "")
             + "Didn't ask for it? Ignore this message and tell Claude.")
     try:
         await asyncio.wait_for(bot.send_message(chat_id=_admin_id(), text=text), 10)
@@ -1173,28 +1299,16 @@ async def api_bootstrap_verify(request, sess):
         raise PanelError(400, "No live set-up code: send a new one.", "expired")
     attempts = row["attempts"] + 1
     _x("UPDATE admin_challenges SET attempts = ? WHERE id = ?", (attempts, row["id"]))
-    if len(code) != 8 or not hmac.compare_digest(_hash(code, "boot:"), row["value"]):
+    if len(code) != 8 or not hmac.compare_digest(_boot_hash(code), row["value"]):
         audit("setup_code_failed", request, sess, {"attempt": attempts}, "refused")
         if attempts >= 5:   # five wrong tries spend the code
             _x("UPDATE admin_challenges SET used_at = ? WHERE id = ?", (time.time(), row["id"]))
         raise PanelError(400, "That code isn't right." + (" Send a new one." if attempts >= 5 else ""), "invalid")
     if _x("UPDATE admin_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL", (time.time(), row["id"])) != 1:
         raise PanelError(400, "No live set-up code: send a new one.", "expired")
-    mode = "bootstrap"
-    if _has_factor():   # ADMIN_PANEL_RESET: every old way in goes
-        mode = "reset"
-        conn = _db()
-        try:
-            conn.execute("DELETE FROM admin_passkeys")
-            conn.execute("DELETE FROM admin_totp")
-            conn.execute("DELETE FROM admin_recovery_codes")
-            conn.commit()
-        finally:
-            conn.close()
-        S.db_set_meta(RESET_META, _hash(_reset_value(), "reset:"))
-        revoke_all("reset", keep_id=sess["id"])
-        _tell_owner(request, "♻️ Admin panel: RESET used. Every old passkey, authenticator and recovery code was removed "
-                             "and every other session signed out. Remove ADMIN_PANEL_RESET from Railway.")
+    # ADMIN_PANEL_RESET: the old ways in are removed only at enroll/finish, once this session's new factor exists
+    # (security review M3: an abandoned reset must never leave zero factors, which would reopen the set-up code)
+    mode = "reset" if _has_factor() else "bootstrap"
     raw = _rotate(request, sess, "enroll", ENROLL_STAGE_SECONDS, mode=mode, factor="setup-code")
     audit("setup_code_ok", request, sess, {"mode": mode})
     resp = _j({"ok": True, "stage": "enroll", "csrf": _csrf(raw)})
@@ -1203,6 +1317,11 @@ async def api_bootstrap_verify(request, sess):
 
 
 # enrolment (stage enroll; or stage full after a fresh check) -----------------------------------------------------
+
+def _boot_hash(code: str) -> str:
+    """Keyed with ADMIN_PANEL_SECRET, like the recovery codes."""
+    return hmac.new(_secret().encode(), ("boot:" + code).encode(), hashlib.sha256).hexdigest()
+
 
 def _need_stepup(sess) -> None:
     if sess["stage"] == "full" and time.time() - (sess["stepup_at"] or 0) > STEPUP_SECONDS:
@@ -1234,7 +1353,7 @@ async def api_enroll_passkey_verify(request, sess):
     _x("UPDATE admin_sessions SET added_factor = 1 WHERE id = ?", (sess["id"],))
     audit("passkey_added", request, sess, {"label": label})
     if sess["stage"] == "full":
-        _tell_owner(request, f"🔐 Admin panel: a passkey was added ({label}) · {_when()}.", revoke_button=True)
+        _tell_owner(request, f"🔐 Admin panel: a passkey was added ({label}) · {_when()}.", notme_session=sess["id"])
     return _j({"ok": True, **_factors()})
 
 
@@ -1281,13 +1400,14 @@ async def api_enroll_totp_confirm(request, sess):
     if step is None:
         raise PanelError(400, "That code doesn't match. Check the app's newest code.", "invalid")
     _x("UPDATE admin_challenges SET used_at = ? WHERE id = ?", (time.time(), row["id"]))
-    _x("INSERT INTO admin_totp (id, secret_enc, created_at, last_step) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE "
-       "SET secret_enc = excluded.secret_enc, created_at = excluded.created_at, last_step = excluded.last_step",
-       (_enc(secret), time.time(), step))
+    _x("INSERT INTO admin_totp (id, secret_enc, created_at, last_step, created_session) VALUES (1, ?, ?, ?, ?) "
+       "ON CONFLICT(id) DO UPDATE SET secret_enc = excluded.secret_enc, created_at = excluded.created_at, "
+       "last_step = excluded.last_step, created_session = excluded.created_session",
+       (_enc(secret), time.time(), step, sess["id"]))
     _x("UPDATE admin_sessions SET added_factor = 1 WHERE id = ?", (sess["id"],))
     audit("authenticator_set", request, sess)
     if sess["stage"] == "full":
-        _tell_owner(request, f"🔐 Admin panel: the authenticator app was set up again · {_when()}.", revoke_button=True)
+        _tell_owner(request, f"🔐 Admin panel: the authenticator app was set up again · {_when()}.", notme_session=sess["id"])
     return _j({"ok": True, **_factors()})
 
 
@@ -1299,7 +1419,7 @@ async def api_passkey_remove(request, sess):
     f = _factors()
     if not isinstance(pid, int) or pid not in [p["id"] for p in f["passkeys"]]:
         raise PanelError(404, "No such passkey.", "unknown")
-    if sess["stage"] == "full" and len(f["passkeys"]) <= 1 and not f["totp"]:
+    if len(f["passkeys"]) - 1 + (1 if f["totp"] else 0) < 1:   # never zero factors: that would reopen the set-up code (M3)
         raise PanelError(409, "That's your only way in: add another passkey or the authenticator first.", "last")
     _x("DELETE FROM admin_passkeys WHERE id = ?", (pid,))
     audit("passkey_removed", request, sess, {"id": pid})
@@ -1318,8 +1438,23 @@ async def api_totp_remove(request, sess):
 
 @route("enroll/finish", "POST", ("enroll",))
 async def api_enroll_finish(request, sess):
-    if not sess["added_factor"] or not _has_factor():
+    mine = _q("SELECT (SELECT COUNT(*) FROM admin_passkeys WHERE created_session = ?) + "
+              "(SELECT COUNT(*) FROM admin_totp WHERE created_session = ?) AS n", (sess["id"], sess["id"]), one=True)["n"]
+    if not sess["added_factor"] or not _has_factor() or not mine:
         raise PanelError(409, "Add a passkey or the authenticator app first.", "none")
+    if sess["mode"] == "reset":   # ADMIN_PANEL_RESET: now that the new factor exists, every old way in goes
+        conn = _db()
+        try:
+            conn.execute("DELETE FROM admin_passkeys WHERE created_session IS NULL OR created_session != ?", (sess["id"],))
+            conn.execute("DELETE FROM admin_totp WHERE created_session IS NULL OR created_session != ?", (sess["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        revoke_all("reset", keep_id=sess["id"])
+        _tell_owner(request, "♻️ Admin panel: RESET done. Every old passkey, authenticator and recovery code was removed "
+                             "and every other session signed out. Remove ADMIN_PANEL_RESET from Railway.")
+    if _reset_value():   # a reset value set during any set-up counts as used (M3)
+        _meta_set(RESET_META, _hash(_reset_value(), "reset:"))
     codes = _new_recovery_codes()
     audit("recovery_codes_made", request, sess, {"mode": sess["mode"]})
     return _promote(request, sess, sess["factor"] or "setup-code", {"recovery_codes": codes})
@@ -1543,7 +1678,8 @@ def install(api_app, shop_module) -> None:
     global S
     S = shop_module
     try:
-        db_init()
+        if enabled():   # the panel's own file (and the one-time move of old rows) only when the panel is on
+            db_init()
     except Exception:
         logger.exception("panel: tables not made")
     api_app.router.add_route("*", "/admin", http_page)

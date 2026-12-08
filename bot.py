@@ -34254,7 +34254,7 @@ def main():
     # picture's caption crashed with "'NoneType' object has no attribute 'photo'" and editing a text re-ran it or failed.
     # 🔒 Lock Telegram admin (G1): while the admin panel's switch is on, the admin's own updates stop here.
     import admin_panel
-    app.add_handler(CallbackQueryHandler(admin_panel.tg_revoke_all_callback, pattern=r"^apanel:revoke_all$"), group=-3)
+    app.add_handler(CallbackQueryHandler(admin_panel.tg_notme_callback, pattern=r"^apanel:nm:"), group=-3)
     app.add_handler(TypeHandler(Update, admin_panel.tg_lock_gate), group=-3)
     app.add_handler(TypeHandler(Update, ignore_edited_message), group=-2)
     app.add_handler(TypeHandler(Update, log_customer_update, block=False), group=-1)
