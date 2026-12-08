@@ -196,3 +196,52 @@ select{min-height:46px;border:1.5px solid var(--line2);border-radius:12px;paddin
 select:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 4px rgba(15,107,79,.15)}
 .chip.st-running{background:#fff8e6;border-color:#f0c36a}
 .ureveal{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;overflow-wrap:anywhere}
+/* 📊 statistics (G10) */
+.dcard header .details{flex:none;background:none;border:1.5px solid var(--line2);border-radius:999px;color:var(--em);font:inherit;font-size:12.5px;
+  font-weight:700;padding:3px 10px;cursor:pointer}
+.dcard header .basis+.details{margin-left:6px}
+.statbar{display:flex;flex-direction:column;gap:10px;margin-bottom:14px}
+.statbar .seg{flex-wrap:wrap;align-self:flex-start;max-width:100%}
+.statbar .cardpick{border-radius:16px}
+.statbar .pick summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--em)}
+.statbar .pick .row{margin-top:10px}
+.statbar .row label{font-size:13px;font-weight:600;color:var(--ink2)}
+input[type=date]{min-height:40px;border:1.5px solid var(--line2);border-radius:12px;padding:0 10px;font:inherit;font-size:16px;background:#fff;
+  color:var(--ink);min-width:0;flex:1 1 130px;max-width:190px}
+.statbar .dayrow input[type=date]{flex:0 1 170px}
+.statbody>*{margin-bottom:14px}
+.stathead h2{margin:0 0 4px}
+.stathead p{margin:0 0 4px}
+.statkpis{grid-template-columns:repeat(4,1fr)}
+.delta{display:block;font-size:11.5px;font-weight:600;margin-top:3px}
+.delta.up{color:var(--em)}
+.delta.down{color:var(--red)}
+.delta.flat{color:var(--mid)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.chips button{border:1px solid var(--line2);background:#fff;border-radius:999px;font:inherit;font-size:12.5px;font-weight:600;color:var(--ink2);
+  padding:5px 11px;cursor:pointer}
+.chips button.on{background:var(--dark);border-color:var(--dark);color:#fff}
+.chips button.extra{border-style:dashed}
+.chart svg{display:block;width:100%;height:auto;overflow:visible}
+.ch-bar{fill:var(--em)}
+.ch-bar.ch-best,.ch-dot.ch-best{fill:var(--gold)}
+.ch-line{stroke:var(--em);stroke-width:2;fill:none;stroke-linejoin:round}
+.ch-dot{fill:var(--em);stroke:var(--card);stroke-width:2}
+.ch-grid{stroke:var(--line);stroke-width:1}
+.ch-grid.base{stroke:var(--line2)}
+.ch-txt{fill:var(--mid);font-size:17px;font-family:var(--font)}
+.ch-hit{fill:transparent;cursor:pointer}
+.ch-hit:hover,.ch-hit:focus{fill:rgba(15,107,79,.08);outline:none}
+.readout{font-size:13.5px;font-weight:600;margin:8px 0 4px;min-height:1.5em;font-variant-numeric:tabular-nums}
+.tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.tblwrap table.audit{min-width:100%}
+.tblwrap caption{text-align:left;font-weight:700;font-size:13.5px;padding:10px 8px 4px;color:var(--ink2)}
+.tblwrap td,.tblwrap tfoot th,.tblwrap tbody th{font-variant-numeric:tabular-nums;white-space:nowrap}
+.tblwrap tbody th,.tblwrap tfoot th{text-align:left;font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line)}
+.tblwrap tfoot td,.tblwrap tfoot th{font-weight:700;border-top:1.5px solid var(--line2)}
+.tblwrap th:first-child{position:sticky;left:0;background:var(--card)}
+.daydetails summary{cursor:pointer;font-weight:700;font-size:13.5px;margin-bottom:8px}
+@media (max-width:640px){
+  .statkpis{grid-template-columns:repeat(2,1fr)}
+  .statbar .rangerow input[type=date]{flex:1 1 120px}
+}

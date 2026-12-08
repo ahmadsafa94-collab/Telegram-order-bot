@@ -1,9 +1,10 @@
 /* 🔐 Admin panel (G, phase 1a): sign-in (Telegram, then passkey / authenticator / recovery code), first set-up,
-   dashboard, security (lock switch, devices, sign-in methods) and activity. Served as a file: the page's CSP has no
+   dashboard, statistics (G10), security (lock switch, devices, sign-in methods) and activity. Served as a file: the page's CSP has no
    'unsafe-inline'. Everything from the server is put in with textContent, never as HTML. */
 (function () {
   "use strict";
-  var st = { csrf: "", stage: "", period: "today", tab: "dash", state: null };
+  var st = { csrf: "", stage: "", period: "today", tab: "dash", state: null,
+    stats: { card: "shop", mode: "period", period: "30", day: "", from: "", to: "", metric: {}, seq: 0, max: "" } };
   var app = document.getElementById("app");
 
   // --- small helpers -------------------------------------------------------------------------------------------------
@@ -361,6 +362,7 @@
     if (st.tab === "work") return screenWork();
     if (st.tab === "security") return screenSecurity();
     if (st.tab === "activity") return screenActivity();
+    if (st.tab === "stats") return screenStats();
     return screenDash();
   }
 
@@ -378,8 +380,12 @@
     show([h("div", { class: "bar" }, [h("h1", { text: "Dashboard" }), seg]), grid]);
     CARDS.forEach(function (c) {
       var body = h("div", null, [h("div", { class: "skel" })]), basis = h("span", { class: "basis" });
+      var details = h("button", { type: "button", class: "details", text: "Details", "aria-label": "Statistics: " + c[2] });
+      details.addEventListener("click", function () {   // 📊 Statistics (G10): this card, the same period
+        st.stats.card = c[0]; st.stats.mode = "period"; st.stats.period = st.period; st.tab = "stats"; screenReady();
+      });
       grid.appendChild(h("section", { class: "card dcard", id: "card-" + c[0] }, [
-        h("header", null, [h("span", { class: "ic", text: c[1] }), h("h2", { text: c[2] }), basis]), body]));
+        h("header", null, [h("span", { class: "ic", text: c[1] }), h("h2", { text: c[2] }), basis, details]), body]));
       var period = st.period;
       api("GET", "dash/" + c[0] + "?period=" + period).then(function (d) {
         if (period !== st.period || st.tab !== "dash") return;
@@ -474,6 +480,350 @@
         text: "Toolkit figures counted from " + new Date(d.stats_since * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" }));
     }
   };
+
+  // --- 📊 Statistics (G10, owner 8 Dec 2026): one card, any range of days, a chart per metric, tables, CSV ----------
+  var SVGNS = "http://www.w3.org/2000/svg";
+  function s(tag, attrs, kids) {   // the SVG twin of h(): createElementNS + setAttribute only (no style attributes)
+    var e = document.createElementNS(SVGNS, tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      var v = attrs[k];
+      if (v === null || v === undefined || v === false) return;
+      if (k === "text") e.textContent = v;
+      else e.setAttribute(k, String(v));
+    });
+    (kids || []).forEach(function (c) { if (c) e.appendChild(c); });
+    return e;
+  }
+  // [key, label, money?] in the per-day table's order; DEFAULT_METRIC is charted first
+  var STAT_LABELS = {
+    shop: [["orders", "Orders"], ["units", "Accounts sold"], ["revenue", "Revenue", 1], ["costs", "Costs", 1], ["profit", "Profit", 1],
+      ["new_customers", "New customers"], ["returning_customers", "Returning customers"], ["toolkit_units", "Toolkit plans"],
+      ["toolkit_revenue", "Toolkit-only revenue", 1]],
+    web: [["visitors", "Visitors"], ["pageviews", "Page views"], ["step_view", "Viewed a product"], ["step_cart", "Added to cart"],
+      ["step_checkout", "Reached checkout"], ["step_pay", "Reached payment"], ["signups", "Sign-ups"], ["logins", "Logins"],
+      ["orders_placed", "Orders placed"], ["orders_paid", "Orders paid"], ["revenue", "Paid revenue", 1]],
+    utdreg: [["renewals_done", "Renewals done"], ["registrations_done", "Registrations done"], ["renewals_failed", "Renewals failed"],
+      ["registrations_failed", "Registrations failed"], ["renewal_requests_new", "New renewal requests"], ["problems_new", "New problem reports"]],
+    chatbot: [["customers", "Customers talked to"], ["customer_messages", "Customer messages"], ["bot_replies", "Bot replies"],
+      ["owner_replies", "Your replies"], ["handovers", "Hand-overs"], ["new_chats", "New chats"]],
+    toolkit: [["new_users", "New users"], ["visits_bot", "Bot actions"], ["visits_miniapp", "Mini App opens"], ["visits_website", "Website visits"],
+      ["people_bot", "Bot people"], ["people_miniapp", "Mini App people"], ["people_website", "Website people"],
+      ["ai_cost_usd", "AI cost", 1], ["ai_calls", "AI calls"]]
+  };
+  var DEFAULT_METRIC = { shop: "revenue", web: "visitors", utdreg: "renewals_done", chatbot: "customers", toolkit: "new_users" };
+  var KPI_KEYS = { shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
+    utdreg: ["renewals_done", "registrations_done", "renewals_failed", "registrations_failed"],
+    chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "visits_bot", "ai_cost_usd", "ai_calls"] };
+  var BD_TITLES = { products: "Products", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers",
+    weekdays: "By weekday (average a day)", funnel: "Visitors who…", sources: "Came from", devices: "Devices", browsers: "Browsers",
+    signup_methods: "Sign-up methods", login_methods: "Login methods", sites: "Per site", features: "AI cost by feature",
+    channels_tk: "Visits per place", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  function dparse(iso) { var p = iso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
+  function dshort(iso) { var d = dparse(iso); return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()]; }
+  function dlong(iso) { var d = dparse(iso); return WDAYS[d.getUTCDay()] + " " + d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear(); }
+  function dshift(iso, n) { var d = dparse(iso); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+  function fmt(v, isMoney) { return isMoney ? money(v) : num(Math.round(Number(v || 0) * 100) / 100); }
+  function sum(a) { return a.reduce(function (x, y) { return x + Number(y || 0); }, 0); }
+
+  function statMetrics(card, d) {   // every metric the page can chart: {key, label, money, days, values, total, prev, unique}
+    var out = [];
+    (STAT_LABELS[card] || []).forEach(function (l) {
+      var v = (d.series || {})[l[0]];
+      if (!v) return;
+      out.push({ key: l[0], label: l[1], money: !!l[2], days: d.days, values: v, total: (d.totals || {})[l[0]],
+        prev: d.prev ? d.prev[l[0]] : null, unique: (d.unique || []).indexOf(l[0]) >= 0 });
+    });
+    Object.keys(d.groups || {}).forEach(function (g) {   // per site (Utdreg) / per AI feature (Toolkit)
+      var tk = card === "toolkit";
+      out.push({ key: "g:" + g, label: (tk ? "AI cost: " : "Done at ") + g, money: tk, days: d.days, values: d.groups[g],
+        total: sum(d.groups[g]), prev: null, unique: false, extra: true });
+    });
+    if (card === "toolkit" && d.sales) {   // plans sold in the shop: its own local days
+      [["plans_sold", "Plans sold (shop)", 0], ["plans_revenue", "Plans revenue (shop)", 1]].forEach(function (l) {
+        out.push({ key: l[0], label: l[1], money: !!l[2], days: d.sales.days, values: d.sales.series[l[0]], total: d.sales.totals[l[0]],
+          prev: null, unique: false, extra: true });
+      });
+    }
+    return out;
+  }
+  function delta(m, nDays) {
+    if (m.prev === null || m.prev === undefined) return null;
+    var cur = Number(m.total || 0), prev = Number(m.prev || 0), txt, cls;
+    var span = " vs previous " + (nDays === 1 ? "day" : nDays + " days");
+    if (prev === 0 && cur === 0) { txt = "= same" + span; cls = "flat"; }
+    else if (prev === 0) { txt = "new" + span; cls = "up"; }
+    else {
+      var p = Math.round(100 * (cur - prev) / prev);
+      txt = (p > 0 ? "▲ " : p < 0 ? "▼ " : "= ") + Math.abs(p) + "%" + span; cls = p > 0 ? "up" : p < 0 ? "down" : "flat";
+    }
+    return h("span", { class: "delta " + cls, text: txt });
+  }
+  function niceMax(v) {
+    if (v <= 0) return 4;
+    var p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+    var step = n <= 1 ? 1 : n <= 1.5 ? 1.5 : n <= 2 ? 2 : n <= 3 ? 3 : n <= 4 ? 4 : n <= 6 ? 6 : n <= 8 ? 8 : 10;
+    var top = step * p;
+    return top < 3 && !(v % 1) ? Math.max(3, Math.ceil(v)) : top;
+  }
+  function svgChart(m, readout, partialLast) {
+    var days = m.days, vals = m.values, n = days.length;
+    var W = 640, H = 260, L = 64, R = 10, T = 14, B = 36, pw = W - L - R, ph = H - T - B;
+    var maxV = niceMax(Math.max.apply(null, vals.map(Number).concat([0])));
+    var y = function (v) { return T + ph - (ph * Number(v || 0) / maxV); };
+    var svg = s("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": m.label + ", " + n + " days, from " + dlong(days[0]) + " to " + dlong(days[n - 1]) });
+    for (var g = 0; g < 4; g++) {   // 4 gridlines: 0, ⅓, ⅔ and the top
+      var gv = maxV * g / 3, gy = y(gv);
+      svg.appendChild(s("line", { class: "ch-grid" + (g === 0 ? " base" : ""), x1: L, x2: W - R, y1: gy, y2: gy }));
+      svg.appendChild(s("text", { class: "ch-txt", x: L - 8, y: gy + 6, "text-anchor": "end", text: m.money ? "$" + num(Math.round(gv)) : num(Math.round(gv * 10) / 10) }));
+    }
+    var bw = pw / n, best = -1, bestV = -1;
+    vals.forEach(function (v, i) { if (Number(v) > bestV) { bestV = Number(v); best = i; } });
+    if (bestV <= 0) best = -1;
+    var xs = {};
+    [0, Math.floor((n - 1) / 2), n - 1].forEach(function (i) { xs[i] = 1; });
+    if (n <= 31) days.forEach(function (d, i) {   // Mondays, when they don't crowd the others
+      if (dparse(d).getUTCDay() !== 1) return;
+      var near = Object.keys(xs).some(function (k) { return Math.abs(k - i) < 3; });
+      if (!near) xs[i] = 1;
+    });
+    Object.keys(xs).forEach(function (k) {
+      var i = +k, cx = L + bw * i + bw / 2;
+      svg.appendChild(s("text", { class: "ch-txt", x: cx, y: H - 8, "text-anchor": i === 0 && n > 1 ? "start" : i === n - 1 && n > 1 ? "end" : "middle",
+        text: dshort(days[i]) }));
+    });
+    var show = function (i) {
+      readout.textContent = dlong(days[i]) + " · " + m.label + ": " + fmt(vals[i], m.money) + (partialLast && i === n - 1 ? " (so far today)" : "");
+    };
+    if (n <= 62) {
+      vals.forEach(function (v, i) {
+        var w = Math.max(1, bw - 2), x = L + bw * i + (bw - w) / 2, top = y(v), base = T + ph, hgt = base - top;
+        var r = Math.min(4, w / 2, hgt);
+        var d = "M" + x + "," + base + "V" + (top + r) + "Q" + x + "," + top + " " + (x + r) + "," + top + "H" + (x + w - r) +
+          "Q" + (x + w) + "," + top + " " + (x + w) + "," + (top + r) + "V" + base + "Z";
+        svg.appendChild(s("path", { class: "ch-bar" + (i === best ? " ch-best" : ""), d: d }, [s("title", { text: dshort(days[i]) + ": " + fmt(v, m.money) })]));
+      });
+    } else {
+      var pts = vals.map(function (v, i) { return (L + bw * i + bw / 2) + "," + y(v); }).join(" ");
+      svg.appendChild(s("polyline", { class: "ch-line", points: pts }));
+      vals.forEach(function (v, i) {
+        if (n > 120 && i !== best && i !== n - 1) return;
+        svg.appendChild(s("circle", { class: "ch-dot" + (i === best ? " ch-best" : ""), cx: L + bw * i + bw / 2, cy: y(v), r: 4 },
+          [s("title", { text: dshort(days[i]) + ": " + fmt(v, m.money) })]));
+      });
+    }
+    vals.forEach(function (v, i) {   // a full-height hit area per day: tap, hover or keyboard writes the readout
+      var hit = s("rect", { class: "ch-hit", x: L + bw * i, y: T, width: Math.max(bw, 1), height: ph, tabindex: n <= 62 ? 0 : -1 },
+        [s("title", { text: dshort(days[i]) + ": " + fmt(v, m.money) })]);
+      hit.addEventListener("click", function () { show(i); });
+      hit.addEventListener("focus", function () { show(i); });
+      hit.addEventListener("mouseenter", function () { show(i); });
+      svg.appendChild(hit);
+    });
+    return svg;
+  }
+  function bestLine(m, partialLast) {
+    var n = m.values.length;
+    if (n < 2) return null;
+    var hi = 0, lo = -1, lim = partialLast ? n - 1 : n;
+    for (var i = 0; i < n; i++) if (Number(m.values[i]) > Number(m.values[hi])) hi = i;
+    for (var j = 0; j < lim; j++) if (lo < 0 || Number(m.values[j]) < Number(m.values[lo])) lo = j;
+    var parts = ["Best: " + dshort(m.days[hi]) + " (" + fmt(m.values[hi], m.money) + ")"];
+    if (lo >= 0) parts.push("Lowest: " + dshort(m.days[lo]) + " (" + fmt(m.values[lo], m.money) + ")");
+    parts.push("Average: " + fmt(sum(m.values) / n, m.money) + " a day");
+    return h("p", { class: "muted small", text: parts.join(" · ") });
+  }
+  function dayTable(card, ms, partialLast, cls) {
+    var days = ms[0].days, n = days.length;
+    var head = h("tr", null, [h("th", { scope: "col", text: "Day" })].concat(ms.map(function (m) { return h("th", { scope: "col", text: m.label }); })));
+    var body = h("tbody", null, days.map(function (d, i) {
+      return h("tr", null, [h("th", { scope: "row", text: dshort(d) + (partialLast && i === n - 1 ? " (so far)" : "") })].concat(
+        ms.map(function (m) { return h("td", { text: fmt(m.values[i], m.money) }); })));
+    }));
+    var foot = h("tfoot", null, [h("tr", null, [h("th", { scope: "row", text: "Total" })].concat(ms.map(function (m) {
+      return h("td", { text: fmt(m.total !== undefined && m.total !== null ? m.total : sum(m.values), m.money) + (m.unique ? "*" : "") });
+    })))]);
+    var table = h("table", { class: "audit " + (cls || "daytable") }, [h("caption", { text: "Per day" + (ms.some(function (m) { return m.unique; }) ?
+      " (* counted once over the whole range)" : "") }), h("thead", null, [head]), body, foot]);
+    var wrap = h("div", { class: "tblwrap" }, [table]);
+    if (n <= 31) return wrap;
+    return h("details", { class: "daydetails" }, [h("summary", { text: "Per day (" + n + " days)" }), wrap]);
+  }
+  function bdTable(card, name, b) {
+    if (!b || !b.rows || !b.rows.length) return null;
+    var isMoney = b.cols.map(function (c) { return /revenue|cost|profit/i.test(c) && !/%/.test(c); });
+    var title = card === "toolkit" && name === "channels" ? BD_TITLES.channels_tk : BD_TITLES[name] || name;
+    var table = h("table", { class: "audit bdtable" }, [h("caption", { text: title }),
+      h("thead", null, [h("tr", null, b.cols.map(function (c) { return h("th", { scope: "col", text: c }); }))]),
+      h("tbody", null, b.rows.map(function (r) {
+        return h("tr", null, r.map(function (c, i) {
+          return i === 0 ? h("th", { scope: "row", text: String(c) }) : h("td", { text: typeof c === "number" ? fmt(c, isMoney[i]) : String(c) });
+        }));
+      }))]);
+    return h("div", { class: "tblwrap" }, [table]);
+  }
+  function statNow(card, d) {
+    var n = d.now || {};
+    if (card === "shop") return waiting([["To deliver", n.pending_units], ["Receipts to check", n.awaiting_check],
+      ["Unread messages", n.unread_inbox], ["Open tickets", n.open_tickets]]);
+    if (card === "utdreg") return waiting([["Renewal requests", n.renewal_requests], ["Awaiting approval", n.awaiting_approval],
+      ["Pending orders", n.pending_orders], ["Problem reports", n.open_problems]]);
+    if (card === "chatbot") return waiting([["Waiting for you", n.waiting], ["Auto-replies " + (n.paused ? "PAUSED" : "on"), null, n.paused]]);
+    if (card === "toolkit") return waiting([["Users since start", n.users_total], ["Premium now", n.premium_users],
+      ["Active 7 days", n.active_7d], ["Active 30 days", n.active_30d]]);
+    if (card === "web" && n.enabled === false) return msg("warn", "The website is switched off (WEB_SHOP_ENABLED).");
+    return null;
+  }
+  function csvCell(v) {
+    if (typeof v === "number") return String(v);
+    var t = String(v === null || v === undefined ? "" : v);
+    if (/^[=+\-@]/.test(t)) t = "'" + t;   // a spreadsheet must never read a cell as a formula
+    return /[",\r\n']/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  }
+  function statCsv(card, d, ms) {
+    var cardName = (CARDS.filter(function (c) { return c[0] === card; })[0] || [card, "", card])[2];
+    var lines = [["Card", cardName], ["Range", d.from + " to " + d.to], ["Basis", d.basis || ""], []];
+    lines.push(["Day"].concat(ms.map(function (m) { return m.label; })));
+    ms[0].days.forEach(function (day, i) { lines.push([day].concat(ms.map(function (m) { return Number(m.values[i] || 0); }))); });
+    lines.push(["Total"].concat(ms.map(function (m) { return Number(m.total !== undefined && m.total !== null ? m.total : sum(m.values)); })));
+    Object.keys(d.breakdowns || {}).forEach(function (name) {
+      var b = d.breakdowns[name];
+      if (!b || !b.rows || !b.rows.length) return;
+      lines.push([], [BD_TITLES[name] || name], b.cols);
+      b.rows.forEach(function (r) { lines.push(r); });
+    });
+    var text = lines.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
+    var url = URL.createObjectURL(new Blob(["﻿" + text], { type: "text/csv;charset=utf-8" }));
+    var a = h("a", { href: url, download: "stats-" + card + "-" + d.from + "_" + d.to + ".csv", hidden: true });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  function screenStats() {
+    var S = st.stats;
+    var err = h("div", { class: "staterr" });
+    var cardSeg = h("div", { class: "seg cardpick", role: "tablist", "aria-label": "Card" });
+    CARDS.forEach(function (c) {
+      var b = h("button", { type: "button", class: S.card === c[0] ? "on" : "", "data-card": c[0], text: c[1] + " " + c[2].replace("Support ", "").replace("Medical ", "") });
+      b.addEventListener("click", function () { S.card = c[0]; screenStats(); });
+      cardSeg.appendChild(b);
+    });
+    var presets = h("div", { class: "seg", role: "tablist", "aria-label": "Period" });
+    [["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["all", "Overall"]].forEach(function (p) {
+      var b = h("button", { type: "button", class: S.mode === "period" && S.period === p[0] ? "on" : "", text: p[1] });
+      b.addEventListener("click", function () { S.mode = "period"; S.period = p[0]; screenStats(); });
+      presets.appendChild(b);
+    });
+    var dayIn = h("input", { type: "date", id: "st-day", "aria-label": "Day", value: S.day || "", max: S.max || null });
+    var prevB = h("button", { type: "button", class: "btn line small", text: "‹", "aria-label": "Day before" });
+    var nextB = h("button", { type: "button", class: "btn line small", text: "›", "aria-label": "Day after" });
+    var goDay = function (v) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { setMsg(err, "err", "Pick a day."); return; }
+      if (S.max && v > S.max) { setMsg(err, "err", "That day hasn't come yet."); return; }
+      S.mode = "day"; S.day = v; screenStats();
+    };
+    dayIn.addEventListener("change", function () { goDay(dayIn.value); });
+    prevB.addEventListener("click", function () { goDay(dshift(S.day || S.max || new Date().toISOString().slice(0, 10), -1)); });
+    nextB.addEventListener("click", function () { goDay(dshift(S.day || S.max || new Date().toISOString().slice(0, 10), 1)); });
+    var fromIn = h("input", { type: "date", id: "st-from", "aria-label": "From", value: S.from || "", max: S.max || null });
+    var toIn = h("input", { type: "date", id: "st-to", "aria-label": "To", value: S.to || "", max: S.max || null });
+    var showB = h("button", { type: "button", id: "st-show", class: "btn em small", text: "Show" });
+    showB.addEventListener("click", function () {
+      var f = fromIn.value, t = toIn.value;
+      if (!f || !t) { setMsg(err, "err", "Pick both days."); return; }
+      if (f > t) { setMsg(err, "err", "From is after To."); return; }
+      if ((dparse(t) - dparse(f)) / 864e5 + 1 > 400) { setMsg(err, "err", "Pick at most 400 days."); return; }
+      S.mode = "range"; S.from = f; S.to = t; screenStats();
+    });
+    var pick = h("details", { class: "pick", open: S.mode !== "period" }, [h("summary", { text: "A day or a range of days" }),
+      h("div", { class: "row dayrow" }, [h("label", { for: "st-day", text: "Day" }), prevB, dayIn, nextB]),
+      h("div", { class: "row rangerow" }, [h("label", { for: "st-from", text: "From" }), fromIn, h("label", { for: "st-to", text: "To" }), toIn, showB])]);
+    var bar = h("div", { class: "statbar card" }, [cardSeg, presets, pick, err]);
+    var body = h("div", { class: "statbody" }, [h("div", { class: "skel" })]);
+    show([h("div", { class: "bar" }, [h("h1", { text: "Statistics" })]), bar, body]);
+    var q = S.mode === "day" ? "day=" + S.day : S.mode === "range" ? "from=" + S.from + "&to=" + S.to : "period=" + S.period;
+    var seq = ++S.seq, card = S.card;
+    api("GET", "stats/" + card + "?" + q).then(function (d) {
+      if (seq !== S.seq || st.tab !== "stats") return;   // a newer request or another tab: drop this answer
+      body.textContent = "";
+      if (!d.ok && d.status >= 400) { setMsg(err, "err", d.error || "Couldn't load these numbers."); return; }
+      if (d.partial_last && d.to && d.basis !== "UTC days") { S.max = d.to; [dayIn, fromIn, toIn].forEach(function (i) { i.max = d.to; }); }
+      if (!d.ok) {
+        body.appendChild(unavailable(d.why || d.error));
+        if (card === "toolkit" && d.sales) renderStats(body, card, { days: d.sales.days, series: {}, totals: {}, sales: d.sales,
+          from: d.sales.days[0], to: d.sales.days[d.sales.days.length - 1], basis: d.sales.basis, breakdowns: {}, notes: [] });
+        return;
+      }
+      try { renderStats(body, card, d); } catch (e) { body.textContent = ""; body.appendChild(unavailable("couldn't show these numbers")); }
+    });
+  }
+  function renderStats(body, card, d) {
+    var S = st.stats, ms = statMetrics(card, d);
+    if (!ms.length) { body.appendChild(unavailable("no figures")); return; }
+    var n = (d.days || []).length || ms[0].days.length;
+    var range = d.from === d.to ? dlong(d.from) : dlong(d.from) + " – " + dlong(d.to);
+    var flags = [];
+    if (d.clamped) flags.push("shortened to the days there are figures for");
+    if (d.truncated) flags.push("the chart shows the last 400 days; totals cover everything");
+    body.appendChild(h("div", { class: "card stathead" }, [h("h2", { text: range }),
+      h("p", { class: "muted small", text: (d.basis || "") + (d.partial_last ? " · today so far" : "") + (flags.length ? " · " + flags.join("; ") : "") })]
+      .concat((d.notes || []).map(function (t) { return h("p", { class: "muted small note", text: t }); }))));
+    // KPIs with their change against the previous range
+    var kp = h("div", { class: "kpis statkpis" });
+    (KPI_KEYS[card] || []).forEach(function (k, i) {
+      var m = ms.filter(function (x) { return x.key === k; })[0];
+      if (!m) return;
+      kp.appendChild(h("div", { class: "kpi" + (i === 0 ? " gold" : "") }, [h("b", { text: fmt(m.total, m.money) }), h("span", { text: m.label }), delta(m, n)]));
+    });
+    if (card === "toolkit" && d.sales) {
+      kp.appendChild(h("div", { class: "kpi" }, [h("b", { text: num(d.sales.totals.plans_sold) }), h("span", { text: "Plans sold (shop)" })]));
+    }
+    if (kp.childNodes.length) body.appendChild(kp);
+    // the chart: one metric at a time
+    var key = S.metric[card] || DEFAULT_METRIC[card];
+    var cur = ms.filter(function (x) { return x.key === key; })[0] || ms[0];
+    var chips = h("div", { class: "chips mchips", role: "tablist", "aria-label": "Metric" });
+    ms.forEach(function (m) {
+      var b = h("button", { type: "button", class: (m.key === cur.key ? "on" : "") + (m.extra ? " extra" : ""), "aria-pressed": m.key === cur.key ? "true" : "false", text: m.label });
+      b.addEventListener("click", function () { S.metric[card] = m.key; body.textContent = ""; renderStats(body, card, d); });
+      chips.appendChild(b);
+    });
+    var chartBox = h("div", { class: "card chart" }, [chips]);
+    var mDays = cur.days.length;
+    var curPartial = d.partial_last && cur.days[mDays - 1] === d.to;
+    if (mDays > 1) {
+      var readout = h("p", { class: "readout", "aria-live": "polite", text: "Tap a day to see its number." });
+      chartBox.appendChild(h("h3", { text: cur.label + " · " + fmt(cur.total, cur.money) + (cur.unique ? " (counted once)" : "") }));
+      chartBox.appendChild(svgChart(cur, readout, curPartial));
+      chartBox.appendChild(readout);
+      var bl = bestLine(cur, curPartial);
+      if (bl) chartBox.appendChild(bl);
+    } else {
+      chartBox.appendChild(h("p", { class: "muted small", text: cur.label + ": " + fmt(cur.total, cur.money) + " on this day." }));
+    }
+    body.appendChild(chartBox);
+    // per day, breakdowns, now
+    var tableMs = ms.filter(function (m) { return !m.extra; });
+    var tools = h("div", { class: "row stattools" });
+    var csvB = h("button", { type: "button", class: "btn line small csv", text: "⬇ CSV" });
+    csvB.addEventListener("click", function () { statCsv(card, d, tableMs.length ? tableMs : ms); });
+    tools.appendChild(csvB);
+    body.appendChild(tools);
+    if (tableMs.length) body.appendChild(dayTable(card, tableMs, d.partial_last));
+    if (card === "toolkit" && d.sales) {
+      var sm = ms.filter(function (m) { return m.key === "plans_sold" || m.key === "plans_revenue"; });
+      var st2 = dayTable(card, sm, false, "plantable");
+      body.appendChild(h("h3", { text: "Plans sold in the shop (" + d.sales.basis + ")" }));
+      body.appendChild(st2);
+    }
+    Object.keys(d.breakdowns || {}).forEach(function (name) {
+      var t = bdTable(card, name, d.breakdowns[name]);
+      if (t) body.appendChild(t);
+    });
+    var nb = statNow(card, d);
+    if (nb) { body.appendChild(h("h3", { text: "Now" })); body.appendChild(nb); }
+  }
 
   async function screenSecurity() {
     var box = h("div");

@@ -242,7 +242,8 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
     notes = ["Sales count on the day they were paid, the same as the daily Excel and the Google Sheet.",
              "≈ Revenue per product: each order's total split by the products' list prices."]
     if units_without_cost:
-        notes.insert(0, f"{units_without_cost} accounts sold have no cost set: profit is overstated.")
+        notes.insert(0, f"{units_without_cost} account{'s' if units_without_cost != 1 else ''} sold "
+                        f"{'have' if units_without_cost != 1 else 'has'} no cost set: profit is overstated.")
     out = {"days": days, "series": series, "totals": totals, "unique": ["new_customers", "returning_customers"],
            "breakdowns": breakdowns, "notes": notes}
     if with_prev:
