@@ -18700,14 +18700,21 @@ async def http_webchat_reply(request):
             raise ValueError("text")
     except (ValueError, KeyError, TypeError, AttributeError):
         return web.json_response({"error": "invalid request body"}, status=400)
+    status, out = web_chat_apply(user_id, who, text, turn_id, handoff=body.get("handoff") is True,
+                                 resume=body.get("resume") is True)
+    return web.json_response(out, status=status)
+
+
+def web_chat_apply(user_id: int, who: str, text: str, turn_id=None, handoff: bool = False, resume: bool = False) -> tuple:
+    """The core of POST /api/webchat/reply (extracted 8 Dec 2026 so the admin panel's Work → Chatbot can answer a
+    website chat in-process): (HTTP status, JSON body), exactly what the endpoint answers."""
     if who not in ("bot", "owner", "system"):
-        return web.json_response({"error": "from must be bot, owner or system"}, status=400)
+        return 400, {"error": "from must be bot, owner or system"}
     if _web_chat_customer(user_id) is None:   # a web id or a Telegram login's account (owner, 6 Dec 2026)
-        return web.json_response({"error": "not a website customer"}, status=400)
+        return 400, {"error": "not a website customer"}
     text = (_web_chat_clean(text) or "")[:4000]
-    resume, handoff = body.get("resume") is True, body.get("handoff") is True
     if not text and turn_id is None and not resume:
-        return web.json_response({"error": "nothing to do"}, status=400)
+        return 400, {"error": "nothing to do"}
     now = _wc_now()
     new_id, duplicate, email = None, False, None
     conn = _web_db()
@@ -18715,7 +18722,7 @@ async def http_webchat_reply(request):
         if turn_id is not None and conn.execute(
                 "SELECT 1 FROM web_chat_messages WHERE id = ? AND user_id = ? AND role = 'customer'",
                 (turn_id, user_id)).fetchone() is None:
-            return web.json_response({"error": "turn_id is not this customer's message"}, status=400)
+            return 400, {"error": "turn_id is not this customer's message"}
         if text:
             try:
                 cur = conn.execute("INSERT INTO web_chat_messages (user_id, role, body, reply_to, created_at) "
@@ -18747,7 +18754,7 @@ async def http_webchat_reply(request):
         conn.close()
     logger.info("web chat: %s %s for account %s%s%s", who, "answer" if text else "mark", user_id,
                 " (resume)" if resume else "", f" (email {email})" if email else "")
-    return web.json_response({"ok": True, "id": new_id, "duplicate": duplicate, "state": _web_chat_state_name(state)})
+    return 200, {"ok": True, "id": new_id, "duplicate": duplicate, "state": _web_chat_state_name(state)}
 
 
 async def web_chat_watchdog_job(context) -> None:
