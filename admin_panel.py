@@ -71,7 +71,8 @@ LOCK_TEXT = "🔒 Admin actions from Telegram are locked — unlock in the panel
 PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which paths each may call on this bot
     "PANEL_UTDREG_KEY": frozenset(("/api/panel/lock", "/api/panel/inbox")),
     "PANEL_TOOLKIT_KEY": frozenset(("/api/panel/lock", "/api/panel/inbox")),
-    "PANEL_CHATBOT_KEY": frozenset(("/api/panel/lock", "/api/panel/chatbot_stats", "/api/panel/inbox")),
+    "PANEL_CHATBOT_KEY": frozenset(("/api/panel/lock", "/api/panel/chatbot_stats", "/api/panel/inbox",
+                                    "/api/panel/commands", "/api/panel/chatbot_state")),
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
            "mark.svg": "image/svg+xml"}
@@ -229,11 +230,27 @@ CREATE TABLE IF NOT EXISTS panel_bot_stats (
     at REAL NOT NULL,
     json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS panel_commands (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cid TEXT UNIQUE NOT NULL,         -- random; the only id the browser and the chatbot see
+    action TEXT NOT NULL,             -- tg_reply / tg_resume / order / pause / chat_read / web_sync
+    args TEXT,                        -- JSON; NULL once the command is over (a reply's text is never kept)
+    state TEXT NOT NULL,              -- queued / leased / done / failed / expired / lost
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,         -- queued: taken by then or expired; leased: answered by then or lost
+    leased_at REAL,
+    done_at REAL,
+    result TEXT,                      -- JSON {ok, code, note, data?}; data dropped 10 minutes after done_at
+    session_id INTEGER,
+    idem TEXT,
+    audit TEXT                        -- JSON [event, detail] written to admin_audit once the command is over
+);
+CREATE UNIQUE INDEX IF NOT EXISTS panel_commands_idem ON panel_commands (session_id, idem) WHERE idem IS NOT NULL;
 """
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats", "panel_inbox")
+                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -371,6 +388,7 @@ def _prune() -> None:
        (cutoff, cutoff))
     _x("DELETE FROM admin_audit WHERE at < ?", ((datetime.utcnow() - timedelta(days=400)).isoformat(),))
     _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
+    _x("DELETE FROM panel_commands WHERE created_at < ?", (time.time() - 7 * 86400,))
 
 
 # --- device and addresses --------------------------------------------------------------------------------------------
@@ -1704,9 +1722,10 @@ def _labels(markup) -> list:
 
 def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_file_id: str = None,
               tg_message_id: int = None, source_id: str = None, kind: str = None, at: float = None,
-              cb=None, ref: str = None) -> int:
+              cb=None, ref: str = None, read: bool = False) -> int:
     """Stores one inbox item (secrets masked); returns its id, or 0 when it was already stored (same bot + source_id).
-    cb: the Telegram buttons' callback data (shop items); ref: the exact reference they give, instead of a guess."""
+    cb: the Telegram buttons' callback data (shop items); ref: the exact reference they give, instead of a guess;
+    read: stored already read (what a panel action of the owner's made a bot send him, part B)."""
     if bot not in INBOX_BOTS:
         raise ValueError("bot")
     text = S._mask_secrets(str(text or "")[:20000].strip())[:INBOX_MAX_BODY]
@@ -1720,11 +1739,11 @@ def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_f
     try:
         cur = conn.execute(
             "INSERT OR IGNORE INTO panel_inbox (bot, source_id, kind, title, body, buttons, media_kind, media_file_id, "
-            "ref, tg_message_id, created_at, cb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "ref, tg_message_id, created_at, cb, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (bot, (str(source_id)[:80] if source_id else None), kind, title, text,
              json.dumps([str(b)[:60] for b in (buttons or [])][:12], ensure_ascii=False), media_kind,
              media_file_id, ref if ref else _ref_of(text), tg_message_id, at,
-             json.dumps([str(c)[:64] for c in cb][:12]) if cb else None))
+             json.dumps([str(c)[:64] for c in cb][:12]) if cb else None, at if read else None))
         conn.commit()
         new_id = cur.lastrowid if cur.rowcount else 0
     finally:
@@ -1794,10 +1813,15 @@ async def http_panel_inbox(request):
             continue
         media = it.get("media") if it.get("media") in ("photo", "document", "video", "voice", "audio", "album") else None
         buttons = it.get("buttons") if isinstance(it.get("buttons"), list) else []
+        ref = it.get("ref") if bot == "chatbot" and isinstance(it.get("ref"), str) and _CB_REF_RE.fullmatch(it["ref"]) else None
         if inbox_add(bot, str(it.get("text") or ""), buttons, media, None, None, str(it["id"]), it.get("kind"),
-                     it.get("at")):
+                     it.get("at"), ref=ref, read=it.get("read") is True):
             stored += 1
     return web.json_response({"ok": True, "stored": stored}, headers={"Cache-Control": "no-store"})
+
+
+# part B: what a chatbot alert is about (a Telegram chat, a website chat, a paid-order confirmation)
+_CB_REF_RE = re.compile(r"cbchat:\d{1,15}|cbweb:\d{1,15}|cborder:[0-9a-f]{12}")
 
 
 def _inbox_row(r: dict) -> dict:
@@ -2610,8 +2634,16 @@ def _chat_count() -> int:
 
 
 def _chat_snapshot():
-    """The chatbot's last pushed state (part B2); None until it reports."""
-    return None
+    """The chatbot's last pushed state, or None: none yet, older than CHAT_STATE_MAX_AGE, or the chatbot not polling."""
+    if not _chat_alive():
+        return None
+    row = _q("SELECT at, json FROM panel_bot_stats WHERE bot = 'chatbot_state'", one=True)
+    if row is None or time.time() - row["at"] > CHAT_STATE_MAX_AGE:
+        return None
+    try:
+        return dict(json.loads(row["json"]), _at=row["at"])
+    except ValueError:
+        return None
 
 
 def _web_customer(uid) -> int:
@@ -2643,7 +2675,9 @@ async def api_chat_state(request, sess):
 
 
 def _chat_tg_state() -> dict:
-    return {"alive": False, "at": 0, "snapshot": None}
+    snap = _chat_snapshot()
+    at = snap.pop("_at") if snap else 0
+    return {"alive": _chat_alive(), "at": at, "snapshot": snap}
 
 
 @route("chat/thread", "GET")
@@ -2670,7 +2704,8 @@ async def api_chat_thread(request, sess):
 
 
 async def _chat_tg_thread(request, sess, chat: int):
-    raise PanelError(503, "The chatbot isn't connected to the panel right now.", "chatbot_off")
+    audit("chat_view", request, sess, {"channel": "tg", "chat": chat})
+    return await _chat_cmd(request, sess, None, "chat_read", {"chat": chat}, wait=10)
 
 
 def _chat_body(data: dict) -> tuple:
@@ -2710,8 +2745,13 @@ async def api_chat_reply(request, sess):
 
 
 async def _chat_tg_reply(request, sess, data, chat, text):
-    _idem_drop(data)
-    raise PanelError(503, "The chatbot isn't connected to the panel right now. Nothing was sent.", "chatbot_off")
+    seen_at = data.get("seen_at")
+    if isinstance(seen_at, bool) or not isinstance(seen_at, (int, float)) or not 0 <= seen_at < 10 ** 11:
+        _idem_drop(data)
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return await _chat_cmd(request, sess, data, "tg_reply",
+                           {"chat": chat, "text": text, "seen_at": float(seen_at), "force": data.get("force") is True},
+                           audit_as=("chat_reply", {"channel": "tg", "chat": chat, "len": len(text)}))
 
 
 @route("chat/resume", "POST")
@@ -2741,12 +2781,378 @@ async def api_chat_resume(request, sess):
 
 
 async def _chat_tg_resume(request, sess, data, chat):
-    _idem_drop(data)
-    raise PanelError(503, "The chatbot isn't connected to the panel right now. Nothing was sent.", "chatbot_off")
+    return await _chat_cmd(request, sess, data, "tg_resume", {"chat": chat},
+                           audit_as=("chat_resume", {"channel": "tg", "chat": chat}))
 
 
 def _web_synced(uid: int, what: str) -> None:
-    """Part B2: the chatbot is told (its waiting flag and a note under its Telegram alert)."""
+    """The chatbot is told (fire and forget): it clears its "waiting" flag for that website customer (only one older
+    than now) and adds a quiet note under its Telegram alert. Not connected: skipped (its wait ends by itself)."""
+    if not _chat_alive():
+        return
+    try:
+        _cmd_insert("web_sync", {"uid": uid, "what": what, "at": time.time()}, None, None, None)
+        _cmd_event().set()
+    except Exception:
+        logger.exception("panel: web_sync not queued")
+    try:   # its inbox items about that website chat are read
+        _x("UPDATE panel_inbox SET read_at = COALESCE(read_at, ?) WHERE bot = 'chatbot' AND ref = ?",
+           (time.time(), f"cbweb:{uid}"))
+    except Exception:
+        logger.exception("panel: chatbot inbox items not marked read")
+
+
+@route("chat/order", "POST")
+async def api_chat_order(request, sess):
+    """{token, action: ok|no, idem}: ✅ Create paid order / ❌ Cancel under one of the chatbot's paid-order confirmations
+    (the same core as its Telegram buttons). ✅ needs a fresh check (SHOP_STEPUP_SECONDS)."""
+    data, replay = await _shop_action(request, sess, "chatorder")
+    if replay is not None:
+        return replay
+    try:
+        token, action = data.get("token"), data.get("action")
+        if not isinstance(token, str) or not _ORDER_TOKEN_RE.fullmatch(token) or action not in ("ok", "no"):
+            raise PanelError(400, "Invalid request.", "bad_request")
+        if action == "ok":
+            _need_stepup(sess, SHOP_STEPUP_SECONDS)
+    except PanelError:
+        _idem_drop(data)
+        raise
+    chat = next((o.get("chat") for o in (_chat_snapshot() or {}).get("orders", []) if o.get("token") == token), None)
+    return await _chat_cmd(request, sess, data, "order", {"token": token, "action": action},
+                           audit_as=("chat_order", {"chat": chat, "action": action, "token": token[:4]}))
+
+
+@route("chat/pause", "POST")
+async def api_chat_pause(request, sess):
+    """{on: bool, idem}: ⏸ / ▶️ auto-replies in every chat, like /pause and /resume (resume also hands back every chat
+    paused one by one)."""
+    data, replay = await _shop_action(request, sess, "chatpause")
+    if replay is not None:
+        return replay
+    if not isinstance(data.get("on"), bool):
+        _idem_drop(data)
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return await _chat_cmd(request, sess, data, "pause", {"on": data["on"]}, audit_as=("chat_pause", {"on": data["on"]}))
+
+
+@route("chat/cmd", "GET")
+async def api_chat_cmd(request, sess):
+    """?id=<cmd>: where a command of this sign-in stands (the page asks every 1.5 s while it is pending)."""
+    cid = request.query.get("id", "")
+    if not _CID_RE.fullmatch(cid):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    _cmd_housekeeping()
+    row = _q("SELECT * FROM panel_commands WHERE cid = ? AND session_id = ?", (cid, sess["id"]), one=True)
+    if row is None:
+        raise PanelError(404, "Not found.", "missing")
+    status, payload = _cmd_payload(row)
+    return _j(payload, status)
+
+
+# --- the command queue between the panel and the support chatbot (part B2) -----------------------------------------
+# The chatbot has no HTTP server: it long-polls GET /api/panel/commands (PANEL_CHATBOT_KEY) and posts each result to
+# POST /api/panel/commands. A command is handed out once (no redelivery); one not taken within its TTL is "expired"
+# (nothing was done), one taken but never answered is "lost" (the owner checks Telegram). The panel refuses to queue
+# anything while the chatbot isn't polling (alive = a poll in the last CHAT_ALIVE_SECONDS). No signature: only this
+# shop could sign; the chatbot checks every command itself (allowlist, arguments, age, its own data and caps).
+CHAT_ALIVE_SECONDS = 60
+CHAT_STATE_MAX_AGE = 3 * 60
+CMD_TTL = {"tg_reply": 45, "tg_resume": 45, "order": 45, "pause": 45, "chat_read": 20, "web_sync": 600}
+CMD_LEASE = 90                       # taken and not answered in this long: lost
+CMD_LEASE_ORDER_OK = 150             # creating a paid order can take a while
+CMD_DATA_SECONDS = 10 * 60           # a result's data (e.g. a chat's messages) is dropped after this
+_CHATBOT_SEEN = {"poll": 0.0}
+_STARTED = time.time()
+_CMD_WAIT: dict = {}                 # cid -> asyncio.Event set when its result comes
+_CMD_WAKE: dict = {}                 # loop -> asyncio.Event set when a command is queued
+_CID_RE = re.compile(r"[0-9a-f]{32}")
+_ORDER_TOKEN_RE = re.compile(r"[0-9a-f]{12}")
+_CMD_NOTES = {
+    "expired": "Not done: the chatbot didn't pick it up. Nothing was sent.",
+    "lost": "The chatbot took it but didn't answer. Check Telegram before trying again.",
+}
+
+
+def _chat_alive() -> bool:
+    return time.time() - _CHATBOT_SEEN["poll"] < CHAT_ALIVE_SECONDS
+
+
+def _cmd_event() -> asyncio.Event:
+    loop = asyncio.get_running_loop()
+    event = _CMD_WAKE.get(loop)
+    if event is None:
+        _CMD_WAKE.clear()
+        event = _CMD_WAKE[loop] = asyncio.Event()
+    return event
+
+
+def _cmd_audit(row: dict, state: str, result: dict = None) -> None:
+    """The command's audit row, once it is over (never its text or arguments)."""
+    try:
+        event, detail = json.loads(row.get("audit") or "null") or (None, None)
+    except (ValueError, TypeError):
+        return
+    if not event:
+        return
+    detail = dict(detail or {}, cmd=row["cid"][:8], result=(result or {}).get("code") or state)
+    if row["action"] == "order" and isinstance((result or {}).get("data"), dict):
+        detail["order_id"] = result["data"].get("order_id")
+    audit(event, None, {"id": row["session_id"]}, detail, "ok" if (result or {}).get("ok") else "refused")
+
+
+def _cmd_housekeeping() -> None:
+    """Overdue commands: queued past their TTL → expired; taken and not answered in time → lost (audited once).
+    Finished ones keep no arguments, and lose their data after CMD_DATA_SECONDS."""
+    now = time.time()
+    for row in _q("SELECT * FROM panel_commands WHERE state IN ('queued', 'leased') AND expires_at < ?", (now,)):
+        state = "expired" if row["state"] == "queued" else "lost"
+        if _x("UPDATE panel_commands SET state = ?, done_at = ?, args = NULL WHERE id = ? AND state = ?",
+              (state, now, row["id"], row["state"])):
+            _cmd_audit(row, state)
+            ev = _CMD_WAIT.get(row["cid"])
+            if ev is not None:
+                ev.set()
+    for row in _q("SELECT id, result FROM panel_commands WHERE done_at < ? AND result LIKE '%\"data\":%'",
+                  (now - CMD_DATA_SECONDS,)):
+        try:
+            res = json.loads(row["result"])
+            res.pop("data", None)
+        except (ValueError, AttributeError):
+            res = None
+        _x("UPDATE panel_commands SET result = ? WHERE id = ?", (json.dumps(res) if res else None, row["id"]))
+
+
+def _cmd_insert(action: str, args: dict, session_id, idem, audit_as) -> str:
+    raw = json.dumps(args, ensure_ascii=False)
+    if len(raw.encode()) > 8 * 1024:
+        raise PanelError(400, "That's too long.", "too_long")
+    now, cid = time.time(), secrets.token_hex(16)
+    _x("INSERT OR IGNORE INTO panel_commands (cid, action, args, state, created_at, expires_at, session_id, idem, audit) "
+       "VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)", (cid, action, raw, now, now + CMD_TTL[action], session_id, idem,
+                                                     json.dumps(audit_as, ensure_ascii=False) if audit_as else None))
+    return cid
+
+
+def _cmd_payload(row: dict) -> tuple:
+    """(HTTP status, the page's answer) for a command as it stands."""
+    base = {"cmd": row["cid"], "state": row["state"]}
+    if row["state"] in ("queued", "leased"):
+        return 202, dict(base, ok=True, pending=True)
+    if row["state"] in _CMD_NOTES:
+        return 504, dict(base, ok=False, code=row["state"], error=_CMD_NOTES[row["state"]])
+    try:
+        res = json.loads(row["result"] or "{}")
+    except ValueError:
+        res = {}
+    out = dict(base, ok=res.get("ok") is True, code=str(res.get("code") or ""))
+    if "data" in res:
+        out["data"] = res["data"]
+    if out["ok"]:
+        out["note"] = res.get("note") or "Done."
+        return 200, out
+    out["error"] = res.get("note") or "The chatbot couldn't do it."
+    return 409, out
+
+
+async def _chat_cmd(request, sess, data, action: str, args: dict, wait: float = 12, audit_as=None):
+    """Queues one command for the chatbot and waits up to `wait` seconds for its result: the final answer, or 202
+    {pending, cmd} (the page then asks chat/cmd). The same idem of this sign-in is the same command (one row)."""
+    if not _chat_alive():
+        if data is not None:
+            _idem_drop(data)
+        soon = time.time() - _STARTED < 2 * CHAT_ALIVE_SECONDS
+        raise PanelError(503, "The chatbot isn't connected to the panel right now" + (
+            " (the shop has just restarted): try again in a few seconds." if soon else ". Nothing was sent."),
+            "chatbot_off")
+    _cmd_housekeeping()
+    idem = data.get("idem") if data is not None else None
+    if idem is not None:
+        row = _q("SELECT * FROM panel_commands WHERE session_id = ? AND idem = ?", (sess["id"], idem), one=True)
+        if row is not None:   # the same form sent again (after the in-memory answer expired): the same command
+            status, payload = _cmd_payload(row)
+            return _done(data, payload, status)
+    cid = _cmd_insert(action, args, sess["id"], idem, audit_as)
+    ev = _CMD_WAIT.setdefault(cid, asyncio.Event())
+    _cmd_event().set()
+    try:
+        await asyncio.wait_for(ev.wait(), wait)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        _CMD_WAIT.pop(cid, None)
+    row = _q("SELECT * FROM panel_commands WHERE cid = ?", (cid,), one=True)
+    status, payload = _cmd_payload(row)
+    return _done(data, payload, status) if data is not None else _j(payload, status)
+
+
+def _cmd_lease(limit: int = 10) -> list:
+    """Takes up to `limit` queued commands still within their TTL (oldest first), in one transaction."""
+    now = time.time()
+    conn = _db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT * FROM panel_commands WHERE state = 'queued' AND expires_at > ? ORDER BY id LIMIT ?",
+                            (now, limit)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                args = json.loads(r["args"] or "{}")
+            except ValueError:
+                args = {}
+            lease = CMD_LEASE_ORDER_OK if r["action"] == "order" and args.get("action") == "ok" else CMD_LEASE
+            conn.execute("UPDATE panel_commands SET state = 'leased', leased_at = ?, expires_at = ? WHERE id = ?",
+                         (now, now + lease, r["id"]))
+            out.append({"id": r["cid"], "action": r["action"], "args": args, "age": round(now - r["created_at"], 3),
+                        "ttl": round(r["expires_at"] - now, 3)})
+        conn.commit()
+        return out
+    finally:
+        conn.close()
+
+
+async def http_panel_commands(request):
+    """GET ?wait=0..25: the chatbot takes the queued commands (long poll, at most 10; each handed out once).
+    POST {results: [{id, ok, code, note, data?}]}: what came of them (only commands it took; the first answer wins)."""
+    from aiohttp import web
+    if on_admin_host(request):
+        raise web.HTTPNotFound()
+    if request.method not in ("GET", "POST"):
+        raise web.HTTPMethodNotAllowed(request.method, ["GET", "POST"])
+    if panel_key_caller(request) != "PANEL_CHATBOT_KEY":
+        return _key_refused(request)
+    if not enabled():
+        return web.json_response({"ok": False, "panel": "off"}, status=503)
+    if request.method == "POST":
+        return await _cmd_results(request)
+    if not S._web_rate("apanel:cmdpoll", 120, 60):
+        return web.json_response({"ok": False, "error": "Too many requests"}, status=429)
+    try:
+        wait = min(max(float(request.query.get("wait", "0")), 0.0), 25.0)
+    except ValueError:
+        return web.json_response({"ok": False, "error": "wait must be a number"}, status=400)
+    _CHATBOT_SEEN["poll"] = time.time()
+    deadline = time.monotonic() + wait
+    try:
+        while True:
+            event = _cmd_event()
+            event.clear()
+            _cmd_housekeeping()
+            commands = _cmd_lease()
+            left = deadline - time.monotonic()
+            if commands or left <= 0:
+                return web.json_response({"commands": commands}, headers={"Cache-Control": "no-store"})
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(left, 5.0))
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        _CHATBOT_SEEN["poll"] = time.time()
+
+
+async def _cmd_results(request):
+    from aiohttp import web
+    try:
+        data = await S._web_body(request, 64 * 1024)
+        results = data.get("results")
+        assert isinstance(results, list) and len(results) <= 20
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400)
+    stored = 0
+    for it in results:
+        if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not _CID_RE.fullmatch(it["id"]):
+            continue
+        res = {"ok": it.get("ok") is True, "code": str(it.get("code") or "")[:40],
+               "note": S._mask_secrets(str(it.get("note") or ""))[:500]}
+        if isinstance(it.get("data"), dict):
+            res["data"] = it["data"]
+        raw = json.dumps(res, ensure_ascii=False)
+        if len(raw.encode()) > 48 * 1024:
+            res.pop("data", None)
+            raw = json.dumps(res, ensure_ascii=False)
+        row = _q("SELECT * FROM panel_commands WHERE cid = ? AND state = 'leased'", (it["id"],), one=True)
+        if row is None:
+            continue
+        if _x("UPDATE panel_commands SET state = ?, done_at = ?, result = ?, args = NULL WHERE id = ? AND state = "
+              "'leased'", ("done" if res["ok"] else "failed", time.time(), raw, row["id"])):
+            stored += 1
+            _cmd_audit(row, "done", res)
+            if res["ok"]:
+                _chat_mark_read(row, res)
+            ev = _CMD_WAIT.get(it["id"])
+            if ev is not None:
+                ev.set()
+    return web.json_response({"ok": True, "stored": stored}, headers={"Cache-Control": "no-store"})
+
+
+def _chat_mark_read(row: dict, res: dict) -> None:
+    """A chat answered / handed back, or a paid order decided, from the panel: the chatbot's inbox items about it are
+    read (part B6)."""
+    try:
+        ref = None
+        if row["action"] in ("tg_reply", "tg_resume"):
+            detail = (json.loads(row.get("audit") or "null") or [None, {}])[1] or {}
+            ref = f"cbchat:{int(detail['chat'])}" if detail.get("chat") else None
+        elif row["action"] == "order":
+            token = str((json.loads(row.get("args") or "{}") or {}).get("token") or "")
+            ref = f"cborder:{token}" if _ORDER_TOKEN_RE.fullmatch(token) else None
+        if ref:
+            _x("UPDATE panel_inbox SET read_at = COALESCE(read_at, ?) WHERE bot = 'chatbot' AND ref = ?",
+               (time.time(), ref))
+    except Exception:
+        logger.exception("panel: chatbot inbox items not marked read")
+
+
+def _ts(v) -> float:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10 ** 11 else 0.0
+
+
+def _clean_chat_state(data: dict) -> dict:
+    """The chatbot's pushed state, type- and length-checked, every text masked."""
+    st = lambda v, n: S._mask_secrets(v)[:n] if isinstance(v, str) else ""
+    num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 0 < v < 2 ** 62 else None
+    out = {k: data.get(k) is True for k in ("paused", "web_off", "connected", "can_reply")}
+    hm = data.get("handoff_minutes")
+    out["handoff_minutes"] = hm if isinstance(hm, int) and not isinstance(hm, bool) and 0 <= hm <= 100000 else 30
+    out["waiting"] = []
+    for w in (data.get("waiting") if isinstance(data.get("waiting"), list) else [])[:50]:
+        if isinstance(w, dict) and num(w.get("chat")):
+            out["waiting"].append({"chat": w["chat"], "name": st(w.get("name"), 80), "username": st(w.get("username"), 40),
+                                   "since": _ts(w.get("since")), "with_owner_until": _ts(w.get("with_owner_until")),
+                                   "last": st(w.get("last"), 200), "last_at": _ts(w.get("last_at"))})
+    out["orders"] = []
+    states = ("pending", "creating", "created", "cancelled", "superseded", "expired", "failed")
+    for o in (data.get("orders") if isinstance(data.get("orders"), list) else [])[:20]:
+        if isinstance(o, dict) and isinstance(o.get("token"), str) and _ORDER_TOKEN_RE.fullmatch(o["token"]) \
+                and num(o.get("chat")) and o.get("state") in states:
+            out["orders"].append({"token": o["token"], "chat": o["chat"], "name": st(o.get("name"), 80),
+                                  "text": st(o.get("text"), 1500), "at": _ts(o.get("at")), "state": o["state"],
+                                  "order_id": num(o.get("order_id"))})
+    return out
+
+
+async def http_panel_chatbot_state(request):
+    """POST /api/panel/chatbot_state (PANEL_CHATBOT_KEY): the chatbot's live state for Work → Chatbot (who waits, its
+    paid-order confirmations, paused), pushed when it changes. One row, overwritten."""
+    from aiohttp import web
+    if on_admin_host(request):
+        raise web.HTTPNotFound()
+    if request.method != "POST":
+        raise web.HTTPMethodNotAllowed(request.method, ["POST"])
+    if panel_key_caller(request) != "PANEL_CHATBOT_KEY":
+        return _key_refused(request)
+    if not enabled():
+        return web.json_response({"ok": False, "panel": "off"}, status=503)
+    if not S._web_rate("apanel:cbstate", 60, 60):
+        return web.json_response({"ok": False, "error": "Too many requests"}, status=429)
+    try:
+        data = await S._web_body(request, 64 * 1024)
+        clean = _clean_chat_state(data)
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400)
+    _x("INSERT INTO panel_bot_stats (bot, at, json) VALUES ('chatbot_state', ?, ?) ON CONFLICT(bot) DO UPDATE SET "
+       "at = excluded.at, json = excluded.json", (time.time(), json.dumps(clean, ensure_ascii=False)))
+    return web.json_response({"ok": True})
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------
@@ -2930,3 +3336,5 @@ def install(api_app, shop_module) -> None:
     api_app.router.add_route("*", "/api/panel/lock", http_panel_lock)
     api_app.router.add_route("*", "/api/panel/chatbot_stats", http_panel_chatbot_stats)
     api_app.router.add_route("*", "/api/panel/inbox", http_panel_inbox)
+    api_app.router.add_route("*", "/api/panel/commands", http_panel_commands)
+    api_app.router.add_route("*", "/api/panel/chatbot_state", http_panel_chatbot_state)
