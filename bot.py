@@ -13273,6 +13273,12 @@ class ChatLoggingRequest(HTTPXRequest):
                 _web_tg_delivery_email(url.rsplit("/", 1)[-1], request_data.parameters)
         except Exception:
             logger.exception("web: could not queue the delivery email")
+        try:   # G6: a message to the owner that wasn't an answer to his own taps goes to the admin panel's inbox too
+            if request_data is not None:
+                import admin_panel
+                admin_panel.capture_shop_send(url.rsplit("/", 1)[-1], request_data.parameters, result)
+        except Exception:
+            logger.exception("panel: inbox capture failed")
         return result
 
 
@@ -20826,6 +20832,12 @@ def _verify_request_user(request):
     user_id = _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
     if user_id and user_id == ADMIN_CHAT_ID and _tg_admin_locked():
         return None
+    if user_id and user_id == ADMIN_CHAT_ID:
+        try:   # G6: the owner's own Shop calls: their messages to him are answers, not inbox items
+            import admin_panel
+            admin_panel.mark_from_owner(True)
+        except Exception:
+            pass
     return user_id
 
 
@@ -34402,6 +34414,7 @@ def main():
     # 🔒 Lock Telegram admin (G1): while the admin panel's switch is on, the admin's own updates stop here.
     import admin_panel
     app.add_handler(CallbackQueryHandler(admin_panel.tg_notme_callback, pattern=r"^apanel:nm:"), group=-3)
+    app.add_handler(TypeHandler(Update, admin_panel.tg_mark_update), group=-4)   # G6: owner's own updates (inbox)
     app.add_handler(TypeHandler(Update, admin_panel.tg_lock_gate), group=-3)
     app.add_handler(TypeHandler(Update, ignore_edited_message), group=-2)
     app.add_handler(TypeHandler(Update, log_customer_update, block=False), group=-1)

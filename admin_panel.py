@@ -69,9 +69,9 @@ LOCK_META = "admin_panel_tg_lock"
 RESET_META = "admin_panel_reset_used"
 LOCK_TEXT = "🔒 Admin actions from Telegram are locked — unlock in the panel."
 PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which paths each may call on this bot
-    "PANEL_UTDREG_KEY": frozenset(("/api/panel/lock",)),
-    "PANEL_TOOLKIT_KEY": frozenset(("/api/panel/lock",)),
-    "PANEL_CHATBOT_KEY": frozenset(("/api/panel/lock", "/api/panel/chatbot_stats")),
+    "PANEL_UTDREG_KEY": frozenset(("/api/panel/lock", "/api/panel/inbox")),
+    "PANEL_TOOLKIT_KEY": frozenset(("/api/panel/lock", "/api/panel/inbox")),
+    "PANEL_CHATBOT_KEY": frozenset(("/api/panel/lock", "/api/panel/chatbot_stats", "/api/panel/inbox")),
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
            "mark.svg": "image/svg+xml"}
@@ -207,6 +207,23 @@ CREATE TABLE IF NOT EXISTS panel_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS panel_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot TEXT NOT NULL,                -- shop / utdreg / chatbot / toolkit
+    source_id TEXT,                   -- the sending bot's own id for the item (a retried push is stored once)
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,               -- secrets masked (bot._mask_secrets)
+    buttons TEXT,                     -- JSON list of the Telegram buttons' labels
+    media_kind TEXT,                  -- photo / document / video / …
+    media_file_id TEXT,               -- the shop's own Telegram file id (shop items only)
+    ref TEXT,                         -- what it is about, e.g. "order:123", "ticket:45"
+    tg_message_id INTEGER,
+    created_at REAL NOT NULL,
+    read_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS panel_inbox_src ON panel_inbox (bot, source_id);
+CREATE INDEX IF NOT EXISTS panel_inbox_at ON panel_inbox (created_at);
 CREATE TABLE IF NOT EXISTS panel_bot_stats (
     bot TEXT PRIMARY KEY,
     at REAL NOT NULL,
@@ -216,7 +233,7 @@ CREATE TABLE IF NOT EXISTS panel_bot_stats (
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats")
+                "admin_audit", "panel_bot_stats", "panel_inbox")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -350,6 +367,7 @@ def _prune() -> None:
     _x("DELETE FROM admin_sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?",
        (cutoff, cutoff))
     _x("DELETE FROM admin_audit WHERE at < ?", ((datetime.utcnow() - timedelta(days=400)).isoformat(),))
+    _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
 
 
 # --- device and addresses --------------------------------------------------------------------------------------------
@@ -1559,6 +1577,243 @@ async def api_audit(request, sess):
     return _j({"ok": True, "rows": rows})
 
 
+# --- inbox (phase 1b) -------------------------------------------------------------------------------------------------
+# Every message a bot sends the owner on Telegram is also kept here (Telegram sending is unchanged). The shop records its
+# own at its one sending point (bot.ChatLoggingRequest.post → capture_shop_send); the other bots push theirs to
+# POST /api/panel/inbox with their PANEL_*_KEY. Replies to the owner's own taps and commands are menu traffic, not
+# notifications: a first-group handler (mark_update) marks updates from the owner, and the Mini App's admin calls are
+# marked too (mark_admin_request). Kept INBOX_DAYS; secrets masked like the chat log.
+import contextvars  # noqa: E402
+
+INBOX_DAYS = 90
+INBOX_BOTS = ("shop", "utdreg", "chatbot", "toolkit")
+INBOX_MAX_BODY = 4000
+_FROM_OWNER = contextvars.ContextVar("panel_from_owner", default=False)
+_SEND_ENDPOINTS = {"sendMessage": None, "sendPhoto": "photo", "sendDocument": "document", "sendVideo": "video",
+                   "sendAnimation": "animation", "sendVoice": "voice", "sendAudio": "audio", "sendMediaGroup": "album"}
+_KEY_CALLER_BOT = {"PANEL_UTDREG_KEY": "utdreg", "PANEL_TOOLKIT_KEY": "toolkit", "PANEL_CHATBOT_KEY": "chatbot"}
+# (kind, words in the first lines). First match wins; "other" otherwise.
+_KINDS = (
+    ("receipt", ("receipt", "payment proof", "i've paid", "ive paid", "paid order", "proof of payment")),
+    ("ticket", ("ticket", "🎫")),
+    ("handover", ("🙋", "hand over", "handover", "wants a human", "talk to a human", "needs you")),
+    ("problem", ("🆘", "problem", "not working", "bug", "error", "failed", "❌")),
+    ("renewal", ("renew", "renewal")),
+    ("book", ("book request", "📚")),
+    ("order", ("order", "🛒", "🧾")),
+    ("message", ("message", "wrote", "✉️", "📥")),
+    ("security", ("🔐", "sign-in", "login", "log in", "security", "⚠️")),
+    ("backup", ("backup",)),
+    ("stock", ("stock", "pool", "out of")),
+)
+_REF_RES = (("order", re.compile(r"(?i)\border\s*(?:no\.?|number|#)?\s*#?(\d{1,9})\b")),
+            ("ticket", re.compile(r"(?i)\bticket\s*#?(\d{1,9})\b")),
+            ("renewal", re.compile(r"(?i)\b(?:renewal|R)\s*#?(\d{1,9})\b")),
+            ("problem", re.compile(r"\bP(\d{1,9})\b")))
+
+
+def mark_from_owner(value: bool = True) -> None:
+    """The work going on now answers the owner himself (menu traffic): its messages to him aren't inbox items."""
+    _FROM_OWNER.set(bool(value))
+
+
+async def tg_mark_update(update, context):
+    """First handler group (before the lock gate): marks whether this update comes from the owner."""
+    user = getattr(update, "effective_user", None)
+    _FROM_OWNER.set(bool(user is not None and _admin_id() and user.id == _admin_id()))
+
+
+def _kind_of(text: str) -> str:
+    head = (text or "")[:300].lower()
+    for kind, words in _KINDS:
+        if any(w in head for w in words):
+            return kind
+    return "other"
+
+
+def _ref_of(text: str) -> str:
+    for name, rx in _REF_RES:
+        m = rx.search(text or "")
+        if m:
+            return f"{name}:{m.group(1)}"
+    return ""
+
+
+def _labels(markup) -> list:
+    try:
+        if isinstance(markup, str):
+            markup = json.loads(markup)
+        rows = (markup or {}).get("inline_keyboard") or []
+        return [str(b.get("text", ""))[:60] for row in rows for b in row if isinstance(b, dict)][:12]
+    except Exception:
+        return []
+
+
+def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_file_id: str = None,
+              tg_message_id: int = None, source_id: str = None, kind: str = None, at: float = None) -> int:
+    """Stores one inbox item (secrets masked); returns its id, or 0 when it was already stored (same bot + source_id)."""
+    if bot not in INBOX_BOTS:
+        raise ValueError("bot")
+    text = S._mask_secrets(str(text or "").strip())[:INBOX_MAX_BODY]
+    if not text and not media_kind:
+        return 0
+    title = (text.split("\n", 1)[0] if text else f"[{media_kind}]")[:200]
+    kind = kind if kind in {k for k, _ in _KINDS} | {"other"} else _kind_of(text)
+    now = time.time()
+    at = at if isinstance(at, (int, float)) and now - 7 * 86400 < at <= now + 60 else now
+    conn = _db()
+    try:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO panel_inbox (bot, source_id, kind, title, body, buttons, media_kind, media_file_id, "
+            "ref, tg_message_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (bot, (str(source_id)[:80] if source_id else None), kind, title, text,
+             json.dumps([str(b)[:60] for b in (buttons or [])][:12], ensure_ascii=False), media_kind,
+             media_file_id, _ref_of(text), tg_message_id, at))
+        conn.commit()
+        return cur.lastrowid if cur.rowcount else 0
+    finally:
+        conn.close()
+
+
+def capture_shop_send(endpoint: str, params: dict, result) -> None:
+    """Called by bot.ChatLoggingRequest.post after a send went out: a message to the owner that wasn't an answer to his
+    own update becomes an inbox item. Never raises (the caller wraps it too)."""
+    if endpoint not in _SEND_ENDPOINTS or S is None or _FROM_OWNER.get() or not enabled():
+        return
+    try:
+        if not _admin_id() or int(params.get("chat_id")) != _admin_id():
+            return
+    except (TypeError, ValueError):
+        return
+    media_kind = _SEND_ENDPOINTS[endpoint]
+    if endpoint == "sendMediaGroup":
+        album = params.get("media") or []
+        first = album[0] if album and isinstance(album[0], dict) else {}
+        text = first.get("caption") or ""
+    else:
+        text = params.get("text") if endpoint == "sendMessage" else (params.get("caption") or "")
+    msg = result[0] if isinstance(result, list) and result else result
+    msg = msg if isinstance(msg, dict) else {}
+    file_id = None
+    if media_kind == "photo" and msg.get("photo"):
+        file_id = (msg["photo"][-1] or {}).get("file_id")
+    elif media_kind in ("document", "video", "animation", "voice", "audio") and isinstance(msg.get(media_kind), dict):
+        file_id = msg[media_kind].get("file_id")
+    inbox_add("shop", text or "", _labels(params.get("reply_markup")), media_kind, file_id, msg.get("message_id"))
+
+
+async def http_panel_inbox(request):
+    """POST /api/panel/inbox (utdreg / chatbot / toolkit, each with its own PANEL_*_KEY): {items: [{id, text, kind?,
+    buttons?, media?, at?}]} (at most 50 a call). A repeated id is stored once, so a bot may retry freely."""
+    from aiohttp import web
+    if on_admin_host(request):
+        raise web.HTTPNotFound()
+    if request.method != "POST":
+        raise web.HTTPMethodNotAllowed(request.method, ["POST"])
+    caller = panel_key_caller(request)
+    if caller is None:
+        return _key_refused(request)
+    if not enabled():
+        return web.json_response({"ok": False, "panel": "off"}, status=503)
+    try:
+        data = await S._web_body(request, 256 * 1024)
+        items = data.get("items")
+        assert isinstance(items, list) and len(items) <= 50
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400)
+    bot, stored = _KEY_CALLER_BOT[caller], 0
+    for it in items:
+        if not isinstance(it, dict) or not str(it.get("id") or "").strip():
+            continue
+        media = it.get("media") if it.get("media") in ("photo", "document", "video", "voice", "audio", "album") else None
+        buttons = it.get("buttons") if isinstance(it.get("buttons"), list) else []
+        if inbox_add(bot, str(it.get("text") or ""), buttons, media, None, None, str(it["id"]), it.get("kind"),
+                     it.get("at")):
+            stored += 1
+    return web.json_response({"ok": True, "stored": stored}, headers={"Cache-Control": "no-store"})
+
+
+def _inbox_row(r: dict) -> dict:
+    try:
+        buttons = json.loads(r.get("buttons") or "[]")
+    except ValueError:
+        buttons = []
+    return {"id": r["id"], "bot": r["bot"], "kind": r["kind"], "title": r["title"], "body": r["body"],
+            "buttons": buttons, "media": r["media_kind"] or "", "has_image": bool(r["media_file_id"] and
+                                                                               r["media_kind"] == "photo"),
+            "ref": r["ref"] or "", "at": r["created_at"], "read": bool(r["read_at"])}
+
+
+@route("inbox", "GET")
+async def api_inbox(request, sess):
+    q = request.query
+    where, args = ["1=1"], []
+    if q.get("bot") in INBOX_BOTS:
+        where.append("bot = ?"); args.append(q["bot"])
+    if q.get("unread") == "1":
+        where.append("read_at IS NULL")
+    text = (q.get("q") or "").strip()[:80]
+    if text:
+        where.append("(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        args += [like, like]
+    try:
+        before = int(q.get("before") or 0)
+    except ValueError:
+        before = 0
+    if before > 0:
+        where.append("id < ?"); args.append(before)
+    rows = _q(f"SELECT * FROM panel_inbox WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT 41", tuple(args))
+    counts = {r["bot"]: r["n"] for r in _q("SELECT bot, COUNT(*) AS n FROM panel_inbox WHERE read_at IS NULL "
+                                           "GROUP BY bot")}
+    return _j({"ok": True, "items": [_inbox_row(r) for r in rows[:40]], "more": len(rows) > 40,
+               "unread": {b: counts.get(b, 0) for b in INBOX_BOTS}, "unread_total": sum(counts.values())})
+
+
+@route("inbox/read", "POST")
+async def api_inbox_read(request, sess):
+    data = await _body(request)
+    now = time.time()
+    if data.get("all"):
+        bot = data.get("bot")
+        if bot in INBOX_BOTS:
+            n = _x("UPDATE panel_inbox SET read_at = ? WHERE read_at IS NULL AND bot = ?", (now, bot))
+        else:
+            n = _x("UPDATE panel_inbox SET read_at = ? WHERE read_at IS NULL", (now,))
+        audit("inbox_read_all", request, sess, {"bot": bot if bot in INBOX_BOTS else "all", "items": n})
+        return _j({"ok": True, "marked": n})
+    ids = [i for i in (data.get("ids") or []) if isinstance(i, int) and not isinstance(i, bool)][:200]
+    unread = bool(data.get("unread"))
+    if not ids:
+        raise PanelError(400, "Nothing to mark.", "bad_request")
+    marks = ",".join("?" * len(ids))
+    n = _x(f"UPDATE panel_inbox SET read_at = ? WHERE id IN ({marks})", (None if unread else now, *ids))
+    return _j({"ok": True, "marked": n})
+
+
+@route("inbox/image", "GET")
+async def api_inbox_image(request, sess):
+    """The photo of a shop inbox item (a receipt, …), fetched from Telegram by the shop bot. Images only."""
+    from aiohttp import web
+    try:
+        item = _q("SELECT media_kind, media_file_id FROM panel_inbox WHERE id = ?", (int(request.query.get("id", "0")),),
+                  one=True)
+    except ValueError:
+        item = None
+    if not item or item["media_kind"] != "photo" or not item["media_file_id"]:
+        raise PanelError(404, "No picture.", "not_found")
+    bot = _bot(request)
+    if bot is None:
+        raise PanelError(503, "The bot isn't ready.", "unavailable")
+    tg_file = await bot.get_file(item["media_file_id"])
+    if (tg_file.file_size or 0) > 10 * 1024 * 1024:
+        raise PanelError(413, "The picture is too large to show here.", "too_large")
+    data = bytes(await tg_file.download_as_bytearray())
+    kind = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+    return web.Response(body=data, content_type=kind, headers={"Cache-Control": "no-store", "X-Content-Type-Options":
+                                                                "nosniff"})
+
+
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
 _PERIODS = {"today": 1, "7": 7, "30": 30}
@@ -1733,3 +1988,4 @@ def install(api_app, shop_module) -> None:
     api_app.router.add_route("*", "/admin/api/{name:.+}", http_api)
     api_app.router.add_route("*", "/api/panel/lock", http_panel_lock)
     api_app.router.add_route("*", "/api/panel/chatbot_stats", http_panel_chatbot_stats)
+    api_app.router.add_route("*", "/api/panel/inbox", http_panel_inbox)

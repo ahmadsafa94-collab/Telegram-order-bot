@@ -357,6 +357,7 @@
   // --- the panel ---------------------------------------------------------------------------------------------------
   function screenReady() {
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
+    if (st.tab === "inbox") return screenInbox();
     if (st.tab === "security") return screenSecurity();
     if (st.tab === "activity") return screenActivity();
     return screenDash();
@@ -562,6 +563,92 @@
       h("thead", null, [h("tr", null, [h("th", { text: "When" }), h("th", { text: "What" }), h("th", { text: "Result" }), h("th", { class: "hide-m", text: "Device" })])]), tb])])]);
   }
 
+  // --- inbox: every bot's messages to the owner (G6) -----------------------------------------------------------------
+  var BOTS = { shop: ["🛒", "Shop"], utdreg: ["🤖", "Utdreg"], chatbot: ["💬", "Chatbot"], toolkit: ["🧰", "Toolkit"] };
+  var KIND_IC = { receipt: "🧾", ticket: "🎫", handover: "🙋", problem: "🆘", renewal: "🔄", book: "📚", order: "📦",
+    message: "✉️", security: "🔐", backup: "🗄", stock: "📉", other: "🔔" };
+  st.inbox = { bot: "", unread: false, q: "" };
+  function setBadge(n) {
+    var b = document.getElementById("inboxBadge");
+    if (!b) return;
+    b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
+  }
+  async function refreshBadge() { var r = await api("GET", "inbox?unread=1"); if (r && r.ok) setBadge(r.unread_total); }
+  async function screenInbox(append) {
+    var f = st.inbox;
+    var seg = h("div", { class: "seg", role: "tablist" });
+    [["", "All"]].concat(Object.keys(BOTS).map(function (k) { return [k, BOTS[k][0] + " " + BOTS[k][1]]; })).forEach(function (p) {
+      var b = h("button", { type: "button", class: f.bot === p[0] ? "on" : "", text: p[1], "data-bot": p[0] });
+      b.addEventListener("click", function () { f.bot = p[0]; screenInbox(); });
+      seg.appendChild(b);
+    });
+    var only = h("label", { class: "chk" }, [h("input", { type: "checkbox", checked: f.unread ? true : null }), " Unread only"]);
+    only.querySelector("input").addEventListener("change", function (e) { f.unread = e.target.checked; screenInbox(); });
+    var search = h("input", { type: "text", placeholder: "Search", value: f.q, "aria-label": "Search the inbox" });
+    var timer;
+    search.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(function () { f.q = search.value.trim(); screenInbox(); }, 350); });
+    var allBtn = h("button", { class: "btn line small", type: "button", text: "Mark all read" });
+    var list = h("div", { class: "inbox", id: "inboxList" }, [h("p", { class: "muted", text: "Loading…" })]);
+    show([h("div", { class: "bar" }, [h("h1", { text: "Inbox" }), allBtn]), h("div", { class: "ifilters" }, [seg, h("div", { class: "row" }, [search, only])]), list]);
+    allBtn.addEventListener("click", async function () {
+      busy(allBtn, true); await api("POST", "inbox/read", { all: true, bot: f.bot || undefined }); busy(allBtn, false); screenInbox();
+    });
+    var shown = [];
+    async function load(before) {
+      var qs = "inbox?" + [f.bot ? "bot=" + f.bot : "", f.unread ? "unread=1" : "", f.q ? "q=" + encodeURIComponent(f.q) : "",
+        before ? "before=" + before : ""].filter(Boolean).join("&");
+      var r = await api("GET", qs);
+      if (st.tab !== "inbox") return;
+      if (!before) list.textContent = "";
+      var oldMore = list.querySelector(".more"); if (oldMore) oldMore.remove();
+      if (!r.ok) { list.appendChild(msg("err", r.error || "The inbox couldn't be loaded.")); return; }
+      setBadge(r.unread_total);
+      Object.keys(BOTS).forEach(function (k) {
+        var b = seg.querySelector('[data-bot="' + k + '"]');
+        if (b) b.textContent = BOTS[k][0] + " " + BOTS[k][1] + (r.unread[k] ? " · " + r.unread[k] : "");
+      });
+      if (!r.items.length && !before) { list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: f.q || f.unread || f.bot ? "Nothing matches." : "No messages yet. Everything the bots send you from now on shows up here." })])); return; }
+      r.items.forEach(function (it) { shown.push(it.id); list.appendChild(item(it)); });
+      if (r.more) {
+        var more = h("button", { class: "btn line small more", type: "button", text: "Older messages" });
+        more.addEventListener("click", function () { load(r.items[r.items.length - 1].id); });
+        list.appendChild(more);
+      }
+    }
+    function item(it) {
+      var body = h("div", { class: "ibody", hidden: true });
+      body.appendChild(h("pre", { class: "itext", text: it.body }));
+      if (it.buttons && it.buttons.length) body.appendChild(h("div", { class: "ibtns" }, it.buttons.map(function (b) { return h("span", { class: "chip", text: b }); })));
+      if (it.media && !it.has_image) body.appendChild(h("p", { class: "muted small", text: "📎 " + it.media + " (open it in Telegram)" }));
+      body.appendChild(h("p", { class: "muted small", text: "Answer it in Telegram for now; actions from here come next." }));
+      var dot = h("span", { class: "dot", "aria-label": it.read ? "read" : "unread" });
+      var head = h("button", { type: "button", class: "ihead", "aria-expanded": "false" }, [dot,
+        h("span", { class: "iic", "aria-hidden": "true", text: (it.title || "").indexOf(KIND_IC[it.kind] || "🔔") === 0 ? "" : (KIND_IC[it.kind] || "🔔") }),
+        h("span", { class: "imain" }, [h("b", { text: it.title || "(no text)" }),
+          h("span", { class: "muted small", text: BOTS[it.bot][0] + " " + BOTS[it.bot][1] + " · " + when(it.at) + (it.media ? " · 📎 " + it.media : "") })])]);
+      var row = h("section", { class: "card irow" + (it.read ? "" : " unread") }, [head, body]);
+      var readBtn = h("button", { type: "button", class: "btn line small", text: it.read ? "Mark unread" : "Mark read" });
+      body.appendChild(readBtn);
+      async function setRead(v) {
+        var r = await api("POST", "inbox/read", { ids: [it.id], unread: !v });
+        if (r && r.ok) { it.read = v; row.classList.toggle("unread", !v); readBtn.textContent = v ? "Mark unread" : "Mark read"; refreshBadge(); }
+      }
+      readBtn.addEventListener("click", function () { setRead(!it.read); });
+      head.addEventListener("click", function () {
+        var open = body.hidden;
+        body.hidden = !open; head.setAttribute("aria-expanded", open ? "true" : "false");
+        if (open && it.has_image && !body.querySelector("img")) {
+          fetch("/admin/api/inbox/image?id=" + it.id, { credentials: "same-origin", cache: "no-store" }).then(function (r) {
+            return r.ok ? r.blob() : null; }).then(function (b) {
+            if (b) body.insertBefore(h("img", { class: "iimg", alt: "Picture sent with this message", src: URL.createObjectURL(b) }), body.children[1] || null); });
+        }
+        if (open && !it.read) setRead(true);
+      });
+      return row;
+    }
+    await load(0);
+  }
+
   // a sign-in ended by "🚫 Not me" in Telegram: for 2 minutes it can only lock Telegram admin (re-review R2)
   function screenGrace(s) {
     var box = h("div"), btn = h("button", { class: "btn gold wide", type: "button", text: "🔒 Lock Telegram admin now" });
@@ -587,7 +674,7 @@
     if (st.stage === "verify") return screenVerify(s);
     if (st.stage === "enroll") return screenEnroll(s);
     if (st.stage === "grace") return screenGrace(s);
-    if (st.stage === "ready") return screenReady();
+    if (st.stage === "ready") { refreshBadge(); return screenReady(); }
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);
   }
