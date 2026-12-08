@@ -693,6 +693,23 @@
     var a = new Uint8Array(16); crypto.getRandomValues(a);
     return Array.prototype.map.call(a, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
   }
+  // one action: the same idem for every retry of this form, a fresh check when the server asks for it, the button busy
+  // meanwhile. 409 (changed meanwhile, already done): the server's words, then the list is drawn again.
+  async function act(btn, name, body, box, stepup) {
+    busy(btn, true);
+    var line = h("span", { class: "busyline", text: "Working…" });
+    if (btn && btn.parentNode) btn.parentNode.appendChild(line);
+    try {
+      var call = function () { return api("POST", name, body); };
+      var r = stepup ? await withStepUp(call) : await call();
+      if (r && r.ok) st.work.flash = [r.tg === "not_updated" ? "warn" : "ok", (r.note || "Done.") + (r.tg === "not_updated" ? " The Telegram message could not be updated." : "")];
+      else if (r && r.code !== "stepup") st.work.flash = ["err", r.error || "That didn't work."];
+      if (st.work.flash) { setMsg(box, st.work.flash[0], st.work.flash[1]); refreshWorkBadge(); }
+      if (!r || !(r.ok || r.status === 409)) st.work.flash = null;   // kept only for the redraw that follows
+      return r;
+    } finally { busy(btn, false); if (line.parentNode) line.parentNode.removeChild(line); }
+  }
+  function textBox(ph, max) { return h("textarea", { placeholder: ph, maxlength: String(max || 3500), rows: "3" }); }
   function picButton(label, url, holder) {
     var b = h("button", { class: "btn line small", type: "button", text: label });
     b.addEventListener("click", async function () {
@@ -716,6 +733,7 @@
   async function screenWork() {
     var w = st.work, box = h("div", { id: "workMsg" });
     if (w.order) return screenOrder(w.order);
+    if (w.flash) { setMsg(box, w.flash[0], w.flash[1]); w.flash = null; }
     var seg = h("div", { class: "seg wseg", role: "tablist" });
     SEGS.forEach(function (p) {
       var b = h("button", { type: "button", class: w.seg === p[0] ? "on" : "", text: p[1], "data-seg": p[0] });
@@ -759,6 +777,7 @@
   // one order (from the inbox): its card, units and messages
   async function screenOrder(id) {
     var box = h("div"), back = h("button", { class: "btn line small", type: "button", text: "← Work" });
+    if (st.work.flash) { setMsg(box, st.work.flash[0], st.work.flash[1]); st.work.flash = null; }
     back.addEventListener("click", function () { st.work.order = null; screenWork(); });
     show([h("div", { class: "bar" }, [h("h1", { text: "Order #" + id }), back]), box, h("p", { class: "muted", text: "Loading…" })]);
     var r = await api("GET", "shop/order?id=" + id);
@@ -782,7 +801,17 @@
     replyBox(o, card, box, redraw);
     return card;
   }
-  function replyBox(o, card, box, redraw) { }   // 💬 reply (phase 1c, S2)
+  function replyBox(o, card, box, redraw) {   // 💬 reply on the order (phase 1c, S2)
+    if (!st.can || !st.can.messages || o.by_admin) return;
+    var ta = textBox("Message to the customer about order #" + o.order_id), key = idem();
+    var send = h("button", { class: "btn em", type: "button", text: "💬 Send to the customer" });
+    send.addEventListener("click", async function () {
+      if (!ta.value.trim()) { ta.focus(); return; }
+      var r = await act(send, "shop/order/message", { order_id: o.order_id, text: ta.value, idem: key }, box);
+      if (r && (r.ok || r.status === 409)) redraw();
+    });
+    card.appendChild(ta); card.appendChild(h("div", { class: "wacts" }, [send]));
+  }
 
   // units to deliver
   async function workPending(list, box) {
@@ -831,7 +860,28 @@
     });
     focusCard("ticket-" + w.focus);
   }
-  function ticketActions(t, acts, box) { }   // ✅ resolve / ✏️ correct (phase 1c, S2)
+  function ticketActions(t, acts, box) {   // ✅ resolve / ✏️ correct the answer (phase 1c, S2)
+    if (!st.can || !st.can.tickets) return;
+    var ta = textBox(t.resolved ? "The corrected answer" : "Answer to the customer (optional)"), key = idem();
+    function go(btn, mode, text) {
+      return async function () {
+        if (mode === "edit" && !ta.value.trim()) { ta.focus(); return; }
+        var r = await act(btn, "shop/ticket/answer", { id: t.id, mode: mode, message: text ? ta.value : "", idem: key }, box);
+        if (r && (r.ok || r.status === 409)) screenWork();
+      };
+    }
+    var btns = [];
+    if (t.resolved) {
+      var ed = h("button", { class: "btn line", type: "button", text: "✏️ Correct the answer" });
+      ed.addEventListener("click", go(ed, "edit", true)); btns.push(ed);
+    } else {
+      var rs = h("button", { class: "btn em", type: "button", text: "✅ Resolve with this answer" });
+      var std = h("button", { class: "btn line", type: "button", text: "Resolve with the standard text" });
+      rs.addEventListener("click", function () { if (!ta.value.trim()) { ta.focus(); return; } go(rs, "resolve", true)(); });
+      std.addEventListener("click", go(std, "resolve", false)); btns.push(rs, std);
+    }
+    acts.appendChild(ta); acts.appendChild(h("div", { class: "wacts" }, btns));
+  }
   function focusCard(id) {
     var el = document.getElementById(id);
     if (el) { el.classList.add("focus"); el.scrollIntoView({ block: "center" }); }
@@ -855,7 +905,22 @@
       messageActions(m, acts, box);
     });
   }
-  function messageActions(m, acts, box) { }   // 💬 reply / mark read (phase 1c, S2)
+  function messageActions(m, acts, box) {   // 💬 reply / mark read (phase 1c, S2)
+    if (!st.can || !st.can.messages) return;
+    var ta = textBox("Reply to the customer about order #" + m.order_id), key = idem();
+    var send = h("button", { class: "btn em", type: "button", text: "💬 Reply" });
+    var read = h("button", { class: "btn line", type: "button", text: "Mark read" });
+    send.addEventListener("click", async function () {
+      if (!ta.value.trim()) { ta.focus(); return; }
+      var r = await act(send, "shop/order/message", { order_id: m.order_id, text: ta.value, idem: key }, box);
+      if (r && (r.ok || r.status === 409)) screenWork();
+    });
+    read.addEventListener("click", async function () {
+      busy(read, true); var r = await api("POST", "shop/messages/read", { ids: [m.id] }); busy(read, false);
+      if (r && r.ok) { refreshWorkBadge(); screenWork(); } else setMsg(box, "err", (r && r.error) || "That didn't work.");
+    });
+    acts.appendChild(ta); acts.appendChild(h("div", { class: "wacts" }, [send, read]));
+  }
 
   // find a customer
   async function workCustomers(list, box) {

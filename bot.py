@@ -3641,6 +3641,16 @@ def db_mark_message_read(message_id: int):
     conn.close()
 
 
+def db_mark_order_messages_read(order_id: int) -> int:
+    """Every message from the customer on this order counts as read (the admin answered it from the panel)."""
+    conn = sqlite3.connect(DB_PATH)
+    n = conn.execute("UPDATE messages SET is_read = 1 WHERE order_id = ? AND direction = 'from_customer' AND is_read = 0",
+                     (order_id,)).rowcount
+    conn.commit()
+    conn.close()
+    return n
+
+
 def db_user_exists(user_id: int) -> bool:
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone()
@@ -26435,22 +26445,14 @@ async def admin_msg_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
-async def admin_message_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Sends the admin's typed message to the customer, with a Reply button
-    so they can answer directly from within the message. Recorded in the
-    message log regardless of whether the live send succeeds."""
-    order_id = context.user_data.pop("awaiting_admin_message_for_order", None)
-    if not order_id:
-        return
-
+async def admin_message_core(context, order_id: int, body: str) -> str:
+    """Sends the admin's message about an order to its customer, with a ↩️ Reply button, and records it in the
+    message log whether or not the live send worked. Shared by 💬 Message Customer in the chat and the admin panel.
+    Returns "sent", "saved_not_delivered" (kept, but the customer couldn't be reached) or "missing" (no such order)."""
     order = db_get_order(order_id)
     if not order:
-        await update.message.reply_text("Order not found.")
-        return
-
+        return "missing"
     user_id = order[1]
-    body = update.message.text
-
     try:
         await context.bot.send_message(
             chat_id=user_id,
@@ -26460,10 +26462,27 @@ async def admin_message_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
             ),
         )
         db_add_message(order_id, user_id, "to_customer", body, delivered=True)
-        await update.message.reply_text(f"✅ Message sent to the customer for order #{order_id}.")
+        return "sent"
     except Exception:
         logger.exception("Failed to deliver admin message for order #%s", order_id)
         db_add_message(order_id, user_id, "to_customer", body, delivered=False)
+        return "saved_not_delivered"
+
+
+async def admin_message_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Sends the admin's typed message to the customer, with a Reply button
+    so they can answer directly from within the message. Recorded in the
+    message log regardless of whether the live send succeeds."""
+    order_id = context.user_data.pop("awaiting_admin_message_for_order", None)
+    if not order_id:
+        return
+
+    result = await admin_message_core(context, order_id, update.message.text)
+    if result == "missing":
+        await update.message.reply_text("Order not found.")
+    elif result == "sent":
+        await update.message.reply_text(f"✅ Message sent to the customer for order #{order_id}.")
+    else:
         await update.message.reply_text(
             f"⚠️ Could not deliver this to the customer for order #{order_id} — it's saved, "
             "but they may not have received it live. They may have blocked the bot, or it "

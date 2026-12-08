@@ -2260,6 +2260,107 @@ async def api_shop_customer_chat(request, sess):
                                     for d, b, a in S.db_customer_chat(uid, limit)]})
 
 
+# S2: tickets and customers' messages on an order (no fresh check: nothing irreversible about money or accounts) -----
+
+def _live_ticket(ticket_id: int) -> dict:
+    return _shop_live([f"ticket:{ticket_id}"]).get(f"ticket:{ticket_id}", {"status": "missing"})
+
+
+@route("shop/ticket/answer", "POST")
+async def api_shop_ticket_answer(request, sess):
+    """{id, mode: "resolve" | "edit", message?, idem}: resolve an open ticket with the typed answer (or the standard
+    one), or correct the answer of a resolved one. An explicit mode: a resolve that crosses a resolve in Telegram is
+    "already", never an unasked correction."""
+    data, replay = await _shop_action(request, sess, "tickets")
+    if replay is not None:
+        return replay
+    try:
+        tid, mode = _int_id(data.get("id")), data.get("mode")
+        if mode not in ("resolve", "edit"):
+            raise PanelError(400, "Invalid request.", "bad_request")
+        message = _text(data, "message", required=mode == "edit")
+    except PanelError:
+        _idem_drop(data)
+        raise
+    ticket = S.db_get_ticket(tid)
+    if not ticket:
+        audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "missing"}, "refused")
+        return _done(data, {"ok": False, "error": "That ticket no longer exists.", "code": "missing",
+                            "live": {"status": "missing"}}, 404)
+    ctx = _ctx(request)
+    if mode == "resolve":
+        if ticket[9] == "resolved":
+            audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "already"}, "refused")
+            return _done(data, {"ok": False, "error": f"Ticket #{tid} was already resolved.", "code": "already",
+                                "live": _live_ticket(tid)}, 409)
+        note = await S._close_ticket(ctx, tid, message or S.TICKET_STANDARD_RESOLUTION)
+        _pop_waiting(request, "awaiting_ticket_resolution", tid)
+    else:
+        if ticket[9] != "resolved":
+            audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "changed"}, "refused")
+            return _done(data, {"ok": False, "error": f"Ticket #{tid} isn't resolved yet: resolve it instead.",
+                                "code": "changed", "live": _live_ticket(tid)}, 409)
+        await S._edit_ticket_answer(ctx, ticket, message)
+        note = f"✅ Updated the answer for ticket #{tid}."
+        _pop_waiting(request, "awaiting_ticket_edit_answer", tid)
+    tg = await _tg_mark_handled(_bot(request), f"ticketresolve:{tid}") if mode == "resolve" else "none"
+    audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "len": len(message), "result": "ok", "tg": tg})
+    return _done(data, {"ok": True, "note": note, "tg": tg, "live": _live_ticket(tid)})
+
+
+@route("shop/order/message", "POST")
+async def api_shop_order_message(request, sess):
+    """{order_id, text, idem}: 💬 a message to the order's customer (with ↩️ Reply), like 💬 Message Customer."""
+    data, replay = await _shop_action(request, sess, "messages")
+    if replay is not None:
+        return replay
+    try:
+        oid, text = _int_id(data.get("order_id")), _text(data, "text")
+    except PanelError:
+        _idem_drop(data)
+        raise
+    order = S.db_get_order(oid)
+    if not order:
+        _idem_drop(data)
+        raise PanelError(404, "That order no longer exists.", "missing")
+    if order[1] == S.ADMIN_ORDER_USER_ID:   # the same refusal as admin_msg_start
+        _idem_drop(data)
+        audit("shop_message", request, sess, {"order": oid, "len": len(text), "result": "by_admin"}, "refused")
+        raise PanelError(409, f"Order #{oid} is 🧾 by admin (a sale outside the bot): no customer to message.", "by_admin")
+    if not S._web_rate(f"apanel:msg:{oid}", 10, 60):
+        _idem_drop(data)
+        raise PanelError(429, "Too many messages on this order. Wait a minute.", "rate")
+    result = await S.admin_message_core(_ctx(request), oid, text)
+    S.db_mark_order_messages_read(oid)
+    _pop_waiting(request, "awaiting_admin_message_for_order", oid)
+    await S.refresh_admin_keyboard(_ctx(request))
+    audit("shop_message", request, sess, {"order": oid, "len": len(text), "result": result})
+    if result == "missing":
+        return _done(data, {"ok": False, "error": "That order no longer exists.", "code": "missing"}, 404)
+    return _done(data, {"ok": True, "result": result, "note": (
+        f"✅ Message sent to the customer for order #{oid}." if result == "sent" else
+        f"⚠️ Saved, but it couldn't be delivered to the customer of order #{oid} (they may have blocked the bot).")})
+
+
+@route("shop/messages/read", "POST")
+async def api_shop_messages_read(request, sess):
+    """{ids}: customers' messages marked read without answering (like opening them in the bot's ✉️ Inbox)."""
+    if "messages" not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    data = await _body(request)
+    ids = [i for i in (data.get("ids") or []) if isinstance(i, int) and not isinstance(i, bool) and 0 < i < 2 ** 62][:200]
+    if not ids:
+        raise PanelError(400, "Nothing to mark.", "bad_request")
+    conn = _shop_db()
+    try:
+        n = conn.execute(f"UPDATE messages SET is_read = 1 WHERE direction = 'from_customer' AND id IN "
+                         f"({','.join('?' * len(ids))})", ids).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return _j({"ok": True, "marked": n})
+
+
 # --- dashboard --------------------------------------------------------------------------------------------------------
 
 _PERIODS = {"today": 1, "7": 7, "30": 30, "all": None}   # "all" = Overall (owner, 8 Dec 2026): everything kept
