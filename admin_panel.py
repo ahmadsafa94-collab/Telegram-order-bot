@@ -2114,7 +2114,7 @@ async def _shop_action(request, sess, action: str, stepup: bool = False):
         return data, _j(hit[2], hit[1])
     if not S._web_rate(f"apanel:act:{sess['id']}", 30, 60):
         raise PanelError(429, "Too many actions. Wait a minute.", "rate")
-    _IDEM[key] = (now + IDEM_SECONDS, 0, None)
+    _IDEM[key] = (now + 120, 0, None)   # running; a crash mid-way frees the key after 2 minutes
     data["_idem_key"] = key
     return data, None
 
