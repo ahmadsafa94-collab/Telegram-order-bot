@@ -1253,10 +1253,56 @@
     if (!compact) utdActions(x, r, acts, box);
     return card;
   }
-  function utdActions(x, r, acts, box) {
-    if (x.status === "running") acts.appendChild(h("p", { class: "muted small", text: "▶️ Running… a question (reload, code) comes in Telegram." }));
-    if (x.hand_made) acts.appendChild(h("p", { class: "muted small", text: "Made by hand in Telegram (no order): decide it there." }));
+  // one button of a form: its own idem (a new one after a final answer that isn't a success), drawn again after
+  function utdButton(cls, label, run) {
+    var b = h("button", { class: "btn " + cls, type: "button", text: label }), key = idem();
+    b.addEventListener("click", async function () {
+      var x = await run(b, key);
+      if (retryable(x)) key = idem();
+      if (redraws(x)) screenWork();
+    });
+    return b;
   }
+  function utdActions(x, r, acts, box) {
+    var ren = x.kind === "renewal", can = r.can || {}, route = ren ? "utd/renewal" : "utd/registration", row = h("div", { class: "wacts" });
+    function decide(action, extra, stepup) {
+      return function (b, key) { return act(b, route, Object.assign({ id: x.id, action: action, expect: x.status, idem: key }, extra || {}), box, stepup); };
+    }
+    if (x.status === "running") acts.appendChild(h("p", { class: "muted small", text: "▶️ Running… a question (reload, code) comes in Telegram." }));
+    if (x.hand_made) { acts.appendChild(h("p", { class: "muted small", text: "Made by hand in Telegram (no order): decide it there." })); return; }
+    if (can.utdapprove && x.status === "awaiting_approval") {
+      if (x.superseded) acts.appendChild(msg("warn", "⚠️ Superseded: its order was asked for its details again after " + x.number + " was started."));
+      else if (!x.last_ok) {
+        acts.appendChild(msg("warn", "⚠️ The last run didn't succeed: check the screenshot before approving."));
+        row.appendChild(utdButton("gold", "✅ Approve anyway and deliver", function (b, key) {
+          if (!confirm("The last run of " + x.number + " didn't succeed. Approve anyway and deliver it to the customer?")) return null;
+          return decide("approve", { force: true }, true)(b, key);
+        }));
+      } else {
+        row.appendChild(utdButton("gold", "✅ Approve and deliver", function (b, key) {
+          if (!confirm("Approve " + x.number + " (" + (x.user || "?") + ")" + (x.fulfilment_id ? " and deliver it to the customer" : "") + "?")) return null;
+          return decide("approve", null, true)(b, key);
+        }));
+      }
+      row.appendChild(utdButton("red", "❌ Failed", function (b, key) {
+        if (!confirm("Mark " + x.number + " as failed? Nothing is sent to the customer.")) return null;
+        return decide("fail")(b, key);
+      }));
+    }
+    if (can.utdapprove && ren && x.status === "requested") {
+      row.appendChild(utdButton("line", "✋ Not this way", function (b, key) {
+        if (!confirm(x.number + " won't be done through the automation. Go on?")) return null;
+        return decide("decline")(b, key);
+      }));
+    }
+    if (can.utdapprove && x.status === "completed" && x.fulfilment_id && x.delivery_status !== "delivered") {
+      acts.appendChild(msg("warn", "⚠️ Not delivered to the customer yet."));
+      row.appendChild(utdButton("gold", "🔁 Deliver again", decide("deliver", null, true)));
+    }
+    utdRunRow(x, r, acts, box);
+    if (row.children.length) acts.appendChild(row);
+  }
+  function utdRunRow(x, r, acts, box) {}
   function utdOrderCard(o, r, box) {
     var extra = h("div"), acts = h("div", { class: "stack" }), btns = [utdMore("order", o.fid, extra)];
     if (o.linked) {
@@ -1289,7 +1335,44 @@
     if (p.status === "open") utdProblemActions(p, r, acts, box);
     return card;
   }
-  function utdProblemActions(p, r, acts, box) {}
+  function utdProblemActions(p, r, acts, box) {
+    if (!(r.can || {}).utdproblem) return;
+    var pw = h("p", { class: "ureveal", hidden: true });
+    if (p.has_changed_password) {
+      acts.appendChild(h("div", { class: "row" }, [revealButton("👁 Show password", "utd/problem/reveal", { id: p.id }, function (x) {
+        pw.textContent = "🔑 " + x.password; pw.hidden = false;
+      }, function () { pw.textContent = ""; pw.hidden = true; }, box)]));
+      acts.appendChild(pw);
+    }
+    var tpl = h("select", { "aria-label": "Template" }, [h("option", { value: "", text: "Templates…" })].concat((r.templates || []).map(function (t, i) {
+      return h("option", { value: String(i), text: t.name });
+    })));
+    var ta = textBox("Message to the customer (the shop sends it on their ticket)", r.text_max || 2000);
+    tpl.addEventListener("change", function () { var t = (r.templates || [])[Number(tpl.value)]; if (t) { ta.value = t.text; ta.focus(); } });
+    function answer(resolve, text) {
+      return function (b, key) {
+        var body = text || ta.value;
+        if (!body.trim()) { ta.focus(); return null; }
+        if (resolve && !confirm("Send this to " + (p.user || "the customer") + " and close " + p.number + " (and its shop ticket)?")) return null;
+        return act(b, "utd/problem", { id: p.id, action: "answer", text: body, resolve: resolve, idem: key }, box);
+      };
+    }
+    function close(action, q) {
+      return function (b, key) { if (!confirm(q)) return null; return act(b, "utd/problem", { id: p.id, action: action, idem: key }, box); };
+    }
+    var renew = utdButton("line", "🔄 Renew now", function (b, key) {
+      return act(b, "utd/problem", { id: p.id, action: "renew", idem: key }, box).then(function (x) {
+        if (x && x.ok && x.renewal) { st.utd.chip = "approvals"; st.utd.focus = "urnw-" + x.renewal; }
+        return x;
+      });
+    });
+    acts.appendChild(tpl); acts.appendChild(ta);
+    acts.appendChild(h("div", { class: "wacts" }, [utdButton("em", "✉️ Send", answer(false)), utdButton("em", "✉️ Send and resolve", answer(true))]));
+    acts.appendChild(h("div", { class: "wacts" }, [
+      utdButton("gold", "✅ Renewed: tell the customer and close", answer(true, r.renewed_text || "")), renew,
+      utdButton("line", "✅ Resolved (no message)", close("done", "Close " + p.number + " without a message to the customer?")),
+      utdButton("line", "❌ Not ours / ignore", close("ignore", "Close " + p.number + " as not ours (no message)?"))]));
+  }
 
   // find a customer
   async function workCustomers(list, box) {

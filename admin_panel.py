@@ -2134,13 +2134,15 @@ def _ctx(request):
     return S._HttpContext(request.app["application"], _admin_id())
 
 
-async def _shop_action(request, sess, action: str, stepup: bool = False):
-    """Switch → fresh check (if needed) → body → idempotency → rate. Returns (data, replay response or None)."""
+async def _shop_action(request, sess, action: str, stepup: bool = False, data: dict = None):
+    """Switch → fresh check (if needed) → body (unless already read: `data`) → idempotency → rate. Returns (data, replay
+    response or None)."""
     if action not in shop_actions_on():
         raise PanelError(404, "This action is switched off.", "off")
     if stepup:
         _need_stepup(sess, SHOP_STEPUP_SECONDS)
-    data = await _body(request)
+    if data is None:
+        data = await _body(request)
     idem = data.get("idem")
     if not isinstance(idem, str) or not _IDEM_RE.fullmatch(idem):
         raise PanelError(400, "Invalid request.", "bad_request")
@@ -3348,6 +3350,160 @@ async def api_utd_shot(request, sess):
     if not (data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
         raise PanelError(415, "That file isn't a picture. Open it in Telegram.", "not_image")
     return _image_response(data)
+
+
+# decisions (part C5): approve / fail / decline / deliver again, 🆘 answers, 👁 the changed password ------------------------
+
+_UTD_ACTS = {   # (kind, action) -> (@Utdreg_bot's action, switch, fresh check, audit event)
+    ("renewal", "approve"): ("rnw_approve", "utdapprove", True, "utd_approve"),
+    ("renewal", "fail"): ("rnw_fail", "utdapprove", False, "utd_fail"),
+    ("renewal", "decline"): ("rnw_decline", "utdapprove", False, "utd_decline"),
+    ("renewal", "deliver"): ("rnw_deliver", "utdapprove", True, "utd_deliver"),
+    ("registration", "approve"): ("reg_approve", "utdapprove", True, "utd_approve"),
+    ("registration", "fail"): ("reg_fail", "utdapprove", False, "utd_fail"),
+    ("registration", "deliver"): ("reg_deliver", "utdapprove", True, "utd_deliver"),
+    ("problem", "answer"): ("prob_answer", "utdproblem", False, "utd_problem"),
+    ("problem", "done"): ("prob_done", "utdproblem", False, "utd_problem"),
+    ("problem", "ignore"): ("prob_ignore", "utdproblem", False, "utd_problem"),
+    ("problem", "renew"): ("prob_renew", "utdproblem", False, "utd_problem"),
+}
+UNKNOWN_TEXT = "@Utdreg_bot didn't answer in time. Check the list before trying again."
+
+
+def _utd_args(data: dict) -> dict:
+    """The arguments passed on to @Utdreg_bot, checked here first (types and lengths)."""
+    out = {}
+    for k in ("id", "fid", "site_id"):
+        if data.get(k) is not None:
+            out[k] = _int_id(data[k])
+    for k in ("force", "deleted_ok", "resolve"):
+        if k in data:
+            if not isinstance(data[k], bool):
+                raise PanelError(400, "Invalid request.", "bad_request")
+            out[k] = data[k]
+    if data.get("expect") is not None:
+        if not isinstance(data["expect"], str) or len(data["expect"]) > 40:
+            raise PanelError(400, "Invalid request.", "bad_request")
+        out["expect"] = data["expect"]
+    return out
+
+
+def _utd_mark_read(refs) -> None:
+    """A successful panel action: the Inbox items about it are read."""
+    try:
+        now = time.time()
+        for ref in refs:
+            if ref and _UTD_REF_RE.fullmatch(ref):
+                _x("UPDATE panel_inbox SET read_at = COALESCE(read_at, ?) WHERE bot = 'utdreg' AND ref = ?", (now, ref))
+    except Exception:
+        logger.exception("panel: utdreg inbox items not marked read")
+
+
+async def _utd_act(request, sess, data: dict, bot_action: str, args: dict):
+    """Passes one decision on to @Utdreg_bot (POST /api/panel/work/act, the page's idem with it, so a retry of the same
+    form gets its first answer there too). (status, payload); a timeout frees the idem here (504 unknown)."""
+    try:
+        st, r = await _utd("POST", "/api/panel/work/act", UTD_ACT_TIMEOUT, json={"action": bot_action, "idem": data["idem"], **args})
+    except PanelError:
+        _idem_drop(data)
+        raise
+    except _UtdDown as e:
+        _idem_drop(data)
+        if e.timeout:
+            return 504, {"ok": False, "code": "unknown", "error": UNKNOWN_TEXT}
+        return 503, {"ok": False, "code": "unavailable", "error": DOWN_TEXT}
+    payload = _utd_mask(_utd_json(r))
+    payload.pop("pending", None)   # (the page's "pending" means a chatbot command)
+    if st == 404 and not payload:
+        payload = {"ok": False, "code": "off", "error": "This action is switched off in @Utdreg_bot."}
+    elif st >= 500 and st != 502:
+        _idem_drop(data)
+        payload = {"ok": False, "code": payload.get("code") or "error", "error": payload.get("error") or DOWN_TEXT}
+    payload["ok"] = st == 200 and payload.get("ok") is True
+    if not payload["ok"] and not payload.get("error"):
+        payload["error"] = "That didn't work."
+    return st, payload
+
+
+async def _utd_decide(request, sess, kind: str):
+    data = await _body(request)
+    spec = _UTD_ACTS.get((kind, data.get("action")))
+    if spec is None:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    bot_action, switch, stepup, event = spec
+    data, replay = await _shop_action(request, sess, switch, stepup=stepup, data=data)
+    if replay is not None:
+        return replay
+    try:
+        args = _utd_args(data)
+        if "id" not in args:
+            raise PanelError(400, "Invalid request.", "bad_request")
+        if bot_action == "prob_answer":
+            args["text"] = _text(data, "text", 2000)
+            args["resolve"] = bool(data.get("resolve"))
+    except PanelError:
+        _idem_drop(data)
+        raise
+    st, payload = await _utd_act(request, sess, data, bot_action, args)
+    result = payload.get("code") or ("ok" if payload["ok"] else "refused")
+    row = payload.get("row") if isinstance(payload.get("row"), dict) else {}
+    if kind == "problem":
+        detail = {"id": args["id"], "action": data["action"], "result": result}
+        if bot_action == "prob_answer":
+            detail.update(len=len(args["text"]), resolve=args["resolve"])
+        if payload.get("renewal"):
+            detail["renewal"] = payload["renewal"]
+    else:
+        detail = {"kind": kind, "id": args["id"], "result": result}
+        if data["action"] == "approve":
+            detail.update(order=row.get("order_id"), forced=bool(args.get("force")), delivery=payload.get("delivery") or "")
+        elif data["action"] == "deliver":
+            detail["delivery"] = payload.get("delivery") or ""
+    audit(event, request, sess, detail, "ok" if payload["ok"] else ("unknown" if st == 504 else "refused"))
+    if payload["ok"]:
+        _utd_mark_read([f"{kind}:{args['id']}"] + ([f"renewal:{payload['renewal']}"] if payload.get("renewal") else []))
+    if st in (504, 503) or (st >= 500 and st != 502):
+        return _j(payload, st)
+    return _done(data, payload, st)
+
+
+@route("utd/renewal", "POST")
+async def api_utd_renewal(request, sess):
+    """{id, action: approve|fail|decline|deliver, idem, expect?, force?}: a decision on renewal R`id` in @Utdreg_bot."""
+    return await _utd_decide(request, sess, "renewal")
+
+
+@route("utd/registration", "POST")
+async def api_utd_registration(request, sess):
+    """{id, action: approve|fail|deliver, idem, expect?, force?}: a decision on registration N`id` (from an order)."""
+    return await _utd_decide(request, sess, "registration")
+
+
+@route("utd/problem", "POST")
+async def api_utd_problem(request, sess):
+    """{id, action: answer|done|ignore|renew, idem, text?, resolve?}: a 🆘 report (no fresh check: like a ticket)."""
+    return await _utd_decide(request, sess, "problem")
+
+
+@route("utd/problem/reveal", "POST")
+async def api_utd_problem_reveal(request, sess):
+    """{id}: the password the customer of an open 🆘 report changed to. Fresh check; logged (never the value); never
+    kept here (no idem); the page drops it after 60 s."""
+    if "utdproblem" not in shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    _reveal_allowed(request, sess)
+    data = await _body(request)
+    pid = _int_id(data.get("id"))
+    try:
+        st, r = await _utd("POST", "/api/panel/work/reveal", UTD_STATE_TIMEOUT, json={"id": pid})
+    except _UtdDown:
+        raise PanelError(503, DOWN_TEXT, "unavailable")
+    answer = _utd_json(r)
+    if st != 200 or answer.get("ok") is not True or not isinstance(answer.get("password"), str):
+        raise PanelError(st if st in (404, 429) else 503, str(answer.get("error") or "No password to show.")[:200],
+                         "not_found" if st == 404 else "unavailable")
+    audit("utd_reveal", request, sess, {"id": pid})
+    return _j({"ok": True, "password": answer["password"][:200]})
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------
