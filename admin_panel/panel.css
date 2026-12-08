@@ -165,7 +165,7 @@ table.audit td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-alig
 .more{align-self:center;margin-top:6px}
 
 /* work: the shop's queue (phase 1c) */
-.wseg{max-width:100%;overflow-x:auto;flex-wrap:nowrap}
+.ifilters .wseg{max-width:100%;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
 .wseg button{white-space:nowrap}
 .wcard{scroll-margin-top:120px}
 .wcard.focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(232,196,106,.45)}
@@ -174,7 +174,7 @@ table.audit td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-alig
 .wtotal{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}
 .wcard .mini li span:last-child{text-align:right;overflow-wrap:anywhere;min-width:0}
 .wacts{display:flex;flex-wrap:wrap;gap:8px}
-.wacts .btn{flex:1 1 140px}
+.wacts .btn{flex:1 1 180px}
 textarea{width:100%;min-height:96px;border:1.5px solid var(--line2);border-radius:12px;padding:10px 12px;font:inherit;font-size:16px;
   background:#fff;color:var(--ink);resize:vertical}
 textarea:focus{outline:none;border-color:var(--em);box-shadow:0 0 0 4px rgba(15,107,79,.15)}
