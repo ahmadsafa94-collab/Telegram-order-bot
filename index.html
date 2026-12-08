@@ -535,6 +535,13 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 #tabs .tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px 6px 10px;font-size:13px;line-height:1.1}
 #tabs .tab-logo{height:34px;vertical-align:0}
 #tabsMore .tab{display:flex;align-items:center;justify-content:center;gap:6px;padding:11px 8px;font-size:13px}
+/* Medical Toolkit (owner, 8 Dec 2026): one wide tab above all the others */
+#tabsTop{padding-bottom:0}
+#tabsTop:empty{display:none}
+#tabsTop .tab{flex:1 1 100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 12px;font-size:15px;font-weight:700;
+  background:linear-gradient(135deg,rgba(var(--acc-rgb),.16),rgba(34,211,238,.10));border:1.5px solid rgba(var(--acc-rgb),.45)}
+#tabsTop .tab .tk-new{font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#fff;background:var(--teal);
+  padding:2px 7px;border-radius:99px}
 #catLanding{padding:22px 16px 6px}
 #catLanding img,#catLanding video{max-width:150px;width:42%}
 .landing-hint{margin-bottom:14px}
@@ -675,6 +682,7 @@ body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on sh
   </div>
   <button class="book-btn" onclick="openBookRequest()">📚 Request a Book</button>
   <button class="admin-add" id="addSubBtn" onclick="openAddSub()">➕ Add a new subscription</button>
+  <div class="tabs" id="tabsTop"></div>
   <div class="tabs" id="tabs"></div>
   <div class="tabs" id="tabsMore"></div>
   <div id="catLanding">
@@ -3851,15 +3859,17 @@ function buildCatalog(){
   // tabs; the flat catch-all (More Subscriptions) gets its own row below.
   const tabsEl=document.getElementById('tabs');
   const tabsMoreEl=document.getElementById('tabsMore');
+  const tabsTopEl=document.getElementById('tabsTop');
   const secEl=document.getElementById('catSec');
   CATALOG.forEach((cat)=>{
     const tab=document.createElement('button');
     tab.className='tab';
     tab.dataset.catid=cat.id;
     const tabLogo=LOGOS[cat.id];
-    tab.innerHTML=(tabLogo?`<img src="${tabLogo}" class="tab-logo">`:cat.emoji)+' '+escHtml(cat.name);
+    tab.innerHTML=(tabLogo?`<img src="${tabLogo}" class="tab-logo">`:cat.emoji)+' '+escHtml(cat.name)
+      +(cat.id==='toolkit'?' <span class="tk-new">New</span>':'');
     tab.onclick=()=>switchCat(cat.id);
-    (cat.single||cat.row2?tabsMoreEl:tabsEl).appendChild(tab);
+    (cat.id==='toolkit'?tabsTopEl:(cat.single||cat.row2?tabsMoreEl:tabsEl)).appendChild(tab);
     const sec=document.createElement('div');
     sec.id='cat-'+cat.id; sec.style.display='none';
     if(cat.id==='imd'){
@@ -4612,10 +4622,12 @@ function performSearch(raw){
   if(!q){
     resEl.style.display='none'; resEl.innerHTML='';
     tabsEl.style.display=''; tabsMoreEl.style.display=''; catSecEl.style.display='';
+    document.getElementById('tabsTop').style.display='';
     if(landingEl) landingEl.style.display=catalogLandingDismissed?'none':'';
     return;
   }
   tabsEl.style.display='none'; tabsMoreEl.style.display='none'; catSecEl.style.display='none';
+  document.getElementById('tabsTop').style.display='none';
   if(landingEl) landingEl.style.display='none';
   resEl.style.display='block'; resEl.innerHTML='';
 
@@ -5207,6 +5219,16 @@ const ADS = [
     cta: 'Copy code',
     art: ['🛍️','🏷️','%'],
     action: () => usePromoCode('BLACKFRIDAY26')
+  }] : []),
+  // Medical Toolkit (owner, 8 Dec 2026): right after any time-limited promotion, wherever its tab is shown (sales on, or the admin).
+  ...(CATALOG.some(c => c.id === 'toolkit') ? [{
+    promo: true,
+    kicker: 'New',
+    title: 'Medical Toolkit: your AI study assistant',
+    desc: 'Books, flashcards and drug checks · from $5 a month',
+    cta: 'See plans ›',
+    art: ['🩺','📚','🤖'],
+    goToCategory: 'toolkit'
   }] : []),
   // Referral credits (16 Nov 2026): opens 🎁 How to get accounts for free, with the customer's link. Not for coworkers.
   ...((IS_COWORKER || WEB_MODE) ? [] : [{
