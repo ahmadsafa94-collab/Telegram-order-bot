@@ -1339,8 +1339,29 @@ if (WEB_MODE && window.fetch) {
     return _webFetch(input, init);
   };
 }
+// ── B10 (8 Dec 2026): the admin's links carry no lasting token. An admin link (uid without tok, the ✏️ editor, a
+// coworker preview, an edit/re-register view, or a one-time /adminshop code) swaps Telegram's signed data (or the
+// code) for a 12-hour token. Anyone else's initData is refused by the bot, and a customer's link has its tok. ──
+const _AC = WEB_MODE ? '' : (_qs.get('ac') || '');
+const ADMIN_LINK = !WEB_MODE && (!!(_qs.get('uid') && !_qs.get('tok')) || !!(SUBS_DATA && SUBS_DATA.adm)
+  || !!_qs.get('previewcw') || /^(edit|rereg)/.test(_qs.get('open') || '') || !!_AC);
+let ADMIN_SESSION = '';
+if (ADMIN_LINK) {
+  let why = "Couldn't confirm it's you. Send /adminshop in the bot for a fresh Shop button.";
+  if (_AC || tg.initData) try {
+    const x = new XMLHttpRequest();
+    x.open('POST', BOT_API_DEFAULT + '/api/admin_session', false);
+    x.setRequestHeader('Content-Type', 'application/json');
+    x.send(JSON.stringify(_AC ? {ac: _AC} : {initData: tg.initData}));
+    const d = JSON.parse(x.responseText || '{}');
+    if (x.status === 200 && d && d.ok && d.tok) ADMIN_SESSION = d.tok;
+    else if ((x.status === 423 || x.status === 401) && d && d.error) why = d.error;
+    else if (x.status === 403 && !_AC) why = '';   // not the admin: a customer's page, nothing to say
+  } catch(e) { /* the notice below */ }
+  if (!ADMIN_SESSION && why) setTimeout(() => { try { tg.showAlert(why); } catch(e) { alert(why); } }, 400);
+}
 const AUTH_UID = _qs.get('uid') || (BOOT && String(BOOT.uid)) || (SUBS_DATA && SUBS_DATA.uid) || '';
-const AUTH_TOK = _qs.get('tok') || (BOOT && BOOT.tok) || (SUBS_DATA && SUBS_DATA.tok) || '';
+const AUTH_TOK = ADMIN_SESSION || _qs.get('tok') || (BOOT && BOOT.tok) || (SUBS_DATA && SUBS_DATA.tok) || '';
 // An api= in the link (or in the subs= blob) is used only when it is this shop's own API: a link pointing the page
 // elsewhere would send the customer's token and typed account details there (audit, 26 Nov 2026).
 const _ownApi = a => (a && String(a).replace(/\/+$/, '') === BOT_API_DEFAULT) ? BOT_API_DEFAULT : '';

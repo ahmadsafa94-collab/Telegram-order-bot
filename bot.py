@@ -6077,8 +6077,11 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
     # means the Mini App can always authenticate even when subs= can't be
     # parsed at all.
     from urllib.parse import quote as _urlquote
+    # B10 (8 Dec 2026): the admin's links carry no token at all; the Shop swaps Telegram's signed data (or a one-time
+    # /adminshop code) for a 12-hour one when it opens (http_admin_session). Customers' links are unchanged.
     auth_params = (
-        f"&uid={user_id}&tok={_mini_app_token(user_id)}&api={_urlquote(BOT_API_URL, safe='')}"
+        f"&uid={user_id}" + ("" if user_id == ADMIN_CHAT_ID else f"&tok={_mini_app_token(user_id)}")
+        + f"&api={_urlquote(BOT_API_URL, safe='')}"
         if user_id else ""
     )
     # Lets the preview Shop's 'My Orders'/purchase history also show that
@@ -20645,16 +20648,148 @@ def _verify_mini_app_token(uid_str: str, token: str):
     if isinstance(token, str) and token.startswith("ws_"):
         # 🌐 a web shop session (1 Dec 2026): refused unless WEB_SHOP_ENABLED; never the admin or a coworker
         return _web_session_user_id(uid_str, token)
+    if isinstance(token, str) and token.startswith(ADMIN_SHOP_TOKEN_PREFIX):
+        return _admin_shop_session_user(uid_str, token)   # B10: the admin's 12-hour Shop session
     try:
         user_id = int(uid_str)
     except ValueError:
         return None
     if is_web_user(user_id):
         return None   # a web customer logs in with a session only, never with a token derived from the bot's
+    if user_id == ADMIN_CHAT_ID:
+        return None   # B10: the admin's lasting HMAC token is never accepted (a seen link was full admin access)
     expected = _mini_app_token(user_id)
     if not hmac.compare_digest(expected, token):
         return None
     return user_id
+
+
+# ── B10 (8 Dec 2026): the admin's Shop session ─────────────────────────────────────────────────────────────────────
+# Before: the admin's Shop links carried HMAC(BOT_TOKEN, admin id), which never expired and was full admin access for
+# anyone who saw a link. Now the links carry no token; the Shop swaps Telegram's signed initData (opened from the
+# bot, at most ADMIN_SHOP_INITDATA_MAX_AGE old) or a one-time /adminshop code for a random 12-hour token. Only its
+# SHA-256 is stored (shop DB, admin_shop_sessions). 🔒 Lock Telegram admin refuses them and deletes them all.
+ADMIN_SHOP_TOKEN_PREFIX = "as_"
+ADMIN_SHOP_SESSION_SECONDS = 12 * 3600
+ADMIN_SHOP_INITDATA_MAX_AGE = 3600
+ADMIN_SHOP_CODE_SECONDS = 600
+_ADMIN_SHOP_CODES: dict = {}       # sha256(code) -> expiry (time.time()); one use each, lost on restart (harmless)
+
+
+def _admin_shop_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("CREATE TABLE IF NOT EXISTS admin_shop_sessions (token_hash TEXT PRIMARY KEY, "
+                 "created_at REAL NOT NULL, expires_at REAL NOT NULL)")
+    return conn
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def admin_shop_session_new() -> str:
+    token = ADMIN_SHOP_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    now = time.time()
+    conn = _admin_shop_db()
+    try:
+        conn.execute("DELETE FROM admin_shop_sessions WHERE expires_at < ?", (now,))
+        conn.execute("INSERT INTO admin_shop_sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+                     (_sha(token), now, now + ADMIN_SHOP_SESSION_SECONDS))
+        conn.commit()
+    finally:
+        conn.close()
+    return token
+
+
+def admin_shop_sessions_revoke() -> None:
+    """Every Admin Shop session ends (🔒 Lock Telegram admin turned on calls this)."""
+    _ADMIN_SHOP_CODES.clear()
+    try:
+        conn = _admin_shop_db()
+        try:
+            conn.execute("DELETE FROM admin_shop_sessions")
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("admin shop: sessions not revoked")
+
+
+def _admin_shop_session_user(uid_str: str, token: str):
+    """ADMIN_CHAT_ID for a live session whose ?uid= is the admin, else None."""
+    if not ADMIN_CHAT_ID or str(uid_str) != str(ADMIN_CHAT_ID) or len(token) > 100:
+        return None
+    try:
+        conn = _admin_shop_db()
+        try:
+            row = conn.execute("SELECT expires_at FROM admin_shop_sessions WHERE token_hash = ?",
+                               (_sha(token),)).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("admin shop: session unreadable")
+        return None
+    return ADMIN_CHAT_ID if row and row[0] > time.time() else None
+
+
+def admin_shop_code_new() -> str:
+    now = time.time()
+    for k in [k for k, v in _ADMIN_SHOP_CODES.items() if v < now]:
+        _ADMIN_SHOP_CODES.pop(k, None)
+    code = secrets.token_urlsafe(24)
+    _ADMIN_SHOP_CODES[_sha(code)] = now + ADMIN_SHOP_CODE_SECONDS
+    return code
+
+
+def _admin_shop_code_take(code: str) -> bool:
+    if not isinstance(code, str) or not code or len(code) > 100:
+        return False
+    expires = _ADMIN_SHOP_CODES.pop(_sha(code), None)
+    return bool(expires and expires > time.time())
+
+
+async def http_admin_session(request):
+    """POST /api/admin_session {initData} or {ac}: the admin's 12-hour Shop token (B10). Anyone else: 403."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    if not _web_rate("admin_session:" + _web_client_ip(request), 20, 600) or not _web_rate("admin_session", 120, 600):
+        return web.json_response({"ok": False, "error": "Too many tries; wait a few minutes."}, status=429,
+                                 headers=headers)
+    try:
+        data = await _web_body(request, WEB_MAX_BODY)
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    ok = False
+    if isinstance(data, dict) and data.get("ac"):
+        ok = _admin_shop_code_take(data.get("ac"))
+    elif isinstance(data, dict) and data.get("initData"):
+        user = _verify_init_data(data.get("initData"))
+        if user and ADMIN_CHAT_ID and user.get("id") == ADMIN_CHAT_ID:
+            ok = bool(_verify_init_data(data.get("initData"), max_age=ADMIN_SHOP_INITDATA_MAX_AGE))
+            if not ok:   # Telegram's data is genuine but older than an hour: a Shop left open
+                return web.json_response({"ok": False, "error": "This Shop was opened over an hour ago. Close it "
+                                          "and open it again from the bot."}, status=401, headers=headers)
+    if not ok:
+        return web.json_response({"ok": False, "error": "Admin only"}, status=403, headers=headers)
+    if _tg_admin_locked():
+        import admin_panel
+        return web.json_response({"ok": False, "error": admin_panel.LOCK_TEXT}, status=423, headers=headers)
+    return web.json_response({"ok": True, "uid": ADMIN_CHAT_ID, "tok": admin_shop_session_new()}, headers=headers)
+
+
+async def admin_shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/adminshop (admin only): a fresh Shop button with a one-time code, for when Telegram didn't hand the Shop its
+    signed data. The code works once, within 10 minutes."""
+    if not update.effective_user or update.effective_user.id != ADMIN_CHAT_ID or not update.message:
+        return
+    url = _shop_url(ADMIN_CHAT_ID, admin_edit=True)
+    if not url:
+        await update.message.reply_text("The Shop isn't set up (MINI_APP_URL).")
+        return
+    url += "&ac=" + admin_shop_code_new()
+    await update.message.reply_text(
+        "🛠 Your Shop, signed in for 12 hours. This button works once, within 10 minutes.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🛠 Open the Shop", web_app=WebAppInfo(url=url))]]))
 
 
 _LEGACY_QUERY_SESSION_WARNED: dict = {}
@@ -20964,7 +21099,10 @@ async def http_bootstrap(request):
     if not db_user_exists(uid):   # opened the Shop before ever sending /start
         db_upsert_user(uid, user.get("username"))
     return web.json_response(
-        {"ok": True, "uid": uid, "tok": _mini_app_token(uid), "api": BOT_API_URL, "subs": _shop_data_for(uid)},
+        {"ok": True, "uid": uid, "api": BOT_API_URL, "subs": _shop_data_for(uid),
+         # B10: the admin gets a 12-hour session (only from fresh initData, and never while 🔒 locked)
+         "tok": (admin_shop_session_new() if _verify_init_data(init_data, max_age=ADMIN_SHOP_INITDATA_MAX_AGE)
+                 and not _tg_admin_locked() else "") if uid == ADMIN_CHAT_ID else _mini_app_token(uid)},
         headers=headers)
 
 
@@ -24385,6 +24523,8 @@ def build_api_app(application):
     api_app.router.add_post("/api/set_item_cost", http_set_item_cost)
     api_app.router.add_options("/api/set_item_cost", http_set_coworker_price_options)
     api_app.router.add_post("/api/bootstrap", http_bootstrap)
+    api_app.router.add_post("/api/admin_session", http_admin_session)
+    api_app.router.add_options("/api/admin_session", http_set_coworker_price_options)
     api_app.router.add_options("/api/bootstrap", http_set_coworker_price_options)
     api_app.router.add_get("/api/my_tickets", http_my_tickets)
     api_app.router.add_get("/api/announcements", http_announcements)
@@ -34309,6 +34449,7 @@ def main():
     app.add_handler(CommandHandler("coworker", coworker_login_start))
     app.add_handler(CommandHandler("backupdb", backup_db))
     app.add_handler(CommandHandler("setavatar", set_avatar))
+    app.add_handler(CommandHandler("adminshop", admin_shop_command))
     app.add_handler(CommandHandler("restore", restore_start))
     app.add_handler(CommandHandler("restoreorder", restoreorder_start))
     app.add_handler(CommandHandler("sites", automation_moved))
