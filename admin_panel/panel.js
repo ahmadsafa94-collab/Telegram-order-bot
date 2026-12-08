@@ -450,12 +450,15 @@
       b.appendChild(h("p", { class: "muted small", text: "Last report " + when(d.at) }));
     },
     toolkit: function (b, d) {
-      b.appendChild(kpis([[num(d.users_total), "Users", false], [num(d.premium_users), "Premium now"], [money(d.ai_cost_usd), "AI cost", true]]));
+      b.appendChild(kpis([[num(d.users_total), d.stats_since ? "Users since start" : "Users", false], [num(d.premium_users), "Premium now"],
+        [money(d.ai_cost_usd), "AI cost", true]]));
       b.appendChild(mini("Users", [["New in this period", num(d.new_users)], ["Active 7 days · 30 days", num(d.active_7d) + " · " + num(d.active_30d)],
         ["AI calls in this period", num(d.ai_calls)]]));
       var c = mini("AI cost by feature", (d.cost_by_feature || []).map(function (r) { return [r[0], money(r[1])]; }));
       if (c) b.appendChild(c);
       if (d.sales) b.appendChild(toolkitSales(d.sales));
+      if (d.stats_since) b.appendChild(h("p", { class: "muted small",   // the Toolkit's statistics start (8 Dec 2026)
+        text: "Toolkit figures counted from " + new Date(d.stats_since * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC" }));
     }
   };
 
