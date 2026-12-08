@@ -84,6 +84,7 @@ const WT_CAT={
   mksap:{t:'MKSAP',d:'ACP MKSAP 20 (2026), the American College of Physicians’ self-assessment program.',n:'plans'},
   boardvitals:{t:'BoardVitals',d:'BoardVitals VIP question banks for board exam preparation.',n:'plans'},
   other:{t:'More subscriptions',d:'',n:'tools'},
+  toolkit:{t:'Medical Toolkit',d:'Your AI study and clinical assistant: ask your books, flashcards, drug checks and calculators, in Telegram and on medicaltoolkit.app.',n:'plans'},
   panel:{t:'All subscriptions',d:'Every subscription we sell, with all its durations, in one list.',n:'options'}
 };
 function wtOtherDesc(cat){
@@ -300,7 +301,7 @@ function wtBuildHome(){
     sec.insertBefore(wtEl('<div class="wt-prod-head">'+(logo?'<span class="wt-prod-logo"><img src="'+wtEsc(logo)+'" alt="" width="60" height="60"></span>'
       :'<span class="wt-prod-logo wt-cat-logo-ic">'+wtIc(c.id==='panel'?'list':'books')+'</span>')
       +'<div class="wt-prod-title"><h2>'+wtEsc(info.t)+'</h2>'+(desc?'<p>'+wtEsc(desc)+'</p>':'')
-      +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+'Delivered within 48 hours</li>'
+      +'<ul class="wt-prod-meta"><li>'+wtIc('shield')+'Official account</li><li>'+wtIc('clock')+(c.id==='toolkit'?'Delivered instantly once your payment is confirmed':'Delivered within 48 hours')+'</li>'
       +'<li>'+wtIc('check')+'Guaranteed for the full duration</li></ul></div></div>'),sec.firstChild);
   });
   wtCats().forEach(c=>{   // a group label that only repeats the category's name (Uptodate) under its head
@@ -489,6 +490,8 @@ function wtPendReason(o,units,need){
     return ['run','Payment being checked',o.payment_method==='Discount Code (Full)'?'Free with your discount code: waiting for our confirmation.':'We received your receipt and are checking it.'];
   if(st==='rejected') return ['need','Payment not accepted','Please contact us on WhatsApp or Telegram.'];
   if(need.some(n=>!n.imd_retry)) return ['need','We need your account details','Fill them in below, so we can deliver it.'];
+  // Medical Toolkit (owner, 8 Dec 2026): set up by itself the moment the payment is confirmed
+  if(units.length&&units.every(u=>TOOLKIT.has(u.item_id))) return ['run','Being set up now','Your Medical Toolkit order is delivered instantly.'];
   return ['run','Will be delivered within 48 hours','We email you when it’s ready.'];
 }
 let wtSubs={pend:[],dels:[]};

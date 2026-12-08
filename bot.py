@@ -744,7 +744,8 @@ TOOLKIT_ABOUT = (
     "email and a password; a renewal, another plan or a credit pack needs only the existing username. For an existing "
     "account: the same plan is added after its end date; while a plan runs, only a higher plan that ends later than "
     "the current one can be bought (it starts right away; a lower plan or a shorter one is refused); once a plan has "
-    "ended, any plan can follow. Delivered automatically after the payment is confirmed."
+    "ended, any plan can follow. Delivered instantly: the account, plan or credits are set up automatically the moment the "
+    "payment is confirmed (no 48-hour wait, unlike the other subscriptions)."
 )
 
 

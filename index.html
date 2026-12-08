@@ -568,6 +568,9 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 #tabsTop:empty{display:none}
 #tabsTop .tab{flex:1 1 100%;display:flex;align-items:center;justify-content:center;gap:8px;padding:13px 12px;font-size:15px;font-weight:700;
   background:linear-gradient(135deg,rgba(var(--acc-rgb),.16),rgba(34,211,238,.10));border:1.5px solid rgba(var(--acc-rgb),.45)}
+.tk-instant{display:flex;align-items:center;gap:8px;margin:10px 0 4px;padding:10px 12px;border-radius:14px;font-size:12.5px;
+  line-height:1.35;color:var(--text);background:rgba(var(--acc-rgb),.12);border:1px solid rgba(var(--acc-rgb),.35)}
+.tk-instant b{color:var(--teal2)}
 #tabsTop .tab-logo{height:30px;width:30px;border-radius:8px;padding:0;background:none;vertical-align:0}
 #tabsTop .tab .tk-new{font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#fff;background:var(--teal);
   padding:2px 7px;border-radius:99px}
@@ -3932,6 +3935,12 @@ function buildCatalog(){
       info.onclick=imdWhatsIncluded;
       sec.appendChild(info);
     }
+    if(cat.id==='toolkit'){   // owner, 8 Dec 2026: no 48-hour wait for the Toolkit
+      const fast=document.createElement('div');
+      fast.className='tk-instant';
+      fast.innerHTML='⚡ <span><b>Delivered instantly</b> · your account is ready the moment your payment is confirmed</span>';
+      sec.appendChild(fast);
+    }
     if(cat.groups) cat.groups.forEach(g=>{
       if(g.hidden) return;
       const lbl=document.createElement('div'); lbl.className='sl'; lbl.textContent=g.label; sec.appendChild(lbl);
@@ -4767,8 +4776,8 @@ function makeToolkitBlock(id,name,price,idx){
   const w=document.createElement('div'); w.className='dblock'; w.dataset.id=id; w.dataset.idx=idx; w.dataset.type=credits?'renew':'new';
   const lbl=(typeof idx==='number'&&idx>0&&idx<900)?` #${idx+1}`:'';
   const toggle=credits?'':`<div class="toggle"><button class="tbtn active" onclick="setType(this,'new','${id}','${idx}')">🆕 New account</button><button class="tbtn" onclick="setType(this,'renew','${id}','${idx}')">🔄 Existing account</button></div>`;
-  const note=credits?'✅ The credits are added to your Medical Toolkit account after the payment is approved.'
-    :'✅ Set up on @Medicaltoolkit_bot and medicaltoolkit.app after the payment is approved. Existing account: the same plan is added after its end date; a higher plan that ends later starts right away (a lower one cannot be bought while a plan runs).';
+  const note=credits?'⚡ Delivered instantly: the credits are added to your Medical Toolkit account the moment the payment is approved.'
+    :'⚡ Delivered instantly: set up on @Medicaltoolkit_bot and medicaltoolkit.app the moment the payment is approved. Existing account: the same plan is added after its end date; a higher plan that ends later starts right away (a lower one cannot be bought while a plan runs).';
   w.innerHTML=`<div class="dheader"><div class="ri"><div class="rn">${escHtml(String(name))}${lbl}</div></div><div class="ptag">$${price}</div>`+
     `<button class="rm" title="Remove" onclick="removeDetailItem('${id}')">×</button></div>${toggle}`+
     `<div id="ff-${id}-${idx}">${credits?tkRenewFlds(id,idx):tkNewFlds(id,idx)}</div>`+
