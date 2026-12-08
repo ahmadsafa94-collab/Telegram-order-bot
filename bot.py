@@ -1440,6 +1440,9 @@ def db_init():
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {coltype}")
         except sqlite3.OperationalError:
             pass  # column already exists
+    # 📊 the admin panel's Statistics (G10, 8 Dec 2026) look sales up by their sale day (panel_stats.sale_rows uses the
+    # identical expression, so SQLite uses this index)
+    conn.execute("CREATE INDEX IF NOT EXISTS orders_sale_day ON orders (COALESCE(settled_at, paid_at, created_at))")
 
     conn.execute(
         """

@@ -2875,7 +2875,8 @@ async def api_chat_cmd(request, sess):
 # shop could sign; the chatbot checks every command itself (allowlist, arguments, age, its own data and caps).
 CHAT_ALIVE_SECONDS = 60
 CHAT_STATE_MAX_AGE = 3 * 60
-CMD_TTL = {"tg_reply": 45, "tg_resume": 45, "order": 45, "pause": 45, "chat_read": 20, "web_sync": 600}
+CMD_TTL = {"tg_reply": 45, "tg_resume": 45, "order": 45, "pause": 45, "chat_read": 20, "web_sync": 600,
+           "stats_range": 20}
 CMD_LEASE = 90                       # taken and not answered in this long: lost
 CMD_LEASE_ORDER_OK = 150             # creating a paid order can take a while
 CMD_DATA_SECONDS = 10 * 60           # a result's data (e.g. a chat's messages) is dropped after this
@@ -2990,11 +2991,18 @@ async def _chat_cmd(request, sess, data, action: str, args: dict, wait: float = 
             status, payload = _cmd_payload(row)
             return _done(data, payload, status)
     try:
-        cid = _cmd_insert(action, args, sess["id"], idem, audit_as)
+        status, payload = await _chat_query(sess, action, args, wait, idem, audit_as)
     except PanelError:
         if data is not None:
             _idem_drop(data)
         raise
+    return _done(data, payload, status) if data is not None else _j(payload, status)
+
+
+async def _chat_query(sess, action: str, args: dict, wait: float, idem=None, audit_as=None) -> tuple:
+    """Queues one command and waits up to `wait` seconds: (HTTP status, payload) as _cmd_payload gives them. Raises
+    PanelError only when it can't be queued."""
+    cid = _cmd_insert(action, args, sess["id"], idem, audit_as)
     ev = _CMD_WAIT.setdefault(cid, asyncio.Event())
     _cmd_event().set()
     try:
@@ -3004,8 +3012,7 @@ async def _chat_cmd(request, sess, data, action: str, args: dict, wait: float = 
     finally:
         _CMD_WAIT.pop(cid, None)
     row = _q("SELECT * FROM panel_commands WHERE cid = ?", (cid,), one=True)
-    status, payload = _cmd_payload(row)
-    return _done(data, payload, status) if data is not None else _j(payload, status)
+    return _cmd_payload(row)
 
 
 def _cmd_lease(limit: int = 10) -> list:
@@ -3695,6 +3702,355 @@ async def api_dash_toolkit(request, sess):
 @route("dash/chatbot", "GET")
 async def api_dash_chatbot(request, sess):
     return _j(chatbot_card(_period(request)))
+
+
+# --- 📊 Statistics (G10, owner 8 Dec 2026) ----------------------------------------------------------------------------
+# GET stats/<card>?period=today|7|30|all, ?day=YYYY-MM-DD or ?from=&to= (exactly one form). Days are the shop's local
+# days (REPORT_UTC_OFFSET) for the shop, the website, @Utdreg_bot and the chatbot (they get tz= in minutes); the Toolkit
+# counts UTC days. Answers are columnar (days + series), cached a minute; counts and sums only, never who.
+
+STATS_MAX_DAYS = 400
+STATS_CACHE_SECONDS = 60
+STATS_CHAT_WAIT = 10
+_STATS_CACHE: dict = {}   # (card, first, last) -> (monotonic time, payload)
+_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_UTD_SERIES = ("renewals_done", "registrations_done", "renewals_failed", "registrations_failed",
+               "renewal_requests_new", "problems_new")
+_UTD_NOW = ("renewal_requests", "awaiting_approval", "pending_orders", "open_problems")
+_TK_SERIES = ("new_users", "visits_bot", "visits_miniapp", "visits_website", "people_bot", "people_miniapp",
+              "people_website", "ai_cost_usd", "ai_calls")
+_TK_NOW = ("users_total", "premium_users", "active_7d", "active_30d", "stats_since")
+_TK_BREAKDOWNS = ("features", "channels", "top_bot", "top_miniapp", "top_website")
+NEEDS_UPDATE = "this bot needs its update for date ranges"
+
+
+def _local_today():
+    return (datetime.utcnow() + timedelta(hours=S.REPORT_UTC_OFFSET)).date()
+
+
+def _tz_minutes() -> int:
+    return int(round(S.REPORT_UTC_OFFSET * 60))
+
+
+def _stats_range(request) -> tuple:
+    """(first, last, preset, clamped): first is None for "all" (the card picks its own first day). 400 on bad input."""
+    from datetime import date
+    q = request.query
+    forms = [f for f, keys in (("period", ("period",)), ("day", ("day",)), ("range", ("from", "to"))) if any(k in q for k in keys)]
+    if len(forms) > 1:
+        raise PanelError(400, "Use one of period, day or from/to.", "bad_request")
+    today = _local_today()
+
+    def day(name):
+        v = q.get(name, "")
+        if not _DAY_RE.fullmatch(v):
+            raise PanelError(400, "Dates are YYYY-MM-DD.", "bad_request")
+        try:
+            d = date.fromisoformat(v)
+        except ValueError:
+            raise PanelError(400, "That date doesn't exist.", "bad_request")
+        if d < date(2020, 1, 1):
+            raise PanelError(400, "Pick a day from 2020 on.", "bad_request")
+        return d
+    form = forms[0] if forms else "period"
+    if form == "period":
+        p = q.get("period", "today")
+        if p not in _PERIODS:
+            raise PanelError(400, "Unknown period.", "bad_request")
+        if p == "all":
+            return None, today, "all", False
+        return today - timedelta(days=_PERIODS[p] - 1), today, p, False
+    if form == "day":
+        first = last = day("day")
+    else:
+        if "from" not in q or "to" not in q:
+            raise PanelError(400, "Give both from and to.", "bad_request")
+        first, last = day("from"), day("to")
+        if first > last:
+            raise PanelError(400, "From is after To.", "bad_request")
+    if first > today:
+        raise PanelError(400, "That day hasn't come yet.", "bad_request")
+    clamped = last > today
+    last = min(last, today)
+    if (last - first).days + 1 > STATS_MAX_DAYS:
+        raise PanelError(400, f"Pick at most {STATS_MAX_DAYS} days.", "bad_request")
+    return first, last, form, clamped
+
+
+def _stats_envelope(card: str, first, last, preset: str, clamped: bool, body: dict) -> dict:
+    """The common answer around a card's days/series: range, basis, truncation to the last 400 days (Overall)."""
+    out = dict(body)
+    days = out.get("days") or []
+    truncated = False
+    if len(days) > STATS_MAX_DAYS:   # Overall: totals over everything, the chart over the last 400 days
+        cut = len(days) - STATS_MAX_DAYS
+        out["days"] = days[cut:]
+        out["series"] = {k: v[cut:] for k, v in (out.get("series") or {}).items()}
+        truncated = True
+    if preset == "all":
+        out["prev"] = None
+    days = out.get("days") or []
+    basis = out.get("basis") or f"local days ({_offset_label()})"
+    today = (datetime.utcnow().date() if basis == "UTC days" else _local_today()).isoformat()
+    out.update(ok=True, card=card, basis=basis, days_count=len(days), partial_last=bool(days) and days[-1] == today,
+               truncated=truncated or bool(out.get("truncated")), clamped=clamped or bool(out.get("clamped")))
+    out.setdefault("from", days[0] if days else first.isoformat() if first else "")
+    out.setdefault("to", days[-1] if days else last.isoformat())
+    out.setdefault("notes", [])
+    out.setdefault("breakdowns", {})
+    out.setdefault("unique", [])
+    out.setdefault("now", {})
+    if "prev" not in out:
+        out["prev"] = None
+    return out
+
+
+def _stats_cached(card, first, last):
+    hit = _STATS_CACHE.get((card, first, last))
+    if hit and time.monotonic() - hit[0] < STATS_CACHE_SECONDS:
+        return hit[1]
+    return None
+
+
+def _stats_keep(card, first, last, payload) -> None:
+    if len(_STATS_CACHE) >= 64:
+        for k in sorted(_STATS_CACHE, key=lambda k: _STATS_CACHE[k][0])[:16]:
+            _STATS_CACHE.pop(k, None)
+    _STATS_CACHE[(card, first, last)] = (time.monotonic(), payload)
+
+
+def _stats_gate(request, sess) -> tuple:
+    if not S._web_rate(f"apanel:stats:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many statistics requests. Wait a minute.", "rate")
+    return _stats_range(request)
+
+
+def _shop_queue() -> dict:
+    conn = sqlite3.connect(S.DB_PATH, timeout=5)
+    try:
+        awaiting = conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'awaiting_confirmation'").fetchone()[0]
+    finally:
+        conn.close()
+    return {"pending_units": S.db_pending_order_count(), "awaiting_check": awaiting,
+            "unread_inbox": S.db_unread_inbox_count(), "open_tickets": S.db_unresolved_ticket_count()}
+
+
+def stats_shop(first, last, preset) -> dict:
+    import panel_stats as PS
+    if first is None:
+        first = min(PS.first_sale_day(S) or last, last)
+    body = PS.sales_range(S, first, last, with_prev=preset != "all")
+    body["now"] = _shop_queue()
+    return body
+
+
+def stats_web(first, last, preset) -> dict:
+    import panel_stats as PS
+    if first is None:
+        first = min(PS.first_web_day(S) or last, last)
+    body = PS.web_range(S, first, last, with_prev=preset != "all")
+    body["now"] = {"enabled": bool(S._web_enabled())}
+    return body
+
+
+def _snum(v, cap=10 ** 12):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not 0 <= v < cap:
+        return 0
+    return v
+
+
+def _scell(v):
+    if isinstance(v, str):
+        return v[:60]
+    return _snum(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else ""
+
+
+def _sanitise_range(data, metrics, now_keys, breakdown_names, group_key=None) -> dict:
+    """Only known names, numbers ≥ 0, every list as long as days, labels ≤ 60 characters, ≤ 20 rows a table.
+    Raises ValueError when the answer isn't a date-range answer at all."""
+    from datetime import date
+    days = data.get("days") if isinstance(data, dict) else None
+    series = data.get("series") if isinstance(data, dict) else None
+    if not isinstance(days, list) or not isinstance(series, dict) or not days or len(days) > STATS_MAX_DAYS:
+        raise ValueError(NEEDS_UPDATE)
+    if not all(isinstance(d, str) and _DAY_RE.fullmatch(d) for d in days):
+        raise ValueError("odd days")
+    parsed = [date.fromisoformat(d) for d in days]
+    if any((b - a).days != 1 for a, b in zip(parsed, parsed[1:])):
+        raise ValueError("odd days")
+    n = len(days)
+    out = {"days": days, "series": {}, "totals": {}}
+    for k in metrics:
+        v = series.get(k)
+        if not isinstance(v, list) or len(v) != n:
+            raise ValueError("odd series")
+        out["series"][k] = [_snum(x) for x in v]
+    totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
+    out["totals"] = {k: _snum(totals.get(k)) for k in metrics}
+    prev = data.get("prev")
+    out["prev"] = {k: _snum(prev.get(k)) for k in metrics} if isinstance(prev, dict) else None
+    now = data.get("now") if isinstance(data.get("now"), dict) else {}
+    out["now"] = {k: _snum(now.get(k), 10 ** 13) for k in now_keys}
+    out["breakdowns"] = {}
+    bds = data.get("breakdowns") if isinstance(data.get("breakdowns"), dict) else {}
+    for name in breakdown_names:
+        b = bds.get(name)
+        if not isinstance(b, dict) or not isinstance(b.get("cols"), list) or not isinstance(b.get("rows"), list):
+            continue
+        cols = [str(c)[:60] for c in b["cols"][:8]]
+        rows = [[_scell(c) for c in r[:len(cols)]] for r in b["rows"][:20] if isinstance(r, list) and len(r) >= len(cols)]
+        out["breakdowns"][name] = {"cols": cols, "rows": rows}
+    if group_key:
+        g = data.get(group_key) if isinstance(data.get(group_key), dict) else {}
+        out["groups"] = {str(k)[:60]: [_snum(x) for x in v] for k, v in list(g.items())[:6]
+                         if isinstance(v, list) and len(v) == n}
+    unique = data.get("unique") if isinstance(data.get("unique"), list) else []
+    out["unique"] = [u for u in unique if u in metrics]
+    notes = data.get("notes") if isinstance(data.get("notes"), list) else []
+    out["notes"] = [str(x)[:200] for x in notes[:6] if isinstance(x, str)]
+    out["clamped"] = data.get("clamped") is True
+    return out
+
+
+async def _remote_range(url: str, key_var: str, first, last, tz_min) -> dict:
+    """GET <bot>/api/panel/stats?from=&to=[&tz=] with that bot's key (8 s); the raw JSON or {"ok": False, "why": …}."""
+    key = _env(key_var)
+    if not url or len(key) < 16:
+        return {"ok": False, "why": "not connected yet (address or key not set)"}
+    import httpx
+    params = {"from": first.isoformat(), "to": last.isoformat()}
+    if tz_min is not None:
+        params["tz"] = str(tz_min)
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as http:
+            r = await http.get(url.rstrip("/") + "/api/panel/stats", params=params, headers={"X-Api-Key": key})
+    except Exception as e:
+        return {"ok": False, "why": f"no answer ({type(e).__name__})"}
+    if r.status_code == 400:
+        return {"ok": False, "why": NEEDS_UPDATE}
+    if r.status_code != 200:
+        return {"ok": False, "why": f"answered {r.status_code}"}
+    try:
+        data = r.json()
+    except ValueError:
+        return {"ok": False, "why": "not JSON"}
+    return data if isinstance(data, dict) else {"ok": False, "why": "not JSON"}
+
+
+def _remote_first(first, last):
+    """Overall for the other bots: the last 400 days (they keep their own first day)."""
+    return first if first is not None else last - timedelta(days=STATS_MAX_DAYS - 1)
+
+
+async def _stats_answer(card, request, sess, make):
+    first, last, preset, clamped = _stats_gate(request, sess)
+    key_first = first.isoformat() if first else "all"
+    hit = _stats_cached(card, key_first, last.isoformat())
+    if hit is None:
+        body = await make(first, last, preset)
+        if body.get("ok") is False:
+            return _j({**body, "card": card})
+        hit = _stats_envelope(card, first, last, preset, clamped, body)
+        if preset == "all" and card in ("utdreg", "chatbot"):
+            hit["notes"] = hit["notes"] + ["Overall shows the last 400 days."]
+        _stats_keep(card, key_first, last.isoformat(), hit)
+    return _j(hit)
+
+
+@route("stats/shop", "GET")
+async def api_stats_shop(request, sess):
+    loop = asyncio.get_running_loop()
+    return await _stats_answer("shop", request, sess,
+                               lambda f, l, p: loop.run_in_executor(None, stats_shop, f, l, p))
+
+
+@route("stats/web", "GET")
+async def api_stats_web(request, sess):
+    loop = asyncio.get_running_loop()
+    return await _stats_answer("web", request, sess,
+                               lambda f, l, p: loop.run_in_executor(None, stats_web, f, l, p))
+
+
+@route("stats/utdreg", "GET")
+async def api_stats_utdreg(request, sess):
+    async def make(first, last, preset):
+        first = _remote_first(first, last)
+        data = await _remote_range(getattr(S, "AUTOMATION_API_URL", ""), "PANEL_UTDREG_KEY", first, last, _tz_minutes())
+        if data.get("ok") is False and "why" in data:
+            return data
+        try:
+            out = _sanitise_range(data, _UTD_SERIES, _UTD_NOW, ("sites",), "by_site")
+        except ValueError as e:
+            return {"ok": False, "why": NEEDS_UPDATE if str(e) == NEEDS_UPDATE else "an answer the panel can't read"}
+        out["basis"] = f"local days ({_offset_label()})"
+        return out
+    return await _stats_answer("utdreg", request, sess, make)
+
+
+@route("stats/toolkit", "GET")
+async def api_stats_toolkit(request, sess):
+    loop = asyncio.get_running_loop()
+
+    async def make(first, last, preset):
+        tk_first = _remote_first(first, last)
+        url = _env("MEDICAL_TOOLKIT_API_URL", "https://medicaltoolkit.app")
+        data = await _remote_range(url, "PANEL_TOOLKIT_KEY", tk_first, last, None)
+        out = None
+        if not (data.get("ok") is False and "why" in data):
+            try:
+                out = _sanitise_range(data, _TK_SERIES, _TK_NOW, _TK_BREAKDOWNS, "by_feature")
+                out["basis"] = "UTC days"
+            except ValueError as e:
+                data = {"ok": False, "why": NEEDS_UPDATE if str(e) == NEEDS_UPDATE else "an answer the panel can't read"}
+        # plans are sold in this shop: its own numbers (local days), whatever the Toolkit answers
+        sales = None
+        try:
+            import panel_stats as PS
+            s_first = first if first is not None else min(PS.first_sale_day(S) or last, last)
+            s_first = max(s_first, last - timedelta(days=STATS_MAX_DAYS - 1))
+            r = await loop.run_in_executor(None, PS.sales_range, S, s_first, last, False)
+            sales = {"basis": f"local days ({_offset_label()})", "days": r["days"],
+                     "series": {"plans_sold": r["series"]["toolkit_units"],
+                                "plans_revenue": r["series"]["toolkit_revenue"]},
+                     "totals": {"plans_sold": r["totals"]["toolkit_units"],
+                                "plans_revenue": r["totals"]["toolkit_revenue"]}}
+        except Exception:
+            logger.exception("panel: toolkit sales (statistics)")
+        if out is None:
+            return {**data, "sales": sales}
+        out["sales"] = sales
+        return out
+    return await _stats_answer("toolkit", request, sess, make)
+
+
+@route("stats/chatbot", "GET")
+async def api_stats_chatbot(request, sess):
+    async def make(first, last, preset):
+        first = _remote_first(first, last)
+        if not _chat_alive():
+            return {"ok": False, "why": "the chatbot isn't connected to the panel right now"}
+        _cmd_housekeeping()
+        status, payload = await _chat_query(sess, "stats_range", {"from": first.isoformat(), "to": last.isoformat(),
+                                                                  "tz": _tz_minutes()}, STATS_CHAT_WAIT)
+        if payload.get("pending"):
+            return {"ok": False, "why": "the chatbot didn't answer in time"}
+        if not payload.get("ok"):
+            if payload.get("code") == "unknown":
+                return {"ok": False, "why": "the chatbot needs its update"}
+            return {"ok": False, "why": str(payload.get("error") or "the chatbot couldn't answer")[:120]}
+        try:
+            out = _sanitise_range(payload.get("data"), _CHATBOT_FIELDS, (), ())
+        except ValueError:
+            return {"ok": False, "why": "an answer the panel can't read"}
+        now = (payload.get("data") or {}).get("now") or {}
+        now = now if isinstance(now, dict) else {}
+        out["now"] = {"waiting": _snum(now.get("waiting")), "paused": now.get("paused") is True,
+                      "connected": now.get("connected") is True}
+        out["unique"] = ["customers"]
+        out["basis"] = f"local days ({_offset_label()})"
+        out["notes"] = ["Hand-overs are counted from 7 Dec 2026 (when the panel began counting them)."]
+        return out
+    return await _stats_answer("chatbot", request, sess, make)
 
 
 # --- install --------------------------------------------------------------------------------------------------------
