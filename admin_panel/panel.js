@@ -786,14 +786,17 @@
     var form = h("div", { class: "stack", hidden: true }), ta = textBox("Reason for the customer (optional)", 1000);
     var withReason = h("button", { class: "btn red", type: "button", text: "Send this reason" });
     var standard = h("button", { class: "btn line", type: "button", text: "Send the standard text" });
+    var quiet = h("button", { class: "btn line", type: "button", text: "🔕 Reject without telling the customer" });
     form.appendChild(h("p", { class: "muted small", text: "Standard text: “We couldn't verify the receipt for order #" + o.order_id + ". Please double check and send a clearer screenshot, or contact us directly.”" }));
-    form.appendChild(ta); form.appendChild(h("div", { class: "wacts" }, [withReason, standard]));
+    form.appendChild(ta); form.appendChild(h("div", { class: "wacts" }, [withReason, standard, quiet]));
     no.addEventListener("click", function () { form.hidden = !form.hidden; if (!form.hidden) ta.focus(); });
-    function go(btn, std) {
+    function go(btn, std, silent) {
       return async function () {
-        if (!std && !ta.value.trim()) { ta.focus(); return; }
-        if (!confirm("Reject order #" + o.order_id + " (" + money(o.total) + ", " + o.customer + ")? The customer is told.")) return;
-        var body = std ? { order_id: o.order_id, expect_status: o.status, standard: true, idem: key }
+        if (!std && !silent && !ta.value.trim()) { ta.focus(); return; }
+        if (!confirm("Reject order #" + o.order_id + " (" + money(o.total) + ", " + o.customer + ")? " +
+            (silent ? "The customer is NOT told." : "The customer is told."))) return;
+        var body = silent ? { order_id: o.order_id, expect_status: o.status, silent: true, idem: key }
+          : std ? { order_id: o.order_id, expect_status: o.status, standard: true, idem: key }
           : { order_id: o.order_id, expect_status: o.status, reason: ta.value, idem: key };
         var r = await act(btn, "shop/order/reject", body, box, true);
         if (r && (r.ok || r.status === 409 || r.status === 404)) redraw();
@@ -801,6 +804,7 @@
     }
     withReason.addEventListener("click", go(withReason, false));
     standard.addEventListener("click", go(standard, true));
+    quiet.addEventListener("click", go(quiet, false, true));
     row.appendChild(no);
     acts.appendChild(form);
   }
@@ -933,10 +937,13 @@
   function ticketActions(t, acts, box) {   // ✅ resolve / ✏️ correct the answer (phase 1c, S2)
     if (!st.can || !st.can.tickets) return;
     var ta = textBox(t.resolved ? "The corrected answer" : "Answer to the customer (optional)"), key = idem();
-    function go(btn, mode, text) {
+    function go(btn, mode, text, silent) {
       return async function () {
         if (mode === "edit" && !ta.value.trim()) { ta.focus(); return; }
-        var r = await act(btn, "shop/ticket/answer", { id: t.id, mode: mode, message: text ? ta.value : "", idem: key }, box);
+        if (silent && !confirm("Close ticket #" + t.id + " without telling the customer?")) return;
+        var body = { id: t.id, mode: mode, message: text ? ta.value : "", idem: key };
+        if (silent) body.silent = true;
+        var r = await act(btn, "shop/ticket/answer", body, box);
         if (r && (r.ok || r.status === 409)) screenWork();
       };
     }
@@ -948,7 +955,9 @@
       var rs = h("button", { class: "btn em", type: "button", text: "✅ Resolve with this answer" });
       var std = h("button", { class: "btn line", type: "button", text: "Resolve with the standard text" });
       rs.addEventListener("click", function () { if (!ta.value.trim()) { ta.focus(); return; } go(rs, "resolve", true)(); });
-      std.addEventListener("click", go(std, "resolve", false)); btns.push(rs, std);
+      var quiet = h("button", { class: "btn line", type: "button", text: "🔕 Resolve without telling the customer" });
+      std.addEventListener("click", go(std, "resolve", false)); quiet.addEventListener("click", go(quiet, "resolve", false, true));
+      btns.push(rs, std, quiet);
     }
     acts.appendChild(ta); acts.appendChild(h("div", { class: "wacts" }, btns));
   }

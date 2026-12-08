@@ -10816,13 +10816,15 @@ async def reject_comment_reply(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def reject_order_core(context, order_id: int, reason, *, unpaid_only: bool = False, expect_status: str = None,
-                            on_notes=None) -> dict:
+                            on_notes=None, notify: bool = True) -> dict:
     """Rejects an order and tells its customer (with ↩️ Reply): the typed reason, or the standard "couldn't verify the
     receipt" text when reason is None. A paid order is reversed (credits, discount use, referral credit; its
     undelivered units closed); on_notes(text) gets the "↩️ Order #N: …" summary of that. Shared by the chat's ❌ Reject
     (reject_comment_reply) and the admin panel, which passes unpaid_only=True and the status the owner saw: then a paid
     order is refused ("paid"), an order rejected already is "already" and any other status "changed" — checked right
     before the move, so a panel reject crossing a Confirm never becomes a reversal.
+    notify=False (the panel's "Reject without telling the customer", owner 8 Dec 2026): the order is rejected exactly the
+    same way, but no message goes to the customer (nothing sent, nothing stored as sent).
     Returns {"code": "ok" | "missing" | "paid" | "already" | "changed", "was_paid", "notes", "notified"}."""
     out = {"code": "ok", "was_paid": False, "notes": [], "notified": False}
     async with order_lock(order_id):
@@ -10860,6 +10862,8 @@ async def reject_order_core(context, order_id: int, reason, *, unpaid_only: bool
                 if notes and on_notes is not None:
                     await on_notes(f"↩️ Order #{order_id}: " + "; ".join(notes) + ".")
 
+        if not notify:
+            return out
         if reason is None:
             customer_text = (
                 f"❌ We couldn't verify the receipt for order #{order_id}. "
@@ -21229,7 +21233,8 @@ async def http_my_tickets(request):
             "resolved_date": (resolved or "")[:10],
             "message": (message or "")[:300],
             # an answer before the ticket is resolved exists only for a 🆘 report (@Utdreg_bot's message, 6 Dec 2026)
-            "answer": (resolution or "")[:1000] if status == "resolved" or resolution else "",
+            "answer": "" if resolution in _TICKET_PLACEHOLDERS else
+                      (resolution or "")[:1000] if status == "resolved" or resolution else "",
         })
     return web.json_response({"ok": True, "tickets": out}, headers=_imd_search_cors_headers())
 
@@ -25069,9 +25074,15 @@ TICKET_STANDARD_RESOLUTION = (
 )
 
 
-async def _close_ticket(context: ContextTypes.DEFAULT_TYPE, ticket_id: int, resolution_text: str) -> str:
-    """Marks the ticket resolved and sends the customer the closing message.
-    Returns the confirmation for the admin."""
+TICKET_SILENT_RESOLUTION = "(closed without a message to the customer)"
+# closed without a word to the customer: never shown to them as "Our answer" (review, 8 Dec 2026)
+_TICKET_PLACEHOLDERS = (TICKET_SILENT_RESOLUTION, "(closed with Mark all as resolved)")
+
+
+async def _close_ticket(context: ContextTypes.DEFAULT_TYPE, ticket_id: int, resolution_text: str,
+                        notify: bool = True) -> str:
+    """Marks the ticket resolved and sends the customer the closing message (notify=False, the panel's "Resolve
+    without telling the customer": nothing is sent). Returns the confirmation for the admin."""
     ticket = db_get_ticket(ticket_id)
     if not ticket:
         return "That ticket no longer exists."
@@ -25080,6 +25091,9 @@ async def _close_ticket(context: ContextTypes.DEFAULT_TYPE, ticket_id: int, reso
     db_resolve_ticket(ticket_id, resolution_text)
     if ticket[3] == UTD_PROBLEM_CATEGORY:   # 🆘 closed here: @Utdreg_bot closes its report too (6 Dec 2026)
         _utd_problem_closed_later(context, [ticket_id])
+    if not notify:
+        await refresh_admin_keyboard(context)
+        return f"✅ Ticket #{ticket_id} marked resolved, without a message to the customer."
     try:
         with web_event("ticket_answer"):   # 🌐 a website customer: emailed "Reply to your support ticket"
             sent = await context.bot.send_message(

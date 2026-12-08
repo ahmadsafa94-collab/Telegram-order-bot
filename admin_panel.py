@@ -2283,6 +2283,9 @@ async def api_shop_ticket_answer(request, sess):
         if mode not in ("resolve", "edit"):
             raise PanelError(400, "Invalid request.", "bad_request")
         message = _text(data, "message", required=mode == "edit")
+        silent = data.get("silent") is True   # owner, 8 Dec 2026: resolve without telling the customer
+        if silent and (mode != "resolve" or message):
+            raise PanelError(400, "Invalid request.", "bad_request")
     except PanelError:
         _idem_drop(data)
         raise
@@ -2297,7 +2300,10 @@ async def api_shop_ticket_answer(request, sess):
             audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "already"}, "refused")
             return _done(data, {"ok": False, "error": f"Ticket #{tid} was already resolved.", "code": "already",
                                 "live": _live_ticket(tid)}, 409)
-        note = await S._close_ticket(ctx, tid, message or S.TICKET_STANDARD_RESOLUTION)
+        if silent:
+            note = await S._close_ticket(ctx, tid, S.TICKET_SILENT_RESOLUTION, notify=False)
+        else:
+            note = await S._close_ticket(ctx, tid, message or S.TICKET_STANDARD_RESOLUTION)
         _pop_waiting(request, "awaiting_ticket_resolution", tid)
     else:
         if ticket[9] != "resolved":
@@ -2308,7 +2314,8 @@ async def api_shop_ticket_answer(request, sess):
         note = f"✅ Updated the answer for ticket #{tid}."
         _pop_waiting(request, "awaiting_ticket_edit_answer", tid)
     tg = await _tg_mark_handled(_bot(request), f"ticketresolve:{tid}") if mode == "resolve" else "none"
-    audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "len": len(message), "result": "ok", "tg": tg})
+    audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "silent": silent, "len": len(message),
+                                         "result": "ok", "tg": tg})
     return _done(data, {"ok": True, "note": note, "tg": tg, "live": _live_ticket(tid)})
 
 
@@ -2502,23 +2509,28 @@ async def api_shop_order_reject(request, sess):
         if expect != "awaiting_confirmation":
             raise PanelError(400, "Invalid request.", "bad_request")
         standard = data.get("standard") is True
-        reason = None if standard else _text(data, "reason", 1000)
+        silent = data.get("silent") is True   # owner, 8 Dec 2026: reject without telling the customer
+        if silent and (standard or data.get("reason") not in (None, "")):
+            raise PanelError(400, "Invalid request.", "bad_request")
+        reason = None if (standard or silent) else _text(data, "reason", 1000)
         if standard and data.get("reason") not in (None, ""):
             raise PanelError(400, "Invalid request.", "bad_request")
     except PanelError:
         _idem_drop(data)
         raise
-    result = await S.reject_order_core(_ctx(request), oid, reason, unpaid_only=True, expect_status=expect)
+    result = await S.reject_order_core(_ctx(request), oid, reason, unpaid_only=True, expect_status=expect,
+                                       notify=not silent)
     code, tg = result["code"], "none"
     if code in ("ok", "already"):
         _pop_waiting(request, "awaiting_reject_comment_for_order", oid)
     if code == "ok":
         tg = await _tg_mark_handled(_bot(request), f"admin_reject:{oid}", f"❌ Order #{oid} rejected. (from the panel)")
-    audit("shop_reject", request, sess, {"order": oid, "standard": standard, "reason_len": len(reason or ""),
+    audit("shop_reject", request, sess, {"order": oid, "standard": standard, "silent": silent, "reason_len": len(reason or ""),
                                          "result": code, "tg": tg}, "ok" if code == "ok" else "refused")
     live = _live_order(oid)
     if code == "ok":
         return _done(data, {"ok": True, "tg": tg, "live": live, "notified": result["notified"], "note": (
+            f"❌ Order #{oid} rejected, without a message to the customer." if silent else
             f"❌ Order #{oid} rejected — customer notified." if result["notified"] else
             f"⚠️ Order #{oid} marked rejected, but couldn't reach the customer live.")})
     status, error = {
