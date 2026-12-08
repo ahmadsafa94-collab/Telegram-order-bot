@@ -559,6 +559,23 @@
       h("thead", null, [h("tr", null, [h("th", { text: "When" }), h("th", { text: "What" }), h("th", { text: "Result" }), h("th", { class: "hide-m", text: "Device" })])]), tb])])]);
   }
 
+  // a sign-in ended by "🚫 Not me" in Telegram: for 2 minutes it can only lock Telegram admin (re-review R2)
+  function screenGrace(s) {
+    var box = h("div"), btn = h("button", { class: "btn gold wide", type: "button", text: "🔒 Lock Telegram admin now" });
+    if (s.locked) { btn.disabled = true; setMsg(box, "ok", "Telegram admin is already locked."); }
+    btn.addEventListener("click", async function () {
+      busy(btn, true);
+      var r = await withStepUp(function () { return api("POST", "settings/lock", { locked: true }); });
+      busy(btn, false);
+      if (r && r.ok) { setMsg(box, "ok", "🔒 Locked. This sign-in is now closed: sign in again with your passkey."); btn.disabled = true;
+        setTimeout(start, 4000); return; }
+      if (r && r.code !== "stepup") setMsg(box, "err", r.error || "That didn't work.");
+    });
+    show(h("div", { class: "card narrow stack" }, [hero("This sign-in was ended from Telegram",
+      "Someone pressed “🚫 Not me” under its sign-in alert. If that wasn't you, someone has your Telegram: lock it now. " +
+      "For " + Math.max(0, s.grace_left || 0) + " more seconds this page can do only that."), box, btn]));
+  }
+
   // --- start ---------------------------------------------------------------------------------------------------------
   async function start() {
     var s = await api("GET", "state");
@@ -566,6 +583,7 @@
     chrome(st.stage !== "login");
     if (st.stage === "verify") return screenVerify(s);
     if (st.stage === "enroll") return screenEnroll(s);
+    if (st.stage === "grace") return screenGrace(s);
     if (st.stage === "ready") return screenReady();
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);

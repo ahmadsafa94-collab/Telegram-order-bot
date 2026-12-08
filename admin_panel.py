@@ -63,6 +63,8 @@ CHALLENGE_SECONDS = 5 * 60
 BOOT_SECONDS = 10 * 60
 OAUTH_SECONDS = 10 * 60
 RECOVERY_CODES = 10
+NOT_ME_GRACE_SECONDS = 120          # a sign-in ended by "🚫 Not me" may still switch the lock ON this long (R2)
+_GRACE_ROUTES = {"settings/lock", "2fa/passkey/options", "2fa/passkey/verify", "2fa/totp", "factors"}
 LOCK_META = "admin_panel_tg_lock"
 RESET_META = "admin_panel_reset_used"
 LOCK_TEXT = "🔒 Admin actions from Telegram are locked — unlock in the panel."
@@ -152,7 +154,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     device TEXT,
     ip TEXT,
     revoked_at REAL,
-    revoked_why TEXT
+    revoked_why TEXT,
+    grace_until REAL                  -- ended by "🚫 Not me": until then it may only switch the lock ON (R2)
 );
 CREATE TABLE IF NOT EXISTS admin_passkeys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,54 +234,51 @@ def db_path() -> str:
 
 
 def _migrate(conn) -> None:
-    """Once per panel file: panel rows and meta keys an earlier build kept in the shop DB move here and are removed
-    there. Marked done in panel_meta, so tables brought back into the shop DB later (a /restore of an old backup) are
-    never read again."""
+    """Once per panel file: panel tables and meta keys found in the shop DB are DROPPED there, never imported (no real
+    panel data was ever live in the shop DB, and anything there could have come from a restored backup). Marked done in
+    panel_meta, so tables a later /restore brings back are ignored for good."""
     if conn.execute("SELECT 1 FROM panel_meta WHERE key = 'migrated_from_shop_db'").fetchone():
         return
-    moved = 0
+    dropped = 0
     try:
         shop = sqlite3.connect(S.DB_PATH, timeout=10)
         try:
             have = {r[0] for r in shop.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             for table in PANEL_TABLES:
-                if table not in have:
-                    continue
-                mine = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
-                theirs = [r[1] for r in shop.execute(f"PRAGMA table_info({table})")]
-                cols = [c for c in theirs if c in mine]
-                rows = shop.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall()
-                conn.executemany(f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES "
-                                 f"({', '.join('?' * len(cols))})", rows)
-                moved += len(rows)
-                shop.execute(f"DROP TABLE {table}")
+                if table in have:
+                    shop.execute(f"DROP TABLE {table}")
+                    dropped += 1
             if "app_meta" in have:
-                for key in PANEL_META_KEYS:
-                    row = shop.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
-                    if row is not None:
-                        conn.execute("INSERT OR REPLACE INTO panel_meta (key, value) VALUES (?, ?)", (key, row[0]))
-                        shop.execute("DELETE FROM app_meta WHERE key = ?", (key,))
-                        moved += 1
+                dropped += shop.execute(f"DELETE FROM app_meta WHERE key IN ({', '.join('?' * len(PANEL_META_KEYS))})",
+                                        PANEL_META_KEYS).rowcount
             shop.commit()
         finally:
             shop.close()
     except Exception:
-        logger.exception("panel: moving old panel rows out of the shop DB failed")
+        logger.exception("panel: removing old panel tables from the shop DB failed")
     conn.execute("INSERT OR REPLACE INTO panel_meta (key, value) VALUES ('migrated_from_shop_db', ?)", (_now_iso(),))
     conn.commit()
-    if moved:
-        logger.warning("panel: moved %d panel rows from the shop DB into %s", moved, db_path())
+    if dropped:
+        logger.warning("panel: removed %d old panel tables / keys from the shop DB (not imported)", dropped)
 
 
 def _db():
     path = db_path()
+    first = _SCHEMA_DONE.get("path") != path
+    if first:   # owner-only file (0600), made so before SQLite opens it; an existing one is tightened
+        try:
+            os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+            os.chmod(path, 0o600)
+        except OSError:
+            logger.exception("panel: could not set the panel file's permissions")
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
-    if _SCHEMA_DONE.get("path") != path:
+    if first:
         conn.executescript(SCHEMA)
-        for table, col in (("admin_passkeys", "created_session"), ("admin_totp", "created_session")):
+        for table, col in (("admin_passkeys", "created_session"), ("admin_totp", "created_session"),
+                           ("admin_sessions", "grace_until")):
             if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} INTEGER")
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {'REAL' if col == 'grace_until' else 'INTEGER'}")
         conn.commit()
         _migrate(conn)
         _SCHEMA_DONE["path"] = path
@@ -505,8 +505,8 @@ async def tg_notme_callback(update, context):
         await q.answer("This button no longer works.", show_alert=True)
         raise ApplicationHandlerStop
     sid = int(m.group(1))
-    n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'not me (Telegram)' WHERE id = ? AND "
-           "revoked_at IS NULL", (time.time(), sid))
+    n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'not me (Telegram)', grace_until = ? WHERE id = ? "
+           "AND revoked_at IS NULL", (time.time(), time.time() + NOT_ME_GRACE_SECONDS, sid))
     audit("notme_from_telegram", detail={"session": sid, "ended": n})
     await q.answer("That sign-in is signed out." if n else "That sign-in had already ended.", show_alert=True)
     try:
@@ -520,6 +520,8 @@ async def tg_notme_callback(update, context):
 
 
 def revoke_all(why: str, keep_id: int = None) -> int:
+    _x("UPDATE admin_sessions SET grace_until = NULL" + (" WHERE id != ?" if keep_id else ""),
+       tuple([keep_id] if keep_id else []))
     return _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = ? WHERE revoked_at IS NULL"
               + (" AND id != ?" if keep_id else ""), (time.time(), why[:40], *([keep_id] if keep_id else [])))
 
@@ -548,15 +550,19 @@ def _key_refused(request):
 
 
 async def http_panel_lock(request):
-    """GET /api/panel/lock: {"locked": bool} for the other bots' admin gates (their own PANEL_*_KEY)."""
+    """GET /api/panel/lock: {"locked": bool, "panel": "on"|"off"} for the other bots' admin gates (their own
+    PANEL_*_KEY). Answers 200 even while the panel is switched off ({"locked": false, "panel": "off"}): the bots treat
+    every non-200 (a 404 from Railway's edge, an old build) as no answer and keep their last known value (re-review R1)."""
     from aiohttp import web
-    if not enabled() or on_admin_host(request):
+    if on_admin_host(request):
         raise web.HTTPNotFound()
     if request.method != "GET":
         raise web.HTTPMethodNotAllowed(request.method, ["GET"])
     if panel_key_caller(request) is None:
         return _key_refused(request)
-    return web.json_response({"locked": tg_admin_locked()}, headers={"Cache-Control": "no-store"})
+    on = enabled()
+    return web.json_response({"locked": tg_admin_locked() if on else False, "panel": "on" if on else "off"},
+                             headers={"Cache-Control": "no-store"})
 
 
 _CHATBOT_FIELDS = ("customers", "customer_messages", "bot_replies", "owner_replies", "handovers", "new_chats")
@@ -716,9 +722,18 @@ def _session(request):
     if not isinstance(raw, str) or not _TOKEN_RE.fullmatch(raw):
         return None
     row = _q("SELECT * FROM admin_sessions WHERE token_hash = ?", (_hash(raw),), one=True)
-    if row is None or row["revoked_at"] is not None:
-        return None
     now = time.time()
+    if row is not None and row["revoked_at"] is not None:
+        # re-review R2: a full session ended by "🚫 Not me" keeps NOT_ME_GRACE_SECONDS in which it may only switch
+        # the lock ON (http_api lets nothing else through), so a userbot pressing every fresh button can't keep the
+        # owner from locking
+        if (row.get("grace_until") or 0) > now and row["stage"] == "full" and row["tg_id"] == _admin_id() \
+                and _admin_id() and now < row["expires_at"] and hmac.compare_digest(row["ua_hash"] or "", _ua_hash(request)):
+            row["raw"], row["grace"] = raw, True
+            return row
+        return None
+    if row is None:
+        return None
     why = ""
     if row["tg_id"] != _admin_id() or not _admin_id():
         why = "not the admin"
@@ -1035,6 +1050,9 @@ async def http_api(request):
         sess = _session(request)
         if sess is None:
             return _j({"ok": False, "error": "Please sign in again.", "code": "signed_out"}, 401)
+        if sess.get("grace") and name not in _GRACE_ROUTES:
+            return _j({"ok": False, "error": "This sign-in was ended from Telegram. You can only lock Telegram admin now.",
+                       "code": "grace"}, 403)
         if sess["stage"] not in stages:
             return _j({"ok": False, "error": "Not available at this step.", "code": "stage"}, 403)
         if method == "POST":
@@ -1073,6 +1091,11 @@ async def api_state(request, _):
     if sess is None:
         return _j({"ok": True, "stage": "login", "telegram": bool(cfg["client_id"] and cfg["secret"])})
     out = {"ok": True, "csrf": _csrf(sess["raw"]), "device": sess["device"]}
+    if sess.get("grace"):
+        f = _factors()
+        out.update(stage="grace", locked=tg_admin_locked(), grace_left=max(0, int(sess["grace_until"] - time.time())),
+                   passkey=bool(f["passkeys"]), totp=f["totp"])
+        return _j(out)
     if sess["stage"] == "tg":
         f = _factors()
         out.update(stage="verify", passkey=bool(f["passkeys"]), totp=f["totp"], recovery=f["recovery_left"] > 0,
@@ -1487,6 +1510,7 @@ async def api_sessions_revoke(request, sess):
     sid = data.get("id")
     if not isinstance(sid, int) or isinstance(sid, bool):
         raise PanelError(400, "Invalid request.", "bad_request")
+    _x("UPDATE admin_sessions SET grace_until = NULL WHERE id = ?", (sid,))
     n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'signed out from the panel' WHERE id = ? AND "
            "revoked_at IS NULL", (time.time(), sid))
     audit("session_revoked", request, sess, {"id": sid})
@@ -1509,11 +1533,21 @@ async def api_settings_lock(request, sess):
     if not isinstance(data.get("locked"), bool):
         raise PanelError(400, "Invalid request.", "bad_request")
     on = data["locked"]
+    if sess.get("grace") and not on:
+        audit("notme_grace_refused", request, sess, {"locked": on}, "refused")
+        raise PanelError(403, "This sign-in was ended from Telegram: it can only lock, not unlock.", "grace")
     _set_lock(on)
-    audit("setting_tg_lock", request, sess, {"locked": on})
+    audit("setting_tg_lock", request, sess, {"locked": on, "grace": bool(sess.get("grace"))})
+    if sess.get("grace"):   # done: the grace ends here
+        _x("UPDATE admin_sessions SET grace_until = NULL WHERE id = ?", (sess["id"],))
+        audit("notme_grace_lock", request, sess)
     _tell_owner(request, ("🔒 Telegram admin is now LOCKED from the panel: the four bots refuse admin commands and "
                           "buttons in Telegram until you unlock it in the panel." if on else
                           "🔓 Telegram admin is unlocked again (from the panel).") + f" · {_when()}")
+    if sess.get("grace"):
+        resp = _j({"ok": True, "tg_lock": tg_admin_locked(), "signed_out": True})
+        _drop_cookie(resp)
+        return resp
     return _j({"ok": True, "tg_lock": tg_admin_locked()})
 
 
