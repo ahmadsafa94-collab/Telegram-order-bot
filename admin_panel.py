@@ -3712,7 +3712,9 @@ async def api_dash_chatbot(request, sess):
 STATS_MAX_DAYS = 400
 STATS_CACHE_SECONDS = 60
 STATS_CHAT_WAIT = 10
-_STATS_CACHE: dict = {}   # (card, first, last) -> (monotonic time, payload)
+_STATS_CACHE: dict = {}   # (card, first, last, clamped) -> (monotonic time, payload, seconds kept)
+_STATS_INFLIGHT: dict = {}   # the same key -> the asyncio.Task working it out (one at a time per card and range)
+STATS_SLOW_SECONDS = 15   # "the chatbot didn't answer in time" is kept this long (review M1)
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _UTD_SERIES = ("renewals_done", "registrations_done", "renewals_failed", "registrations_failed",
                "renewal_requests_new", "problems_new")
@@ -3726,6 +3728,10 @@ NEEDS_UPDATE = "this bot needs its update for date ranges"
 
 def _local_today():
     return (datetime.utcnow() + timedelta(hours=S.REPORT_UTC_OFFSET)).date()
+
+
+def _utc_today():
+    return datetime.utcnow().date()
 
 
 def _tz_minutes() -> int:
@@ -3791,7 +3797,7 @@ def _stats_envelope(card: str, first, last, preset: str, clamped: bool, body: di
         out["prev"] = None
     days = out.get("days") or []
     basis = out.get("basis") or f"local days ({_offset_label()})"
-    today = (datetime.utcnow().date() if basis == "UTC days" else _local_today()).isoformat()
+    today = (_utc_today() if basis == "UTC days" else _local_today()).isoformat()
     out.update(ok=True, card=card, basis=basis, days_count=len(days), partial_last=bool(days) and days[-1] == today,
                truncated=truncated or bool(out.get("truncated")), clamped=clamped or bool(out.get("clamped")))
     out.setdefault("from", days[0] if days else first.isoformat() if first else "")
@@ -3805,18 +3811,18 @@ def _stats_envelope(card: str, first, last, preset: str, clamped: bool, body: di
     return out
 
 
-def _stats_cached(card, first, last):
-    hit = _STATS_CACHE.get((card, first, last))
-    if hit and time.monotonic() - hit[0] < STATS_CACHE_SECONDS:
+def _stats_cached(key):
+    hit = _STATS_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < hit[2]:
         return hit[1]
     return None
 
 
-def _stats_keep(card, first, last, payload) -> None:
+def _stats_keep(key, payload, seconds=None) -> None:
     if len(_STATS_CACHE) >= 64:
         for k in sorted(_STATS_CACHE, key=lambda k: _STATS_CACHE[k][0])[:16]:
             _STATS_CACHE.pop(k, None)
-    _STATS_CACHE[(card, first, last)] = (time.monotonic(), payload)
+    _STATS_CACHE[key] = (time.monotonic(), payload, seconds or STATS_CACHE_SECONDS)
 
 
 def _stats_gate(request, sess) -> tuple:
@@ -3926,8 +3932,12 @@ async def _remote_range(url: str, key_var: str, first, last, tz_min) -> dict:
             r = await http.get(url.rstrip("/") + "/api/panel/stats", params=params, headers={"X-Api-Key": key})
     except Exception as e:
         return {"ok": False, "why": f"no answer ({type(e).__name__})"}
-    if r.status_code == 400:
-        return {"ok": False, "why": NEEDS_UPDATE}
+    if r.status_code == 400:   # the bot refused these dates: its own reason (an old build answers 200, its old card)
+        try:
+            why = r.json().get("error") or r.json().get("detail")
+        except (ValueError, AttributeError):
+            why = None
+        return {"ok": False, "why": "answered 400" + (f": {str(why)[:120]}" if why else "")}
     if r.status_code != 200:
         return {"ok": False, "why": f"answered {r.status_code}"}
     try:
@@ -3944,17 +3954,28 @@ def _remote_first(first, last):
 
 async def _stats_answer(card, request, sess, make):
     first, last, preset, clamped = _stats_gate(request, sess)
-    key_first = first.isoformat() if first else "all"
-    hit = _stats_cached(card, key_first, last.isoformat())
-    if hit is None:
+    key = (card, first.isoformat() if first else "all", last.isoformat(), clamped)
+    hit = _stats_cached(key)
+    if hit is not None:
+        return _j(hit)
+
+    async def work():
         body = await make(first, last, preset)
         if body.get("ok") is False:
-            return _j({**body, "card": card})
-        hit = _stats_envelope(card, first, last, preset, clamped, body)
+            out = {**body, "card": card}
+            if card == "chatbot" and "in time" in str(body.get("why")):
+                _stats_keep(key, out, STATS_SLOW_SECONDS)   # review M1: don't queue another one at once
+            return out
+        out = _stats_envelope(card, first, last, preset, clamped, body)
         if preset == "all" and card in ("utdreg", "chatbot"):
-            hit["notes"] = hit["notes"] + ["Overall shows the last 400 days."]
-        _stats_keep(card, key_first, last.isoformat(), hit)
-    return _j(hit)
+            out["notes"] = out["notes"] + ["Overall shows the last 400 days."]
+        _stats_keep(key, out)
+        return out
+    task = _STATS_INFLIGHT.get(key)
+    if task is None:   # review M1: one at a time per card and range; the others wait for its answer
+        task = _STATS_INFLIGHT[key] = asyncio.ensure_future(work())
+        task.add_done_callback(lambda _t: _STATS_INFLIGHT.pop(key, None))
+    return _j(await asyncio.shield(task))
 
 
 @route("stats/shop", "GET")
@@ -3992,9 +4013,11 @@ async def api_stats_toolkit(request, sess):
     loop = asyncio.get_running_loop()
 
     async def make(first, last, preset):
-        tk_first = _remote_first(first, last)
+        # review M2: the Toolkit counts UTC days; the shop's local day can already be tomorrow there
+        tk_last = min(last, _utc_today())
+        tk_first = min(_remote_first(first, last), tk_last)
         url = _env("MEDICAL_TOOLKIT_API_URL", "https://medicaltoolkit.app")
-        data = await _remote_range(url, "PANEL_TOOLKIT_KEY", tk_first, last, None)
+        data = await _remote_range(url, "PANEL_TOOLKIT_KEY", tk_first, tk_last, None)
         out = None
         if not (data.get("ok") is False and "why" in data):
             try:

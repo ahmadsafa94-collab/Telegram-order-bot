@@ -555,7 +555,7 @@
     if (prev === 0 && cur === 0) { txt = "= same" + span; cls = "flat"; }
     else if (prev === 0) { txt = "new" + span; cls = "up"; }
     else {
-      var p = Math.round(100 * (cur - prev) / prev);
+      var p = Math.round(100 * (cur - prev) / Math.abs(prev));   // a loss before: the change against its size
       txt = (p > 0 ? "▲ " : p < 0 ? "▼ " : "= ") + Math.abs(p) + "%" + span; cls = p > 0 ? "up" : p < 0 ? "down" : "flat";
     }
     return h("span", { class: "delta " + cls, text: txt });
@@ -570,14 +570,17 @@
   function svgChart(m, readout, partialLast) {
     var days = m.days, vals = m.values, n = days.length;
     var W = 640, H = 260, L = 64, R = 10, T = 14, B = 36, pw = W - L - R, ph = H - T - B;
-    var maxV = niceMax(Math.max.apply(null, vals.map(Number).concat([0])));
-    var y = function (v) { return T + ph - (ph * Number(v || 0) / maxV); };
+    var hiV = Math.max.apply(null, vals.map(Number).concat([0])), loV = Math.min.apply(null, vals.map(Number).concat([0]));
+    var maxV = hiV > 0 || loV === 0 ? niceMax(hiV) : 0, minV = loV < 0 ? -niceMax(-loV) : 0;   // a loss goes below 0
+    var y = function (v) { return T + ph * (maxV - Number(v || 0)) / (maxV - minV); }, y0 = y(0);
     var svg = s("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": m.label + ", " + n + " days, from " + dlong(days[0]) + " to " + dlong(days[n - 1]) });
-    for (var g = 0; g < 4; g++) {   // 4 gridlines: 0, ⅓, ⅔ and the top
-      var gv = maxV * g / 3, gy = y(gv);
-      svg.appendChild(s("line", { class: "ch-grid" + (g === 0 ? " base" : ""), x1: L, x2: W - R, y1: gy, y2: gy }));
-      svg.appendChild(s("text", { class: "ch-txt", x: L - 8, y: gy + 6, "text-anchor": "end", text: m.money ? "$" + num(Math.round(gv)) : num(Math.round(gv * 10) / 10) }));
+    for (var g = 0; g < 4; g++) {   // 4 gridlines from the bottom to the top; the zero line stronger
+      var gv = minV + (maxV - minV) * g / 3, gy = y(gv);
+      svg.appendChild(s("line", { class: "ch-grid" + (Math.abs(gv) < 1e-9 ? " base" : ""), x1: L, x2: W - R, y1: gy, y2: gy }));
+      svg.appendChild(s("text", { class: "ch-txt", x: L - 8, y: gy + 6, "text-anchor": "end",
+        text: (gv < 0 ? "−" : "") + (m.money ? "$" + num(Math.round(Math.abs(gv))) : num(Math.round(Math.abs(gv) * 10) / 10)) }));
     }
+    if (minV < 0) svg.appendChild(s("line", { class: "ch-grid base", x1: L, x2: W - R, y1: y0, y2: y0 }));
     var bw = pw / n, best = -1, bestV = -1;
     vals.forEach(function (v, i) { if (Number(v) > bestV) { bestV = Number(v); best = i; } });
     if (bestV <= 0) best = -1;
@@ -598,10 +601,10 @@
     };
     if (n <= 62) {
       vals.forEach(function (v, i) {
-        var w = Math.max(1, bw - 2), x = L + bw * i + (bw - w) / 2, top = y(v), base = T + ph, hgt = base - top;
-        var r = Math.min(4, w / 2, hgt);
-        var d = "M" + x + "," + base + "V" + (top + r) + "Q" + x + "," + top + " " + (x + r) + "," + top + "H" + (x + w - r) +
-          "Q" + (x + w) + "," + top + " " + (x + w) + "," + (top + r) + "V" + base + "Z";
+        var w = Math.max(1, bw - 2), x = L + bw * i + (bw - w) / 2, end = y(v), dir = end <= y0 ? 1 : -1;   // up, or down for a loss
+        var r = Math.min(4, w / 2, Math.abs(y0 - end));   // rounded at the data end, square on the zero line
+        var d = "M" + x + "," + y0 + "V" + (end + dir * r) + "Q" + x + "," + end + " " + (x + r) + "," + end + "H" + (x + w - r) +
+          "Q" + (x + w) + "," + end + " " + (x + w) + "," + (end + dir * r) + "V" + y0 + "Z";
         svg.appendChild(s("path", { class: "ch-bar" + (i === best ? " ch-best" : ""), d: d }, [s("title", { text: dshort(days[i]) + ": " + fmt(v, m.money) })]));
       });
     } else {
@@ -678,7 +681,7 @@
   function csvCell(v) {
     if (typeof v === "number") return String(v);
     var t = String(v === null || v === undefined ? "" : v);
-    if (/^[=+\-@]/.test(t)) t = "'" + t;   // a spreadsheet must never read a cell as a formula
+    if (/^(\s*[=+\-@]|[\t\r])/.test(t)) t = "'" + t;   // a spreadsheet must never read a cell as a formula
     return /[",\r\n']/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
   }
   function statCsv(card, d, ms) {
@@ -703,15 +706,16 @@
   function screenStats() {
     var S = st.stats;
     var err = h("div", { class: "staterr" });
-    var cardSeg = h("div", { class: "seg cardpick", role: "tablist", "aria-label": "Card" });
+    var cardSeg = h("div", { class: "seg cardpick", role: "group", "aria-label": "Card" });
     CARDS.forEach(function (c) {
-      var b = h("button", { type: "button", class: S.card === c[0] ? "on" : "", "data-card": c[0], text: c[1] + " " + c[2].replace("Support ", "").replace("Medical ", "") });
+      var b = h("button", { type: "button", class: S.card === c[0] ? "on" : "", "data-card": c[0], "aria-pressed": S.card === c[0] ? "true" : "false", text: c[1] + " " + c[2].replace("Support ", "").replace("Medical ", "") });
       b.addEventListener("click", function () { S.card = c[0]; screenStats(); });
       cardSeg.appendChild(b);
     });
-    var presets = h("div", { class: "seg", role: "tablist", "aria-label": "Period" });
+    var presets = h("div", { class: "seg", role: "group", "aria-label": "Period" });
     [["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["all", "Overall"]].forEach(function (p) {
-      var b = h("button", { type: "button", class: S.mode === "period" && S.period === p[0] ? "on" : "", text: p[1] });
+      var on = S.mode === "period" && S.period === p[0];
+      var b = h("button", { type: "button", class: on ? "on" : "", "aria-pressed": on ? "true" : "false", text: p[1] });
       b.addEventListener("click", function () { S.mode = "period"; S.period = p[0]; screenStats(); });
       presets.appendChild(b);
     });
@@ -783,7 +787,7 @@
     // the chart: one metric at a time
     var key = S.metric[card] || DEFAULT_METRIC[card];
     var cur = ms.filter(function (x) { return x.key === key; })[0] || ms[0];
-    var chips = h("div", { class: "chips mchips", role: "tablist", "aria-label": "Metric" });
+    var chips = h("div", { class: "chips mchips", role: "group", "aria-label": "Metric" });
     ms.forEach(function (m) {
       var b = h("button", { type: "button", class: (m.key === cur.key ? "on" : "") + (m.extra ? " extra" : ""), "aria-pressed": m.key === cur.key ? "true" : "false", text: m.label });
       b.addEventListener("click", function () { S.metric[card] = m.key; body.textContent = ""; renderStats(body, card, d); });

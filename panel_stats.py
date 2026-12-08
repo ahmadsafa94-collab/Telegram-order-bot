@@ -81,6 +81,7 @@ def sale_rows(S, first: date, last: date) -> list:
         out.append({"day": day, "items": items, "total": float(total or 0),
                     "snapshot": snapshot if isinstance(snapshot, dict) else {},
                     "method": method or "Unknown", "source": source or "",
+                    "by_coworker": bool(cw_id),   # placed by a coworker from their own Telegram account
                     "coworker": bool(cw_id) or (bool((admin_cw or "").strip()) and (admin_cw or "").strip() != "Me"),
                     "user_id": user_id if isinstance(user_id, int) else 0})
     return out
@@ -99,10 +100,12 @@ def first_sale_day(S):
 
 
 def _first_purchase_days(S) -> dict:
-    """{user id: local day of their first-ever paid sale} (customers only: user_id > 0)."""
+    """{user id: local day of their first-ever paid sale} (customers only: user_id > 0; a coworker's own orders, made
+    with their Telegram id, are not a customer's)."""
     conn = sqlite3.connect(S.DB_PATH, timeout=5)
     try:
         rows = conn.execute(f"SELECT user_id, MIN({SALE_WHEN}) FROM orders WHERE {sale_filter(S)} AND user_id > 0 "
+                            "AND coworker_id IS NULL "
                             "GROUP BY user_id").fetchall()
     finally:
         conn.close()
@@ -195,7 +198,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
         b[2] += r["total"]
         b[3] += r["total"] - cost
         uid = r["user_id"]
-        if uid > 0:
+        if uid > 0 and not r["by_coworker"]:
             if firsts.get(uid) == r["day"]:
                 new_by_day[i].add(uid)
             else:
