@@ -129,7 +129,7 @@ UNDO_SECONDS = 10 * 60
 _EDIT_LOCK = asyncio.Lock()
 _TASKS: set = set()
 EDIT_EVENTS = ("shop_edit_price", "shop_edit_title", "shop_edit_cost", "shop_edit_removed", "shop_edit_stock",
-               "shop_edit_add")
+               "shop_edit_add", "shop_edit_cw_price", "shop_edit_cw_default")
 
 
 def _row(item_id: str):
@@ -151,8 +151,8 @@ def _num_or_none(v, data: dict):
     """A JSON number rounded to cents, or None; anything else is a 400 that frees the idem (review L4)."""
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
-        _bad(data, "Invalid request.")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not -10000 <= v <= 10000:
+        _bad(data, "Invalid request.")   # prices and costs are ≤ 10000; a huge JSON integer would overflow float()
     return round(float(v), 2)
 
 
@@ -425,6 +425,8 @@ def _revert_body(event: str, d: dict):
         if event == "shop_edit_stock" and d["item"] in s.MENU:
             return {"route": "shop/edit/stock", "body": {"item_id": d["item"], "out": not d["out"],
                                                          "expect": s.db_is_out_of_stock(d["item"])}}
+        if event in ("shop_edit_cw_price", "shop_edit_cw_default"):
+            return _cw_revert_body(event, d)
         if event == "shop_edit_add" and d["item"] in s.MENU:
             return {"route": "shop/edit/removed", "body": {"item_ids": [d["item"]], "removed": True, "expect": {
                 d["item"]: bool(s.ITEM_OVERRIDES.get(d["item"], (None, None, None, False))[3])}}}
@@ -450,6 +452,8 @@ def _history_text(event: str, d: dict) -> str:
         return f"{_name(d.get('item', ''))}: {'out of stock' if d.get('out') else 'available'}"
     if event == "shop_edit_add":
         return f"Added {_name(d.get('item', ''))} at {_m(d.get('price'))}"
+    if event in ("shop_edit_cw_price", "shop_edit_cw_default"):
+        return _cw_history_text(event, d)
     return event
 
 
@@ -467,6 +471,186 @@ async def api_edit_history(request, sess):
         out.append({"id": r["id"], "at": r["at"], "event": r["event"], "text": _history_text(r["event"], d),
                     "revert": _revert_body(r["event"], d)})
     return _j({"ok": True, "items": out})
+
+
+# --- 👥 Coworker prices (owner, 9 Dec 2026: "Add the option to add coworkers prices as well") ---------------------------
+# The Mini App's Coworkers → 💲 Prices in the panel: a coworker's own price per subscription (★, beats their default) and
+# their default (the % discount, the "% off after cost" of the All Subscriptions tab). The same cores as the Mini App
+# (bot.py "Coworker price cores"); each write: the switch `coworker` + a fresh check + idem + 30 a minute (_shop_action) +
+# `expect` (409 changed) under the editor's lock, audited (shop_edit_cw_price / shop_edit_cw_default), `undo` in the
+# answer and in History. No Telegram note (the Mini App sends none).
+
+def _cw_id(data: dict):
+    """The coworker id of a POST (a whole number, never a bool), else a 400 that frees the idem."""
+    v = data.get("coworker")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 < v < 2 ** 62:
+        _bad(data, "Invalid request.")
+    return v
+
+
+def _cw_label(cid) -> str:
+    cw = S().db_get_coworker(cid) if isinstance(cid, int) else None
+    return cw[1] if cw else f"coworker #{cid}"
+
+
+def _cw_own(cid: int, item_id: str):
+    v = S().db_get_coworker_price_overrides(cid).get(item_id)
+    return None if v is None else round(float(v), 2)
+
+
+def _cw_default_now(cid: int) -> dict:
+    s = S()
+    cw = s.db_get_coworker(cid)
+    return {"pct": None if cw is None or cw[3] is None else float(cw[3]), "cost_pct": s.db_get_coworker_cost_pct(cid)}
+
+
+def _cw_item(cw, item_id: str) -> dict:
+    for it in S().coworker_prices_view(cw)["items"]:
+        if it["id"] == item_id:
+            return it
+    return None
+
+
+def _cw_pct_text(field: str, v) -> str:
+    if field == "cost_pct":
+        return "plain %" if v is None else f"{float(v):g}% off after cost"
+    return "–" if v is None else f"{float(v):g}%"
+
+
+def can_cw() -> bool:
+    return "coworker" in ap.shop_actions_on()
+
+
+@route("shop/cw/list", "GET")
+async def api_cw_list(request, sess):
+    """The coworker picker: name, login name, default (% / % off after cost) and how many own prices each has."""
+    s = S()
+    out = []
+    for cw in s.db_list_coworkers()[:200]:
+        cid = cw[0]
+        out.append({"id": cid, "name": cw[1], "username": cw[2], "pct": cw[3], "cost_pct": s.db_get_coworker_cost_pct(cid),
+                    "own": len(s.db_get_coworker_price_overrides(cid))})
+    return _j({"ok": True, "coworkers": out, "can": {"cw": can_cw()}})
+
+
+@route("shop/cw/prices", "GET")
+async def api_cw_prices(request, sess):
+    """?id=<coworker>: the Mini App's 💲 Prices list (coworker_prices_view): retail, cost, default, what they pay, ★ own."""
+    s = S()
+    if not s._web_rate(f"apanel:cwprices:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    cid = ap._q_id(request)
+    cw = s.db_get_coworker(cid)
+    if not cw:
+        raise PanelError(404, "That coworker no longer exists.", "not_found")
+    return _j({"ok": True, "id": cid, "username": cw[2], **s.coworker_prices_view(cw), "can": {"cw": can_cw()}})
+
+
+@route("shop/cw/price", "POST")
+async def api_cw_price(request, sess):
+    """{coworker, item_id, price|null, expect: the own price the page showed or null}: set or remove an own price."""
+    data, replay = await ap._shop_action(request, sess, "coworker", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    cid = _cw_id(data)
+    item_id = data.get("item_id")
+    price, error = s.coworker_item_price_clean(item_id, data.get("price"))
+    if error:
+        _bad(data, error)
+    expect = _num_or_none(data.get("expect"), data)
+    async with _EDIT_LOCK:
+        cw = s.db_get_coworker(cid)
+        if not cw:
+            ap._idem_drop(data)
+            raise PanelError(404, "That coworker no longer exists.", "not_found")
+        cur = _cw_own(cid, item_id)
+        if cur != expect:
+            return _changed(data, None, {"item": _cw_item(cw, item_id)})
+        res = s.coworker_set_item_price_core(cw, item_id, price)
+    audit("shop_edit_cw_price", request, sess, {"coworker": cid, "name": cw[1][:60], "item": item_id, "from": cur,
+                                                "to": price})
+    undo = {"route": "shop/cw/price", "body": {"coworker": cid, "item_id": item_id, "price": cur, "expect": price}}
+    what = f"{cw[1]} · {_name(item_id)}"
+    note = (f"{what}: own price {_m(price)}" if price is not None else f"{what}: back to the default {_m(res['default'])}")
+    return _ok(data, {"item": _cw_item(cw, item_id), "result": res, "undo": undo,
+                      "note": note + ". Their next order uses it."})
+
+
+@route("shop/cw/default", "POST")
+async def api_cw_default(request, sess):
+    """{coworker, field: pct|cost_pct, value, expect}: the coworker's % discount (0 < % ≤ 100) or the '% off after cost'
+    of the All Subscriptions tab (0–100; null = back to the plain %). Own prices are unaffected."""
+    data, replay = await ap._shop_action(request, sess, "coworker", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    cid = _cw_id(data)
+    field, value = data.get("field"), data.get("value")
+    if field == "pct":
+        if isinstance(value, str):
+            _bad(data, "Invalid request.")
+        value = s._clean_pct(value)
+        if value is None:
+            _bad(data, "The percentage must be a number between 1 and 100.")
+    elif field == "cost_pct":
+        if isinstance(value, str):
+            _bad(data, "Invalid request.")
+        value, error = s.coworker_cost_pct_clean(value)
+        if error:
+            _bad(data, error)
+    else:
+        _bad(data, "Invalid request.")
+    expect = data.get("expect")
+    if expect is not None and (isinstance(expect, bool) or not isinstance(expect, (int, float)) or not 0 <= expect <= 100):
+        _bad(data, "Invalid request.")   # a percentage (also refuses NaN and a huge integer before float())
+    async with _EDIT_LOCK:
+        if not s.db_get_coworker(cid):
+            ap._idem_drop(data)
+            raise PanelError(404, "That coworker no longer exists.", "not_found")
+        cur = _cw_default_now(cid)[field]
+        if (None if cur is None else round(float(cur), 4)) != (None if expect is None else round(float(expect), 4)):
+            return _changed(data, None, {"default": _cw_default_now(cid)})
+        if field == "pct":
+            s.db_set_coworker_discount_pct(cid, value)
+        else:
+            s.db_set_coworker_cost_pct(cid, value)
+        cw = s.db_get_coworker(cid)
+    audit("shop_edit_cw_default", request, sess, {"coworker": cid, "name": cw[1][:60], "field": field, "from": cur,
+                                                  "to": value})
+    undo = None if field == "pct" and cur is None else \
+        {"route": "shop/cw/default", "body": {"coworker": cid, "field": field, "value": cur, "expect": value}}
+    label = "Discount" if field == "pct" else "All Subscriptions tab"
+    return _ok(data, {"default": _cw_default_now(cid), "undo": undo,
+                      "note": f"{cw[1]} · {label}: {_cw_pct_text(field, cur)} → {_cw_pct_text(field, value)}. "
+                              "Own prices ★ stay; everything else follows from their next order."})
+
+
+def _cw_revert_body(event: str, d: dict):
+    s = S()
+    cid = d["coworker"]
+    if not can_cw() or not isinstance(cid, int) or not s.db_get_coworker(cid):   # switched off: no Revert offered
+        return None
+    if event == "shop_edit_cw_price":
+        if d["item"] not in s.MENU:
+            return None
+        return {"route": "shop/cw/price", "body": {"coworker": cid, "item_id": d["item"], "price": d["from"],
+                                                   "expect": _cw_own(cid, d["item"])}}
+    if d["field"] not in ("pct", "cost_pct") or (d["field"] == "pct" and d["from"] is None):
+        return None
+    return {"route": "shop/cw/default", "body": {"coworker": cid, "field": d["field"], "value": d["from"],
+                                                 "expect": _cw_default_now(cid)[d["field"]]}}
+
+
+def _cw_history_text(event: str, d: dict) -> str:
+    who = d.get("name") or _cw_label(d.get("coworker"))   # the name at the time: still readable after a delete
+    if event == "shop_edit_cw_price":
+        f, t = d.get("from"), d.get("to")
+        return (f"Coworker {who} · {_name(d.get('item', ''))}: {'default' if f is None else _m(f)} → "
+                f"{'default' if t is None else _m(t)}")
+    field = d.get("field", "")
+    label = "discount" if field == "pct" else "All Subscriptions tab"
+    return f"Coworker {who} · {label}: {_cw_pct_text(field, d.get('from'))} → {_cw_pct_text(field, d.get('to'))}"
 
 
 # --- S3: the preview (the real page, view only) -------------------------------------------------------------------

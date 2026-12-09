@@ -54,6 +54,12 @@ S = None   # the shop module (bot.py), set by install(); the panel calls its fun
 
 COOKIE = "__Host-ma_admin"
 OAUTH_COOKIE = "__Host-ma_admin_oauth"
+TRUST_COOKIE = "__Host-ma_trust"      # a trusted device (owner, 9 Dec 2026): passkey-only sign-in, longer sessions
+TRUST_SECONDS = 30 * 86400            # a trust lasts 30 days from its last use (sliding) ...
+TRUST_MAX_SECONDS = 180 * 86400       # ... but never more than 180 days from when it was made
+TRUST_MAX_DEVICES = 5                 # the oldest trusted device is dropped when a sixth is added
+TRUSTED_IDLE_SECONDS = 7 * 86400      # a session on a trusted device: 7 days idle ...
+TRUSTED_ABSOLUTE_SECONDS = 30 * 86400  # ... 30 days absolute (others keep IDLE_SECONDS / ABSOLUTE_SECONDS)
 IDLE_SECONDS = 30 * 60
 ABSOLUTE_SECONDS = 12 * 3600
 TG_STAGE_SECONDS = 10 * 60          # Telegram done, second factor pending
@@ -76,7 +82,9 @@ PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which p
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
            "mark.svg": "image/svg+xml", "shop.js": "text/javascript; charset=utf-8",
-           "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8", "tabs.js": "text/javascript; charset=utf-8"}
+           "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8",
+           "sheet.js": "text/javascript; charset=utf-8", "cwprices.js": "text/javascript; charset=utf-8",
+           "tabs.js": "text/javascript; charset=utf-8"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L
@@ -180,7 +188,25 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     ip TEXT,
     revoked_at REAL,
     revoked_why TEXT,
-    grace_until REAL                  -- ended by "🚫 Not me": until then it may only switch the lock ON (R2)
+    grace_until REAL,                 -- ended by "🚫 Not me": until then it may only switch the lock ON (R2)
+    trust_id INTEGER,                 -- the trusted device it runs on (admin_trusted_devices.id), if any
+    full_at REAL,                     -- when it became a full session
+    stepup_method TEXT                -- the factor of its last check (passkey / authenticator / …)
+);
+CREATE TABLE IF NOT EXISTS admin_trusted_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT UNIQUE NOT NULL,  -- SHA-256 of the __Host-ma_trust cookie (never the value)
+    tg_id INTEGER NOT NULL,
+    label TEXT,
+    device TEXT,
+    ua_hash TEXT,                     -- bound to the User-Agent, as sessions are
+    ip TEXT,
+    created_session INTEGER,
+    created_at REAL NOT NULL,
+    last_used REAL,
+    expires_at REAL NOT NULL,         -- slides to last use + 30 days, capped at created_at + 180 days
+    revoked_at REAL,
+    revoked_why TEXT
 );
 CREATE TABLE IF NOT EXISTS admin_passkeys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -289,7 +315,7 @@ CREATE TABLE IF NOT EXISTS panel_previews (   -- G11: the Shop tab's previews (o
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews")
+                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews", "admin_trusted_devices")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -351,6 +377,9 @@ def _db():
         for table, col, kind in (("admin_passkeys", "created_session", "INTEGER"),
                                  ("admin_totp", "created_session", "INTEGER"),
                                  ("admin_sessions", "grace_until", "REAL"),
+                                 ("admin_sessions", "trust_id", "INTEGER"),
+                                 ("admin_sessions", "full_at", "REAL"),
+                                 ("admin_sessions", "stepup_method", "TEXT"),
                                  ("panel_inbox", "cb", "TEXT"),   # cb: the Telegram buttons' callback data (phase 1c)
                                  ("panel_previews", "sample_json", "TEXT")):   # 🧪 the preview's sample orders
             if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
@@ -426,6 +455,8 @@ def _prune() -> None:
     _x("DELETE FROM admin_challenges WHERE expires_at < ?", (time.time() - 86400,))
     _x("DELETE FROM admin_sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?",
        (cutoff, cutoff))
+    _x("DELETE FROM admin_trusted_devices WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?",
+       (cutoff, cutoff))
     _x("DELETE FROM admin_audit WHERE at < ?", ((datetime.utcnow() - timedelta(days=400)).isoformat(),))
     _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
     _x("DELETE FROM panel_commands WHERE created_at < ?", (time.time() - 7 * 86400,))
@@ -476,6 +507,12 @@ def _ua_hash(request) -> str:
     return _hash(request.headers.get("User-Agent", ""), "ua:")[:32]
 
 
+def _ua_family_hash(request) -> str:
+    """A trusted device is bound to the OS and browser family only (e.g. "iPhone · Safari", no versions), so a browser
+    update doesn't silently drop the trust; sessions keep their exact User-Agent binding."""
+    return _hash(_device(request.headers.get("User-Agent", "")), "uafam:")[:32]
+
+
 def _ip(request) -> str:
     return S._web_mask_ip(S._web_client_ip(request))
 
@@ -489,7 +526,7 @@ def _bot(request=None):
     return bot or S._WEB_BOT.get("bot")
 
 
-def _tell_owner(request, text: str, notme_session: int = None) -> None:
+def _tell_owner(request, text: str, notme_session: int = None, notme_seconds: float = None) -> None:
     """A message to ADMIN_CHAT_ID from this bot, fire and forget (never blocks or fails a panel request).
     notme_session: a "🚫 Not me" button that signs out THAT sign-in only, works once (security review H2)."""
     bot = _bot(request)
@@ -502,7 +539,7 @@ def _tell_owner(request, text: str, notme_session: int = None) -> None:
             nonce = secrets.token_urlsafe(12)
             now = time.time()
             _x("INSERT INTO admin_challenges (session_id, kind, value, created_at, expires_at) VALUES (?, 'notme', ?, ?, ?)",
-               (notme_session, _hash(nonce, "notme:"), now, now + ABSOLUTE_SECONDS + 3600))
+               (notme_session, _hash(nonce, "notme:"), now, now + (notme_seconds or ABSOLUTE_SECONDS) + 3600))
             markup = InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Not me: sign out this sign-in",
                                                                  callback_data=f"apanel:nm:{notme_session}:{nonce}")]])
         except Exception:
@@ -590,9 +627,15 @@ async def tg_notme_callback(update, context):
         await q.answer("This button no longer works.", show_alert=True)
         raise ApplicationHandlerStop
     sid = int(m.group(1))
+    srow = _q("SELECT trust_id FROM admin_sessions WHERE id = ?", (sid,), one=True)
     n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'not me (Telegram)', grace_until = ? WHERE id = ? "
            "AND revoked_at IS NULL", (time.time(), time.time() + NOT_ME_GRACE_SECONDS, sid))
-    audit("notme_from_telegram", detail={"session": sid, "ended": n})
+    trust_n = 0
+    if n == 1:   # only when it ended a live sign-in: an old button in the chat can't strip trust from an idle device
+        trust_n = _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = 'not me (Telegram)' WHERE "
+                     "revoked_at IS NULL AND (id = ? OR created_session = ?)",
+                     (time.time(), (srow or {}).get("trust_id") or -1, sid))
+    audit("notme_from_telegram", detail={"session": sid, "ended": n, "trust_removed": trust_n})
     await q.answer("That sign-in is signed out." if n else "That sign-in had already ended.", show_alert=True)
     try:
         await q.edit_message_reply_markup(reply_markup=None)
@@ -781,14 +824,90 @@ def _csrf(raw: str) -> str:
     return _hash(raw, "csrf:")[:40]
 
 
-def _set_cookie(resp, raw: str) -> None:
-    resp.set_cookie(COOKIE, raw, path="/", secure=True, httponly=True, samesite="Strict")
+def _set_cookie(resp, raw: str, max_age: float = None) -> None:
+    """The session cookie: a browser-session cookie (no Max-Age), except on a trusted device (Max-Age = what is left)."""
+    kw = {"max_age": max(1, int(max_age))} if max_age else {}
+    resp.set_cookie(COOKIE, raw, path="/", secure=True, httponly=True, samesite="Strict", **kw)
 
 
 def _drop_cookie(resp, name: str = COOKIE) -> None:
     """An expired copy with the same attributes (a __Host- cookie is only replaced by a Secure one)."""
     resp.set_cookie(name, "", path="/", secure=True, httponly=True, max_age=0,
-                    samesite="Strict" if name == COOKIE else "Lax")
+                    samesite="Lax" if name == OAUTH_COOKIE else "Strict")
+
+
+# --- trusted devices (owner, 9 Dec 2026) ------------------------------------------------------------------------------
+# A device the owner trusted (with a fresh PASSKEY check) carries __Host-ma_trust (30 days, sliding, ≤ 180 days). On it
+# the login page offers "Sign in with passkey" alone (no Telegram, never the authenticator or a recovery code), and its
+# sessions last 7 days idle / 30 days. Only the cookie's SHA-256 is stored; bound to the User-Agent like a session.
+
+def _trust_hash(raw: str) -> str:
+    return _hash(raw, "trust:")
+
+
+def _set_trust_cookie(resp, raw: str, max_age: float) -> None:
+    resp.set_cookie(TRUST_COOKIE, raw, path="/", secure=True, httponly=True, samesite="Strict",
+                    max_age=max(1, int(max_age)))
+
+
+def _trust(request):
+    """The live trust record behind this browser's __Host-ma_trust cookie, or None. A missing, forged, expired,
+    revoked or other-browser cookie is simply no trust (the normal login), never an error."""
+    raw = request.cookies.get(TRUST_COOKIE, "")
+    if not isinstance(raw, str) or not _TOKEN_RE.fullmatch(raw):
+        return None
+    row = _q("SELECT * FROM admin_trusted_devices WHERE token_hash = ?", (_trust_hash(raw),), one=True)
+    now = time.time()
+    if row is None or row["revoked_at"] is not None or now >= row["expires_at"] \
+            or now >= row["created_at"] + TRUST_MAX_SECONDS or not _admin_id() or row["tg_id"] != _admin_id() \
+            or not hmac.compare_digest(row["ua_hash"] or "", _ua_family_hash(request)):
+        return None
+    row["raw"] = raw
+    return row
+
+
+def _trust_revoke(why: str, trust_id: int = None) -> int:
+    """Ends one trusted device (trust_id) or all of them."""
+    if trust_id is None:
+        return _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = ? WHERE revoked_at IS NULL",
+                  (time.time(), why[:40]))
+    return _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = ? WHERE id = ? AND revoked_at IS NULL",
+              (time.time(), why[:40], trust_id))
+
+
+def _trusted_list(current_id: int = None) -> list:
+    now = time.time()
+    rows = _q("SELECT id, label, device, ip, created_at, last_used, expires_at FROM admin_trusted_devices WHERE "
+              "revoked_at IS NULL AND expires_at > ? AND created_at > ? ORDER BY created_at DESC",
+              (now, now - TRUST_MAX_SECONDS))
+    return [{**r, "current": r["id"] == current_id} for r in rows]
+
+
+def _passkey_factor(sess: dict) -> bool:
+    return (sess.get("factor") or "") in ("passkey", "passkey_trusted")
+
+
+def _trust_slide(trust: dict, now: float = None) -> float:
+    """The trust's new end: 30 days from now, never past created_at + 180 days. Written; returns it."""
+    now = now or time.time()
+    expires = min(now + TRUST_SECONDS, trust["created_at"] + TRUST_MAX_SECONDS)
+    _x("UPDATE admin_trusted_devices SET expires_at = ? WHERE id = ?", (expires, trust["id"]))
+    trust["expires_at"] = expires
+    return expires
+
+
+def _trust_attach(sess: dict, trust: dict) -> None:
+    """The session runs on a trusted device: the longer limits (TRUSTED_*), counted from when it became full."""
+    if not _passkey_factor(sess):   # the long limits only for a session that signed in with a passkey
+        return
+    exp = (sess.get("full_at") or sess.get("created_at") or time.time()) + TRUSTED_ABSOLUTE_SECONDS
+    _x("UPDATE admin_sessions SET trust_id = ?, expires_at = ? WHERE id = ?", (trust["id"], exp, sess["id"]))
+    sess.update(trust_id=trust["id"], expires_at=exp, trusted=True)
+
+
+def _session_cookie_age(sess: dict):
+    """Max-Age for the session cookie: what is left on a trusted device, None (browser session) otherwise."""
+    return max(1, sess["expires_at"] - time.time()) if sess.get("trusted") else None
 
 
 def _new_session(request, tg_id: int, stage: str, seconds: float, mode: str = None, factor: str = None) -> str:
@@ -819,12 +938,19 @@ def _session(request):
         return None
     if row is None:
         return None
+    # a session on a trusted device (its trust still live, and this browser still carrying it) gets the longer limits;
+    # once the trust is gone it falls back to the normal ones (30 min idle, 12 h from when it became full)
+    trust = _trust(request) if row["stage"] == "full" and row.get("trust_id") else None
+    trusted = trust is not None and trust["id"] == row["trust_id"] and _passkey_factor(row)
+    limit = row["expires_at"]
+    if row.get("trust_id") and not trusted:
+        limit = min(limit, (row.get("full_at") or row["created_at"]) + ABSOLUTE_SECONDS)
     why = ""
     if row["tg_id"] != _admin_id() or not _admin_id():
         why = "not the admin"
-    elif now >= row["expires_at"]:
+    elif now >= limit:
         why = "expired"
-    elif row["stage"] == "full" and now - row["last_seen"] > IDLE_SECONDS:
+    elif row["stage"] == "full" and now - row["last_seen"] > (TRUSTED_IDLE_SECONDS if trusted else IDLE_SECONDS):
         why = "idle"
     elif not hmac.compare_digest(row["ua_hash"] or "", _ua_hash(request)):
         why = "other browser"
@@ -834,7 +960,10 @@ def _session(request):
         return None
     if now - row["last_seen"] > 15:
         _x("UPDATE admin_sessions SET last_seen = ? WHERE id = ?", (now, row["id"]))
-    row["raw"] = raw
+    row["raw"], row["trusted"] = raw, trusted
+    if trusted and not why:   # daily use keeps the device trusted: slide its end (at most once a day) + a new cookie
+        if min(now + TRUST_SECONDS, trust["created_at"] + TRUST_MAX_SECONDS) - trust["expires_at"] > 86400:
+            row["trust_cookie"] = (trust["raw"], _trust_slide(trust, now) - now)
     return row
 
 
@@ -850,10 +979,16 @@ def _rotate(request, sess: dict, stage: str, seconds: float, **fields) -> str:
 
 def _sessions_list(current_id: int) -> list:
     now = time.time()
-    rows = _q("SELECT id, device, ip, created_at, last_seen, factor FROM admin_sessions WHERE stage = 'full' AND "
-              "revoked_at IS NULL AND expires_at > ? AND last_seen > ? ORDER BY last_seen DESC",
-              (now, now - IDLE_SECONDS))
-    return [{**r, "current": r["id"] == current_id} for r in rows]
+    rows = _q("SELECT id, device, ip, created_at, last_seen, factor, trust_id FROM admin_sessions WHERE stage = 'full' "
+              "AND revoked_at IS NULL AND expires_at > ? AND last_seen > ? ORDER BY last_seen DESC",
+              (now, now - TRUSTED_IDLE_SECONDS))
+    live = {t["id"] for t in _trusted_list()}
+    out = []
+    for r in rows:
+        trusted = r.pop("trust_id") in live
+        if trusted or r["last_seen"] > now - IDLE_SECONDS:
+            out.append({**r, "trusted": trusted, "current": r["id"] == current_id})
+    return out
 
 
 # --- factors --------------------------------------------------------------------------------------------------------
@@ -1049,7 +1184,9 @@ def _wa_register(sess, credential, label: str) -> None:
         raise PanelError(409, "This passkey is already added.", "duplicate")
 
 
-def _wa_auth_options(sess) -> dict:
+def _wa_auth_options(sess, trust_id: int = None) -> dict:
+    """Assertion options for any enrolled passkey (user verification required). trust_id: the passkey-only sign-in on
+    a trusted device (no session yet): the challenge is kept for that trust record instead of a session."""
     import webauthn
     from webauthn.helpers import options_to_json, bytes_to_base64url, base64url_to_bytes
     from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
@@ -1059,14 +1196,32 @@ def _wa_auth_options(sess) -> dict:
         raise PanelError(400, "No passkey is set up.", "none")
     opts = webauthn.generate_authentication_options(rp_id=rp_id(), allow_credentials=creds, timeout=120000,
                                                     user_verification=UserVerificationRequirement.REQUIRED)
-    _challenge_put(sess, "wa_auth", bytes_to_base64url(opts.challenge))
+    if trust_id is None:
+        _challenge_put(sess, "wa_auth", bytes_to_base64url(opts.challenge))
+    else:
+        now = time.time()
+        _x("UPDATE admin_challenges SET used_at = ? WHERE session_id IS NULL AND kind = 'wa_trust' AND payload = ? AND "
+           "used_at IS NULL", (now, json.dumps({"t": trust_id})))
+        _x("INSERT INTO admin_challenges (session_id, kind, value, payload, created_at, expires_at) VALUES "
+           "(NULL, 'wa_trust', ?, ?, ?, ?)", (bytes_to_base64url(opts.challenge), json.dumps({"t": trust_id}), now,
+                                              now + CHALLENGE_SECONDS))
     return json.loads(options_to_json(opts))
 
 
-def _wa_authenticate(sess, credential) -> dict:
+def _trust_challenge_take(trust_id: int):
+    row = _q("SELECT * FROM admin_challenges WHERE session_id IS NULL AND kind = 'wa_trust' AND payload = ? AND "
+             "used_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1", (json.dumps({"t": trust_id}), time.time()),
+             one=True)
+    if row is None or _x("UPDATE admin_challenges SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                         (time.time(), row["id"])) != 1:
+        return None
+    return row
+
+
+def _wa_authenticate(sess, credential, trust_id: int = None) -> dict:
     import webauthn
     from webauthn.helpers import base64url_to_bytes
-    ch = _challenge_take(sess, "wa_auth")
+    ch = _challenge_take(sess, "wa_auth") if trust_id is None else _trust_challenge_take(trust_id)
     if ch is None:
         raise PanelError(400, "That took too long. Try again.", "expired")
     cid = credential.get("id") if isinstance(credential, dict) else None
@@ -1154,6 +1309,9 @@ async def http_api(request):
         mark_from_owner(True)
     try:
         out = await fn(request, sess)
+        if sess is not None and sess.get("trust_cookie") and hasattr(out, "set_cookie") \
+                and not any(c == TRUST_COOKIE for c in getattr(out, "cookies", {})):
+            _set_trust_cookie(out, *sess["trust_cookie"])
     except PanelError as e:
         out = _j({"ok": False, "error": e.message, "code": e.code}, e.status)
     except web.HTTPException:
@@ -1177,7 +1335,9 @@ async def api_state(request, _):
     sess = _session(request)
     cfg = _tg_cfg()
     if sess is None:
-        return _j({"ok": True, "stage": "login", "telegram": bool(cfg["client_id"] and cfg["secret"])})
+        trusted = _trust(request) is not None and bool(_factors()["passkeys"])
+        return _j({"ok": True, "stage": "login", "telegram": bool(cfg["client_id"] and cfg["secret"]),
+                   "trusted_device": trusted})
     out = {"ok": True, "csrf": _csrf(sess["raw"]), "device": sess["device"]}
     if sess.get("grace"):
         f = _factors()
@@ -1192,8 +1352,12 @@ async def api_state(request, _):
         out.update(stage="enroll", mode=sess["mode"], factors=_factors(), added=bool(sess["added_factor"]))
     else:
         out.update(stage="ready", locked=tg_admin_locked(), expires_at=sess["expires_at"],
-                   idle_seconds=IDLE_SECONDS)
-    return _j(out)
+                   idle_seconds=TRUSTED_IDLE_SECONDS if sess.get("trusted") else IDLE_SECONDS,
+                   trusted_device=_trust(request) is not None, long_session=bool(sess.get("trusted")))
+    resp = _j(out)
+    if sess.get("trust_cookie"):   # the trust slid (daily use): its cookie too
+        _set_trust_cookie(resp, *sess["trust_cookie"])
+    return resp
 
 
 @route("login/start", "POST", ())
@@ -1217,6 +1381,65 @@ async def api_login_start(request, _):
     resp = _j({"ok": True, "url": url})
     # Lax: it must come back on Telegram's top-level redirect to the callback
     resp.set_cookie(OAUTH_COOKIE, state, path="/", secure=True, httponly=True, samesite="Lax", max_age=OAUTH_SECONDS)
+    return resp
+
+
+@route("login/passkey/options", "POST", ())
+async def api_login_passkey_options(request, _):
+    """The passkey-only sign-in, only on a trusted device (its __Host-ma_trust cookie, this User-Agent) and only while
+    at least one passkey exists. Rate-limited like the Telegram login start."""
+    trust = _trust(request)
+    if trust is None:   # under the anonymous limit only; no audit row when there is no cookie at all
+        if request.cookies.get(TRUST_COOKIE):
+            audit("trusted_login_refused", request, None, {"why": "no trusted device"}, "refused")
+        raise PanelError(403, "This device isn't trusted. Log in with Telegram.", "not_trusted")
+    if not S._web_rate(f"apanel:tlogin:{trust['id']}", 10, 3600):   # per trusted device: others can't use it up
+        audit("login_rate_limited", request, None, {"path": "trusted", "trust": trust["id"]}, "refused")
+        raise PanelError(429, "Too many sign-in attempts. Try again later.", "busy")
+    audit("login_start", request, None, {"via": "trusted device", "trust": trust["id"]})
+    return _j({"ok": True, "options": _wa_auth_options(None, trust_id=trust["id"])})
+
+
+@route("login/passkey/verify", "POST", ())
+async def api_login_passkey_verify(request, _):
+    trust = _trust(request)
+    if trust is None:
+        audit("trusted_login_refused", request, None, {"why": "no trusted device"}, "refused")
+        raise PanelError(403, "This device isn't trusted. Log in with Telegram.", "not_trusted")
+    data = await _body(request)
+    try:
+        _wa_authenticate(None, data.get("credential"), trust_id=trust["id"])
+    except PanelError as e:
+        audit("second_factor_failed", request, None, {"method": "passkey_trusted", "why": e.code}, "refused")
+        raise
+    again = _trust(request)   # revoked while the passkey prompt was open?
+    if again is None or again["id"] != trust["id"]:
+        audit("trusted_login_refused", request, None, {"why": "trust ended during sign-in"}, "refused")
+        raise PanelError(403, "This device isn't trusted any more. Log in with Telegram.", "not_trusted")
+    now = time.time()
+    old = request.cookies.get(COOKIE, "")   # an earlier sign-in step in this browser ends here
+    if isinstance(old, str) and _TOKEN_RE.fullmatch(old):
+        _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'replaced' WHERE token_hash = ? AND revoked_at IS NULL",
+           (now, _hash(old)))
+    raw = _new_session(request, _admin_id(), "full", TRUSTED_ABSOLUTE_SECONDS, factor="passkey_trusted")
+    sess = _q("SELECT * FROM admin_sessions WHERE token_hash = ?", (_hash(raw),), one=True)
+    _x("UPDATE admin_sessions SET full_at = ?, stepup_at = ?, stepup_method = 'passkey', trust_id = ? WHERE id = ?",
+       (now, now, trust["id"], sess["id"]))
+    expires = _trust_slide(trust, now)   # sliding, capped at 180 days
+    _x("UPDATE admin_trusted_devices SET last_used = ? WHERE id = ?", (now, trust["id"]))
+    audit("login_ok", request, sess, {"factor": "passkey_trusted", "trust": trust["id"]})
+    _tell_owner(request, f"🔐 Admin panel: new sign-in (passkey, trusted device) · "
+                         f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}.\nNot "
+                         "you? Tap below (it also removes this trusted device), then switch on 🔒 Lock Telegram admin "
+                         "from the panel.", notme_session=sess["id"], notme_seconds=TRUSTED_ABSOLUTE_SECONDS)
+    S._web_rate_cleanup()
+    try:
+        _prune()
+    except Exception:
+        logger.exception("panel: prune failed")
+    resp = _j({"ok": True, "stage": "ready", "csrf": _csrf(raw)})
+    _set_cookie(resp, raw, TRUSTED_ABSOLUTE_SECONDS)
+    _set_trust_cookie(resp, trust["raw"], expires - now)
     return resp
 
 
@@ -1290,23 +1513,29 @@ async def api_logout(request, sess):
 
 def _promote(request, sess, factor: str, extra: dict = None):
     """Second factor done: a full session with a new cookie, and the owner hears about the sign-in in Telegram."""
-    raw = _rotate(request, sess, "full", ABSOLUTE_SECONDS, factor=factor, stepup_at=time.time())
-    audit("login_ok", request, sess, {"factor": factor})
+    raw = _rotate(request, sess, "full", ABSOLUTE_SECONDS, factor=factor, stepup_at=time.time(),
+                  full_at=time.time(), stepup_method=factor)
+    trust = _trust(request)
+    if trust is not None:   # signed in the long way on a trusted device: its sessions get the longer limits too
+        _trust_attach(sess, trust)
+    audit("login_ok", request, sess, {"factor": factor, **({"trust": trust["id"]} if trust else {})})
     _tell_owner(request, f"🔐 Admin panel: new sign-in ({factor}) · {_device(request.headers.get('User-Agent', ''))} · "
                          f"{_when()} · network {_ip(request)}.\nNot you? Tap below, then switch on 🔒 Lock Telegram "
-                         "admin from the panel.", notme_session=sess["id"])
+                         "admin from the panel.", notme_session=sess["id"],
+                notme_seconds=TRUSTED_ABSOLUTE_SECONDS if sess.get("trusted") else None)
     S._web_rate_cleanup()
     try:
         _prune()
     except Exception:
         logger.exception("panel: prune failed")
-    resp = _j({"ok": True, "stage": "ready", "csrf": _csrf(raw), **(extra or {})})
-    _set_cookie(resp, raw)
+    offer = factor == "passkey" and trust is None   # the one-time "Trust this device?" after a passkey sign-in
+    resp = _j({"ok": True, "stage": "ready", "csrf": _csrf(raw), "offer_trust": offer, **(extra or {})})
+    _set_cookie(resp, raw, _session_cookie_age(sess))
     return resp
 
 
 def _stepped_up(request, sess, method: str):
-    _x("UPDATE admin_sessions SET stepup_at = ? WHERE id = ?", (time.time(), sess["id"]))
+    _x("UPDATE admin_sessions SET stepup_at = ?, stepup_method = ? WHERE id = ?", (time.time(), method, sess["id"]))
     audit("stepup_ok", request, sess, {"method": method})
     return _j({"ok": True, "stepup": True})
 
@@ -1534,7 +1763,15 @@ async def api_passkey_remove(request, sess):
         raise PanelError(409, "That's your only way in: add another passkey or the authenticator first.", "last")
     _x("DELETE FROM admin_passkeys WHERE id = ?", (pid,))
     audit("passkey_removed", request, sess, {"id": pid})
-    return _j({"ok": True, **_factors()})
+    t = _trust_revoke("passkey removed")   # a trusted device signs in with a passkey: every trust goes with one
+    if t:
+        audit("trust_removed", request, sess, {"all": True, "devices": t, "why": "passkey removed"})
+    resp = _j({"ok": True, **_factors()})
+    if t:
+        _drop_cookie(resp, TRUST_COOKIE)
+        if sess.get("trusted"):
+            _set_cookie(resp, sess["raw"])
+    return resp
 
 
 @route("enroll/totp/remove", "POST", ("full",))
@@ -1564,11 +1801,16 @@ async def api_enroll_finish(request, sess):
         revoke_all("reset", keep_id=sess["id"])
         _tell_owner(request, "♻️ Admin panel: RESET done. Every old passkey, authenticator and recovery code was removed "
                              "and every other session signed out. Remove ADMIN_PANEL_RESET from Railway.")
+    trust_n = _trust_revoke("re-enrolment (" + str(sess["mode"]) + ")")   # a reset / recovery / set-up clears every trust
+    if trust_n:
+        audit("trust_removed", request, sess, {"all": True, "devices": trust_n, "why": "enrolment"})
     if _reset_value():   # a reset value set during any set-up counts as used (M3)
         _meta_set(RESET_META, _hash(_reset_value(), "reset:"))
     codes = _new_recovery_codes()
     audit("recovery_codes_made", request, sess, {"mode": sess["mode"]})
-    return _promote(request, sess, sess["factor"] or "setup-code", {"recovery_codes": codes})
+    resp = _promote(request, sess, sess["factor"] or "setup-code", {"recovery_codes": codes})
+    _drop_cookie(resp, TRUST_COOKIE)
+    return resp
 
 
 @route("recovery/regenerate", "POST", ("full",))
@@ -1583,7 +1825,10 @@ async def api_recovery_regenerate(request, sess):
 
 @route("sessions", "GET")
 async def api_sessions(request, sess):
-    return _j({"ok": True, "sessions": _sessions_list(sess["id"])})
+    here = _trust(request)   # the trust this browser carries (its session may still have the normal limits)
+    return _j({"ok": True, "sessions": _sessions_list(sess["id"]), "trusted": _trusted_list(here["id"] if here else None),
+               "this_trusted": here is not None, "long_session": bool(sess.get("trusted")),
+               "max_trusted": TRUST_MAX_DEVICES})
 
 
 @route("sessions/revoke", "POST")
@@ -1591,9 +1836,11 @@ async def api_sessions_revoke(request, sess):
     data = await _body(request)
     if data.get("all") is True:
         n = revoke_all("signed out everywhere")
-        audit("revoke_all", request, sess, {"sessions": n})
+        t = _trust_revoke("signed out everywhere")   # every trusted device too
+        audit("revoke_all", request, sess, {"sessions": n, "trusted_devices": t})
         resp = _j({"ok": True, "signed_out": True})
         _drop_cookie(resp)
+        _drop_cookie(resp, TRUST_COOKIE)
         return resp
     sid = data.get("id")
     if not isinstance(sid, int) or isinstance(sid, bool):
@@ -1605,6 +1852,67 @@ async def api_sessions_revoke(request, sess):
     resp = _j({"ok": True, "signed_out": sid == sess["id"], "changed": n})
     if sid == sess["id"]:
         _drop_cookie(resp)
+    return resp
+
+
+@route("trust/add", "POST")
+async def api_trust_add(request, sess):
+    """Trust this device: needs a passkey check in the last STEPUP_SECONDS (an authenticator or recovery code isn't
+    enough). Sets __Host-ma_trust (30 days); at most TRUST_MAX_DEVICES, the oldest dropped."""
+    if sess.get("stepup_method") != "passkey" or time.time() - (sess["stepup_at"] or 0) > STEPUP_SECONDS:
+        raise PanelError(403, "Confirm it's you with your passkey first.", "stepup_passkey")
+    if not _factors()["passkeys"]:
+        raise PanelError(409, "Add a passkey first: a trusted device signs in with a passkey.", "no_passkey")
+    data = await _body(request)
+    label = re.sub(r"[\x00-\x1f\x7f<>]", "", str(data.get("label") or "")).strip()[:40] \
+        or _device(request.headers.get("User-Agent", ""))
+    old = _trust(request)
+    mine = _q("SELECT id FROM admin_trusted_devices WHERE created_session = ? AND revoked_at IS NULL AND id != ?",
+              (sess["id"], old["id"] if old else -1))
+    if mine:   # one trust per sign-in, unless it replaces the one this browser carries (🚫 Not me ends it whole)
+        raise PanelError(409, "This sign-in already trusted a device.", "already_trusted")
+    if old is not None:   # trusting it again replaces its record (and its cookie)
+        _trust_revoke("replaced", trust_id=old["id"])
+    raw = secrets.token_urlsafe(32)
+    now = time.time()
+    _x("INSERT INTO admin_trusted_devices (token_hash, tg_id, label, device, ua_hash, ip, created_session, created_at, "
+       "last_used, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       (_trust_hash(raw), _admin_id(), label, _device(request.headers.get("User-Agent", "")), _ua_family_hash(request),
+        _ip(request), sess["id"], now, now, now + TRUST_SECONDS))
+    trust = _q("SELECT * FROM admin_trusted_devices WHERE token_hash = ?", (_trust_hash(raw),), one=True)
+    dropped = [r["id"] for r in _trusted_list()][TRUST_MAX_DEVICES:]   # newest first: the oldest go
+    for tid in dropped:
+        _trust_revoke("more than %d devices" % TRUST_MAX_DEVICES, trust_id=tid)
+    _trust_attach(sess, trust)
+    audit("device_trusted", request, sess, {"label": label, "trust": trust["id"], "dropped": len(dropped)})
+    _tell_owner(request, f"🔐 Admin panel: a device is now trusted ({label}) · "
+                         f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}. It can "
+                         "sign in with a passkey alone for 30 days.", notme_session=sess["id"],
+                notme_seconds=TRUSTED_ABSOLUTE_SECONDS)
+    resp = _j({"ok": True, "trusted": _trusted_list(trust["id"])})
+    _set_trust_cookie(resp, raw, TRUST_SECONDS)
+    _set_cookie(resp, sess["raw"], _session_cookie_age(sess))
+    return resp
+
+
+@route("trust/remove", "POST")
+async def api_trust_remove(request, sess):
+    """Remove a trusted device (a fresh check): its passkey-only sign-in ends, and so do its other sessions; this
+    browser's own session (if it was that device) goes back to the normal limits."""
+    _need_stepup(sess)
+    data = await _body(request)
+    tid = data.get("id")
+    if not isinstance(tid, int) or isinstance(tid, bool) or tid not in [t["id"] for t in _trusted_list()]:
+        raise PanelError(404, "No such trusted device.", "unknown")
+    _trust_revoke("removed in the panel", trust_id=tid)
+    n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'trusted device removed' WHERE trust_id = ? AND "
+           "id != ? AND revoked_at IS NULL", (time.time(), tid, sess["id"]))
+    audit("trust_removed", request, sess, {"trust": tid, "sessions": n})
+    resp = _j({"ok": True, "trusted": _trusted_list()})
+    if sess.get("trusted") and sess.get("trust_id") == tid:
+        sess["trusted"] = False
+        _drop_cookie(resp, TRUST_COOKIE)
+        _set_cookie(resp, sess["raw"])   # a browser-session cookie again
     return resp
 
 
@@ -1988,7 +2296,8 @@ def _image_response(data: bytes):
 SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
 CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
 UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
-SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync")   # G11 editor + preview; G12 Stock: serials, reseller sync
+SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync", "coworker")   # G11 editor + preview; G12 Stock: serials,
+# reseller sync; G11 👥 Coworker prices (own prices and the default discount)
 ORDER_ACTIONS = ("orders", "delivered", "sheet")   # G13–G15 Orders tab: Pending, Delivered, 📑 Excel (panel_orders.can())
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
