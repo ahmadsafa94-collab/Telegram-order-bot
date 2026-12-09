@@ -432,7 +432,7 @@
     if (!live() || O.seg !== "delivered" || seq !== O.dseq) return;
     if (reset) list.textContent = "";
     more.textContent = "";
-    if (!r.ok) { list.appendChild(msg("err", r.error || "Couldn't load.")); return; }
+    if (!r.ok) { list.appendChild(msg("err", r.code === "off" ? "Delivered is switched off (ADMIN_PANEL_ACTIONS)." : (r.error || "Couldn't load."))); return; }
     r.items.forEach(function (i) { O.dl.push(i); list.appendChild(deliveredCard(i, r, box)); });
     count.textContent = r.total + " delivered" + (O.dq ? " match your search" : "") + (r.deleted_total ? " · " + r.deleted_total + " deleted" : "");
     if (!O.dl.length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: O.dq ? "No delivered subscription matches your search." : "Nothing has been delivered yet." })]));
@@ -458,26 +458,27 @@
     function collapse() { clearTimeout(timer); timer = null; inner.textContent = ""; inner.hidden = true; head.setAttribute("aria-expanded", "false"); }
     head.addEventListener("click", async function () {
       if (!inner.hidden) { collapse(); return; }
-      var full = null;
+      var full = null, serial = null;
       if (can.deliver && i.delivery_id && i.has_text) {   // the full text: a logged reveal (a fresh check within 15 min)
         busy(head, true);
         var x = await P.withStepUp(function () { return api("POST", "shop/delivery/reveal", { delivery_id: i.delivery_id }); });
         busy(head, false);
         if (!x || !x.ok) { if (x && x.code !== "stepup") setMsg(box, "err", x.error || "Couldn't load the text."); return; }
-        full = x.text;
+        full = x.text; serial = x.serial || null;   // 🔒 the iMD serial comes with the logged reveal, never in the list
         timer = setTimeout(collapse, 60000);   // the text leaves the page after 60 s
       }
-      drawOpen(i, can, r, inner, full, box);
+      drawOpen(i, can, r, inner, full, serial, box);
       inner.hidden = false; head.setAttribute("aria-expanded", "true");
     });
     return card;
   }
-  function drawOpen(i, can, r, inner, full, box) {
+  function drawOpen(i, can, r, inner, full, serial, box) {
     inner.textContent = "";
     var pre = h("pre", { class: "itext", text: full !== null ? full : (i.text || "No text on file for this delivery.") });
     inner.appendChild(pre);
     if (full === null && i.has_text) inner.appendChild(h("p", { class: "muted small", text: "Passwords and codes are hidden (📤 Deliver is switched off)." }));
-    if (i.serial && i.fid) inner.appendChild(P.imdSerialBox({ fid: i.fid, serial: i.serial }, box));
+    if (serial && i.fid) inner.appendChild(P.imdSerialBox({ fid: i.fid, serial: serial }, box));
+    else if (i.serial) inner.appendChild(h("p", { class: "muted small", text: "🔒 iMD serial on file: shown when 📤 Deliver is switched on." }));
     if (i.admin_note) inner.appendChild(h("p", { class: "onote", text: "📝 " + i.admin_note }));
     var row = h("div", { class: "wacts" });
     function btn(text, fn, cls) { var b = h("button", { class: "btn " + (cls || "line") + " small", type: "button", text: text }); b.addEventListener("click", function () { fn(b); }); row.appendChild(b); return b; }
@@ -549,7 +550,7 @@
   }
   async function restoreDelivery(i, b, box) {
     if (!confirm("Restore " + i.name + " #" + i.order_id + "? The customer sees it again and its Excel row turns pink.")) return;
-    redrawAfter(await run(b, "shop/delivered/delete", { delivery_id: i.delivery_id, restore: true, idem: P.idem() }, box, true));
+    redrawAfter(await run(b, "shop/delivered/delete", { delivery_id: i.delivery_id, restore: true, notify: false, idem: P.idem() }, box, true));
   }
 
   // 🔁 Transfer: the customer typed is looked up first (preview), then that Telegram ID is sent
@@ -582,9 +583,8 @@
     }
     send.addEventListener("click", async function () {
       if (!T.to || !confirm("Transfer it to " + T.label + "?")) return;
-      var r = await run(send, "shop/delivered/transfer", { delivery_id: i.delivery_id, customer: String(T.to), notify_new: nNew.checked, notify_old: nOld.checked, idem: key }, err, true);
-      if (closer(r)) { close(); redrawAfter(r); return; }
-      if (fresh(r)) key = P.idem();
+      var r = await run(send, "shop/delivered/transfer", { delivery_id: i.delivery_id, customer: String(T.to), from: i.user_id, notify_new: nNew.checked, notify_old: nOld.checked, idem: key }, err, true);
+      if (closer(r)) { close(); redrawAfter(r); return; }   // a cached 404 / 409 (changed meanwhile) closes the sheet
       send.disabled = !T.to;
     });
     who.focus();
@@ -635,8 +635,7 @@
       var details = null;
       if (p.details) { details = { account_type: "new" }; fields().forEach(function (f) { details[f[0]] = String(R.vals[f[0]] || "").trim(); }); }
       var r = await run(save, "shop/delivered/rereg", { delivery_id: i.delivery_id, item_id: p.id, details: details, dates: R.dates, notify: tell.checked, idem: R.key }, err, true);
-      if (closer(r)) { done(); redrawAfter(r); return; }
-      if (fresh(r)) R.key = P.idem();
+      if (closer(r)) { done(); redrawAfter(r); return; }   // a cached 404 / 409 closes the sheet; a 502 keeps its idem
     });
   }
 

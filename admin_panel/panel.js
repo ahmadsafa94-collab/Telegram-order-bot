@@ -1877,7 +1877,7 @@
       edit.addEventListener("click", form);
       wrap.textContent = "";
       wrap.appendChild(h("b", { text: "🔒 Admin only · not shown to the customer" }));
-      wrap.appendChild(h("div", { class: "row" }, [h("code", { text: "Serial: " + (codes.length ? codes.join(" + ") : "none on file") }), edit]));
+      wrap.appendChild(h("div", { class: "row" }, [h("code", { text: "Serial: " + (codes.length ? codes.join(" + ") : s.saved ? "saved (open it again to see it)" : "none on file") }), edit]));
       var note = s.source === "order" ? (s.ambiguous ? "The order's serials: it has several iMD units, so not all may be this one." : "From the order's used serials.") : (s.edited ? "Edited by the admin." : "");
       if (note) wrap.appendChild(h("span", { class: "muted small", text: note }));
     }
@@ -1893,7 +1893,7 @@
         var r = await withStepUp(function () { return api("POST", "shop/delivery/imd_serial", { fid: d.fid, serial: parts.join(","), idem: key }); });
         busy(save, false);
         if (!r || !r.ok) { if (!r || r.code !== "stepup") setMsg(err, "err", (r && r.error) || "Could not save."); return; }
-        d.serial = r.serial || { codes: parts, source: "unit", edited: true }; show();   // a replay answers without the serial
+        d.serial = r.serial || { saved: true }; show();   // a replay answers without the serial: "Saved", no codes invented
         if (r.note) setMsg(box, "warn", r.note);
       });
       wrap.textContent = "";

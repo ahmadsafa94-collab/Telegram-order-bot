@@ -2373,7 +2373,7 @@ async def api_shop_delivery_imd_serial(request, sess):
         return _j({"ok": False, "error": problem, "code": "bad_request"}, 400)
     # the idem cache keeps no serial (G14 review): a replay answers "saved" and the page keeps what was typed; the
     # serial(s) and the core's note (which names codes) go to this answer only
-    _done(data, {"ok": True, "saved": True})
+    _done(data, {"ok": True, "saved": True})   # (never the codes)
     return _j({"ok": True, "saved": True, "serial": S.imd_unit_serials(fid, row[1], row[3]), "note": note})
 
 
@@ -2530,7 +2530,8 @@ async def api_shop_unit_reveal(request, sess):
 
 @route("shop/delivery/reveal", "POST")
 async def api_shop_delivery_reveal(request, sess):
-    """{delivery_id}: the full text that was delivered (logged). Follows the deliver switch (review L1)."""
+    """{delivery_id}: the full text that was delivered (logged) and, for an iMD unit, the 🔒 serial(s) it used (G14:
+    Orders → Delivered's list sends no codes). Follows the deliver switch (review L1)."""
     if "deliver" not in shop_actions_on():
         raise PanelError(404, "This action is switched off.", "off")
     _reveal_allowed(request, sess)
@@ -2538,13 +2539,17 @@ async def api_shop_delivery_reveal(request, sess):
     did = _int_id(data.get("delivery_id"))
     conn = _shop_db()
     try:
-        row = conn.execute("SELECT order_id, message FROM deliveries WHERE id = ?", (did,)).fetchone()
+        row = conn.execute("SELECT order_id, message, item_id FROM deliveries WHERE id = ?", (did,)).fetchone()
     finally:
         conn.close()
     if not row:
         raise PanelError(404, "That delivery no longer exists.", "missing")
     audit("shop_reveal", request, sess, {"what": "delivery", "id": did, "order": row[0]})
-    return _j({"ok": True, "text": row[1] or ""})
+    out = {"ok": True, "text": row[1] or ""}
+    fid = S._fulfilment_for_delivery(did) if row[2] in S.IMD_TRIGGER_ITEMS else None
+    if fid:
+        out.update(fid=fid, serial=S.imd_unit_serials(fid, row[0], row[2]))
+    return _j(out)
 
 
 @route("shop/unit/deliver", "POST")

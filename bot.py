@@ -22243,9 +22243,11 @@ async def http_clear_unpaid(request):
 ADMIN_PAGE = 40
 
 
-def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE):
+def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE, text_for_search=None):
     """Every delivered unit across all customers, newest first, with the text that was sent.
-    `query` matches the order number, subscription, customer (name or id) or the delivered text."""
+    `query` matches the order number, subscription, customer (name or id) or the delivered text. text_for_search: the
+    text the query is matched against, made from the delivered text (the admin panel passes its masking, so a search
+    can't probe a password character by character); None = the full text (the Mini App)."""
     conn = sqlite3.connect(DB_PATH)
     ful = conn.execute(
         "SELECT f.id, f.order_id, f.item_id, f.user_id, CASE WHEN f.user_id = o.user_id THEN o.username ELSE "
@@ -22309,7 +22311,8 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
         items = [i for i in items if i["order_id"] == int(q[1:])]
     elif q:
         items = [i for i in items if q in str(i["order_id"]) or q in i["name"].lower() or q in i["customer"].lower()
-                 or q == str(i["user_id"]) or q in i["text"].lower()
+                 or q == str(i["user_id"])
+                 or q in (text_for_search(i["text"]) if text_for_search else i["text"]).lower()
                  or (i["deleted"] and q in i["deleted"]["reason"].lower())
                  or (i["via"] and q in i["via"]["name"].lower())
                  or (i["admin"] and (("by admin".startswith(q) and len(q) >= 3) or q in ("admin", "🧾")
@@ -23907,15 +23910,23 @@ async def http_admin_transfer_delivery(request):
     return web.json_response(payload, status=status, headers=headers)
 
 
-async def admin_transfer_delivery_core(application, data) -> tuple:
+async def admin_transfer_delivery_core(application, data, expect_from=None) -> tuple:
     """🔁 Transfer a delivered subscription ({delivery_id, customer, notify_new, notify_old, preview?}; data None = not
-    a JSON object): the Mini App's /api/admin_transfer_delivery and the admin panel. Returns (HTTP status, JSON
+    a JSON object): the Mini App's /api/admin_transfer_delivery and the admin panel. expect_from (the admin panel): the
+    customer the page showed; 409 when the delivery belongs to someone else by now. Returns (HTTP status, JSON
     payload)."""
     did = data.get("delivery_id") if data else None
     if isinstance(did, bool) or not isinstance(did, int) or not isinstance(data.get("customer"), str):
         return 400, {"ok": False, "error": "Invalid request"}
     fid_lock = _fulfilment_for_delivery(did)
     async with unit_lock(fid_lock or -did):
+        if expect_from is not None:
+            conn = sqlite3.connect(DB_PATH)
+            now = conn.execute("SELECT user_id FROM deliveries WHERE id = ?", (did,)).fetchone()
+            conn.close()
+            if now and now[0] != expect_from:
+                return 409, {"ok": False, "error": f"It changed meanwhile: it's {_customer_label(now[0])}'s now. "
+                                                   "Reload and try again."}
         try:
             plan = transfer_plan(did, data["customer"])
         except TransferRefused as exc:

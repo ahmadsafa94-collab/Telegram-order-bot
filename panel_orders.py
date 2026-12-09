@@ -435,7 +435,10 @@ def _refused(status: int, payload: dict):
 async def api_delivered(request, sess):
     """?q=&offset=: every delivered subscription, newest first (bot.db_admin_delivered: search by "#12", name,
     customer, ID, the text, a coworker, "admin", "deleted" / 🗑). The delivered text is masked (passwords, serials,
-    codes); the search still runs on the full text. + total, deleted_total, can, locked. 60 a minute."""
+    codes) and the search runs on that masked text only (a search can't probe a password); the 🔒 iMD serial is only
+    {source, ambiguous, edited, has}: its codes come with the card's logged shop/delivery/reveal. + total,
+    deleted_total, can, locked. Switch `delivered`; 60 a minute."""
+    _switch("delivered")
     if not S()._web_rate(f"apanel:delivered:{sess['id']}", 60, 60):
         raise PanelError(429, "Too many requests. Wait a minute.", "rate")
     q = request.query.get("q", "")
@@ -446,10 +449,13 @@ async def api_delivered(request, sess):
     except ValueError:
         offset = 0
     s = S()
-    rows, total = s.db_admin_delivered(q, offset)
+    rows, total = s.db_admin_delivered(q, offset, text_for_search=ap._masked_info)
     items = []
     for it in rows:
         row = {k: it.get(k) for k in DELIVERED_KEYS}
+        sr = it.get("serial")
+        row["serial"] = {"source": sr.get("source"), "ambiguous": bool(sr.get("ambiguous")), "edited": bool(sr.get("edited")),
+                         "has": bool(sr.get("codes"))} if sr else None
         row["text"] = ap._masked_info(it.get("text"))
         row["has_text"] = bool(it.get("text"))
         items.append(row)
@@ -478,7 +484,7 @@ async def api_delivered_edit(request, sess):
     if replay is not None:
         return replay
     did = _did(data)
-    text, notify = data.get("text"), data.get("notify", False)
+    text, notify = data.get("text"), data.get("notify")
     if not isinstance(text, str) or not isinstance(notify, bool):
         _bad(data)
     d = _delivery(did)
@@ -497,7 +503,7 @@ async def api_delivered_delete(request, sess):
     if replay is not None:
         return replay
     did = _did(data)
-    restore, notify, reason = data.get("restore", False), data.get("notify", False), data.get("reason", "")
+    restore, notify, reason = data.get("restore", False), data.get("notify"), data.get("reason", "")
     if not isinstance(restore, bool) or not isinstance(notify, bool) or not isinstance(reason or "", str):
         _bad(data)
     reason = " ".join((reason or "").split())
@@ -531,19 +537,20 @@ async def api_delivered_transfer_preview(request, sess):
 
 @route("shop/delivered/transfer", "POST")
 async def api_delivered_transfer(request, sess):
-    """{delivery_id, customer (the previewed Telegram ID), notify_new (on unless false), notify_old, idem}: 🔁 Transfer
-    a delivered subscription to another customer (bot.admin_transfer_delivery_core)."""
+    """{delivery_id, customer (the previewed Telegram ID), from (the customer the page showed), notify_new, notify_old,
+    idem}: 🔁 Transfer a delivered subscription to another customer (bot.admin_transfer_delivery_core; 409 changed when
+    it belongs to someone other than `from` by now, checked under the unit's lock)."""
     data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
     if replay is not None:
         return replay
     did, who = _did(data), data.get("customer")
-    nnew, nold = data.get("notify_new", True), data.get("notify_old", False)
+    nnew, nold, frm = data.get("notify_new"), data.get("notify_old"), data.get("from")
     if not isinstance(who, str) or not re.fullmatch(r"\d{1,15}", who) or not isinstance(nnew, bool) \
-            or not isinstance(nold, bool):
+            or not isinstance(nold, bool) or isinstance(frm, bool) or not isinstance(frm, int) or not 0 <= frm < 2 ** 62:
         _bad(data)
     d = _delivery(did)
     status, payload = await S().admin_transfer_delivery_core(_app(request), {
-        "delivery_id": did, "customer": who, "notify_new": nnew, "notify_old": nold})
+        "delivery_id": did, "customer": who, "notify_new": nnew, "notify_old": nold}, expect_from=frm)
     detail = {"delivery": did, "order": d[0] if d else None, "from": d[1] if d else None, "to": int(who),
               "moves_order": payload.get("moves_order") if status == 200 else None, "notify_new": nnew,
               "notify_old": nold}
@@ -558,13 +565,16 @@ def _rereg_data(data: dict) -> dict:
 @route("shop/delivered/rereg/form", "POST")
 async def api_delivered_rereg_form(request, sess):
     """{delivery_id}: 🔁 Register again's form (bot.admin_replacement_core, action form): what it replaces (the old login,
-    never its password), the products it can become, the account-detail fields per kind. Never cached."""
-    _fresh_post(request, sess, "delivered", "rereg")
+    never its password), the products it can become, the account-detail fields per kind. A reveal (the old details
+    prefill the form): fresh check, 30 per 5 minutes, audited; never cached."""
+    _switch("delivered")
+    ap._reveal_allowed(request, sess)
     data = await ap._body(request)
-    ap._int_id(data.get("delivery_id"))
+    did = ap._int_id(data.get("delivery_id"))
     status, payload = await S().admin_replacement_core(_app(request), {"action": "form", "replaces": _rereg_data(data)})
     if status != 200:
         return _refused(status, payload)
+    ap.audit("shop_reveal", request, sess, {"what": "rereg_form", "delivery": did})
     products = [{**{k: p.get(k) for k in ("id", "name", "details", "addon")}, "kind": _kind(p.get("id"))}
                 for p in payload.get("products") or []]
     return _j({"ok": True, "replace": payload.get("replace"), "products": products, "forms": _forms()})
@@ -579,7 +589,7 @@ async def api_delivered_rereg(request, sess):
     if replay is not None:
         return replay
     did = _did(data)
-    item, dates, notify, details = data.get("item_id"), data.get("dates", "keep"), data.get("notify", True), data.get("details")
+    item, dates, notify, details = data.get("item_id"), data.get("dates", "keep"), data.get("notify"), data.get("details")
     if not isinstance(item, str) or len(item) > 120 or dates not in ("keep", "fresh") or not isinstance(notify, bool) \
             or not (details is None or isinstance(details, dict)) or len(json.dumps(details)) > 4000:
         _bad(data)
@@ -588,6 +598,11 @@ async def api_delivered_rereg(request, sess):
         "replaces": _rereg_data(data), "item_id": item, "details": details, "dates": dates, "notify": notify})
     detail = {"delivery": did, "order": d[0] if d else None, "carrier": payload.get("order_id") if status == 200 else None,
               "item": item, "dates": dates, "notify": notify}
+    if status >= 500:
+        # the carrier (or its replacements row) may already be saved: never "try again" on this idem, never str(exc)
+        ap.audit("rereg_create", request, sess, {**detail, "result": status}, "refused")
+        return ap._done(data, {"ok": False, "error": "Something went wrong — check Pending before trying again.",
+                               "code": "failed"}, 502)
     if status == 200:
         payload = {**payload, "note": f"🔁 Registering again · {payload.get('name')} · Order #{payload.get('order_id')}"
                                       + (" · delivered" if payload.get("state") == "delivered" else " · in Pending")}
