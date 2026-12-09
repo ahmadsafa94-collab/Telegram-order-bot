@@ -8,9 +8,13 @@ same cores as the Mini App's ✏️ and 📦 Manage Stock (bot.py "Shop editor c
 """
 
 import asyncio
+import base64
+import hashlib
 import json
 import logging
+import secrets
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import admin_panel as ap
 from admin_panel import PanelError, _j, audit, route
@@ -459,6 +463,199 @@ async def api_edit_history(request, sess):
     return _j({"ok": True, "items": out})
 
 
+# --- S3: the preview (the real page, view only) -------------------------------------------------------------------
+# The panel never shows the shop's page itself (its own origin is admin.medicaccounts.app): it frames
+# <website>/preview-site or /preview-app, served by this bot on the website's host. The frame's address carries a one-use
+# ticket in its #fragment (60 s; never sent to a server, never logged); the page swaps it once (POST /api/preview/open,
+# same origin) for what to show. A visitor preview needs only the panel sign-in; a customer / coworker preview (S4)
+# needs the fresh check and gets a read-only pv_ token (15 minutes, page memory only, dies with the panel sign-in).
+
+TICKET_SECONDS = 60
+TOKEN_SECONDS = 15 * 60
+MAX_LIVE = 5
+PV_PREFIX = "pv_"
+FLAVOURS = ("site", "app")
+MODES = ("visitor", "customer", "coworker")
+
+
+def _h(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _session_alive(session_id) -> bool:
+    """The panel sign-in a preview belongs to is still live (not ended, expired or idle)."""
+    row = ap._q("SELECT tg_id, stage, revoked_at, expires_at, last_seen FROM admin_sessions WHERE id = ?", (session_id,),
+                one=True)
+    now = time.time()
+    return bool(row and row["revoked_at"] is None and row["stage"] == "full" and row["tg_id"] == ap._admin_id()
+                and ap._admin_id() and now < row["expires_at"] and now - row["last_seen"] <= ap.IDLE_SECONDS)
+
+
+def _live_count(session_id) -> int:
+    now = time.time()
+    return ap._q("SELECT COUNT(*) AS n FROM panel_previews WHERE session_id = ? AND ((opened_at IS NULL AND "
+                 "ticket_expires > ?) OR (opened_at IS NOT NULL AND token_hash IS NOT NULL AND expires_at > ?))",
+                 (session_id, now, now), one=True)["n"]
+
+
+def _prune_previews() -> None:
+    ap._x("DELETE FROM panel_previews WHERE expires_at < ?", (time.time() - 86400,))
+
+
+def _url_blob(url: str) -> dict:
+    """The subs= blob of a Shop link, decoded (empty when there is none)."""
+    try:
+        raw = parse_qs(urlsplit(url).query).get("subs", [""])[0]
+        if not raw:
+            return {}
+        return json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode())
+    except (ValueError, TypeError):
+        return {}
+
+
+_NEVER_IN_PREVIEW = ("uid", "tok", "api", "adm", "wl", "ref")
+
+
+def _visitor_subs(flavour: str) -> dict:
+    s = S()
+    if flavour == "site":
+        return s._web_shop_data(s._web_public_shop_data())
+    url = s._shop_url(0)
+    data = _url_blob(url) if url else s._web_public_shop_data()
+    for k in _NEVER_IN_PREVIEW:
+        data.pop(k, None)
+    return data
+
+
+def _preview_label(mode: str, flavour: str, subject) -> str:
+    where = "Website" if flavour == "site" else "Telegram Shop"
+    if mode == "visitor":
+        return f"{where} · a visitor"
+    return f"{where} · {mode} {subject}"
+
+
+@route("shop/preview/open", "POST")
+async def api_preview_open(request, sess):
+    """{mode, flavour, subject?} → {url}: a one-use ticket for the frame (customer / coworker: S4)."""
+    if "preview" not in ap.shop_actions_on():
+        raise PanelError(404, "The preview is switched off.", "off")
+    data = await ap._body(request)
+    mode, flavour = data.get("mode"), data.get("flavour")
+    if mode not in MODES or flavour not in FLAVOURS:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    s = S()
+    subject = None
+    if mode != "visitor":
+        subject, flavour = _preview_subject(sess, mode, data.get("subject"), flavour)
+    if flavour == "site" and not s._web_enabled():
+        raise PanelError(409, "The website is switched off (WEB_SHOP_ENABLED isn't set), so there is nothing to preview "
+                              "there. The Telegram Shop preview works.", "web_off")
+    if not s._web_rate(f"apanel:pv:{sess['id']}", 20, 60):
+        raise PanelError(429, "Too many previews. Wait a minute.", "rate")
+    _prune_previews()
+    while _live_count(sess["id"]) >= MAX_LIVE:   # at most MAX_LIVE at a time: the oldest live one ends
+        t = time.time()
+        ap._x("UPDATE panel_previews SET expires_at = ?, ticket_expires = ? WHERE id = (SELECT id FROM panel_previews "
+              "WHERE session_id = ? AND ((opened_at IS NULL AND ticket_expires > ?) OR (opened_at IS NOT NULL AND "
+              "token_hash IS NOT NULL AND expires_at > ?)) ORDER BY id LIMIT 1)", (t - 1, t - 1, sess["id"], t, t))
+    ticket = secrets.token_urlsafe(32)
+    now = time.time()
+    ap._x("INSERT INTO panel_previews (ticket_hash, mode, flavour, subject, session_id, ticket_expires, expires_at, "
+          "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (_h(ticket), mode, flavour, subject, sess["id"],
+                                                          now + TICKET_SECONDS, now + TOKEN_SECONDS, now))
+    audit("preview_open", request, sess, {"mode": mode, "flavour": flavour, "subject": subject})
+    site = s._web_site_url()
+    return _j({"ok": True, "url": f"{site}/preview-{flavour}#t={ticket}", "origin": ap._url_origin(site),
+               "label": _preview_label(mode, flavour, subject), "flavour": flavour, "mode": mode})
+
+
+def _preview_subject(sess, mode, subject, flavour):
+    raise PanelError(404, "Previewing a customer or a coworker comes in a later step.", "off")
+
+
+@route("shop/preview/state", "GET")
+async def api_preview_state(request, sess):
+    """What the Preview segment needs: the website on/off, the Toolkit's address, the switches."""
+    s = S()
+    return _j({"ok": True, "web": bool(s._web_enabled()), "site": s._web_site_url(), "toolkit": ap.toolkit_frame_url(),
+               "can": can()})
+
+
+def _site_page_headers() -> dict:
+    s = S()
+    csp = s._WEB_PAGE_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'",
+                                                                 "frame-ancestors " + ap.origin())
+    return {"Content-Security-Policy": csp, "Cache-Control": "no-store", "Pragma": "no-cache",
+            "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex, nofollow",
+            "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+async def http_preview_page(request):
+    """GET /preview-site, /preview-app: only on the website's host, only while the panel is on, only inside a frame."""
+    from aiohttp import web
+    s = S()
+    flavour = "site" if request.path == "/preview-site" else "app"
+    if not ap.enabled() or not s._web_on_site_host(request) or (flavour == "site" and not s._web_enabled()):
+        raise web.HTTPNotFound()
+    if request.method not in ("GET", "HEAD"):
+        raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
+    dest = request.headers.get("Sec-Fetch-Dest")
+    if dest is not None and dest != "iframe":
+        return web.Response(status=403, text="The preview opens only inside the admin panel.", content_type="text/plain",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return web.Response(text=s._preview_page_html(flavour), content_type="text/html", charset="utf-8",
+                        headers=_site_page_headers())
+
+
+def _pv_json(data: dict, status: int = 200):
+    from aiohttp import web
+    return web.json_response(data, status=status, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                                                           "Referrer-Policy": "no-referrer"})
+
+
+async def http_preview_open(request):
+    """POST /api/preview/open {ticket} (the preview page itself, same origin): the one-use ticket → what to show."""
+    from aiohttp import web
+    s = S()
+    if not ap.enabled() or not s._web_on_site_host(request):
+        raise web.HTTPNotFound()
+    if request.method != "POST":
+        raise web.HTTPMethodNotAllowed(request.method, ["POST"])
+    origin = (request.headers.get("Origin") or "").rstrip("/")
+    if not origin or not (s._web_same_origin(request, origin) or origin.lower() == ap._url_origin(s._web_site_url())):
+        return _pv_json({"ok": False, "error": "Refused."}, 403)
+    if not s._web_rate(f"pvopen:{s._web_client_ip(request)}", 30, 60):
+        return _pv_json({"ok": False, "error": "Too many requests."}, 429)
+    try:
+        raw = await request.content.read(2048 + 1)
+        body = json.loads(raw) if len(raw) <= 2048 else None
+        ticket = body.get("ticket") if isinstance(body, dict) else None
+    except (ValueError, UnicodeDecodeError):
+        ticket = None
+    if not isinstance(ticket, str) or not ap._TOKEN_RE.fullmatch(ticket):
+        return _pv_json({"ok": False, "error": "This preview has expired."}, 401)
+    now = time.time()
+    row = ap._q("SELECT * FROM panel_previews WHERE ticket_hash = ?", (_h(ticket),), one=True)
+    if row is None or row["opened_at"] is not None or row["ticket_expires"] <= now or not _session_alive(row["session_id"]):
+        return _pv_json({"ok": False, "error": "This preview has expired."}, 401)
+    token = PV_PREFIX + secrets.token_urlsafe(32) if row["mode"] != "visitor" else ""
+    used = ap._x("UPDATE panel_previews SET opened_at = ?, token_hash = ?, expires_at = ? WHERE id = ? AND opened_at IS NULL",
+                 (now, _h(token) if token else None, now + TOKEN_SECONDS, row["id"]))
+    if used != 1:
+        return _pv_json({"ok": False, "error": "This preview has expired."}, 401)
+    payload = {"ok": True, "mode": row["mode"], "flavour": row["flavour"],
+               "label": _preview_label(row["mode"], row["flavour"], row["subject"]), "uid": "", "tok": "", "web": None}
+    if row["mode"] == "visitor":
+        payload["subs"] = _visitor_subs(row["flavour"])
+    else:
+        payload.update(_subject_payload(row, token))
+    return _pv_json(payload)
+
+
+def _subject_payload(row, token) -> dict:
+    return {"subs": _visitor_subs(row["flavour"])}
+
+
 def can() -> dict:
     """What the Shop tab may do now (the switches in ADMIN_PANEL_ACTIONS)."""
     on = ap.shop_actions_on()
@@ -466,5 +663,8 @@ def can() -> dict:
 
 
 def install(api_app) -> None:
-    """Called by bot.build_api_app after admin_panel.install: the panel routes are registered on import (route)."""
-    return None
+    """Called by bot.build_api_app after admin_panel.install: the panel routes are registered on import (route); the
+    preview's pages and its ticket swap live on the website's host."""
+    api_app.router.add_route("*", "/preview-site", http_preview_page)
+    api_app.router.add_route("*", "/preview-app", http_preview_page)
+    api_app.router.add_route("*", "/api/preview/open", http_preview_open)

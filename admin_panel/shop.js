@@ -332,7 +332,54 @@
   P.shopGroupActions = groupActions;
   P.shopEditorExtras = editorExtras;
 
-  // --- Preview (S3/S4 fill this in) ----------------------------------------------------------------------------------
+  // --- Preview (S3): the real page in a phone-sized frame, view only ------------------------------------------------
+  var PV_FLAVOURS = [["app", "Telegram Shop"], ["site", "Website"], ["toolkit", "Medical Toolkit"]];
+  S.pv = { flavour: "app", mode: "visitor", subject: null, subjectLabel: "" };
+  async function previewSegment(body, box) {
+    var st = await api("GET", "shop/preview/state");
+    if (!live() || S.seg !== "preview") return;
+    body.textContent = "";
+    if (!st.ok) { body.appendChild(msg("err", st.error || "Couldn't load.")); return; }
+    if (!st.can.preview) { body.appendChild(msg("warn", "The preview is switched off (ADMIN_PANEL_ACTIONS).")); return; }
+    var pv = S.pv, chips = h("div", { class: "chips pvchips" });
+    PV_FLAVOURS.forEach(function (f) {
+      var b = h("button", { type: "button", class: pv.flavour === f[0] ? "on" : "", text: f[1], "data-pv": f[0] });
+      b.addEventListener("click", function () { pv.flavour = f[0]; screenShop(); });
+      chips.appendChild(b);
+    });
+    body.appendChild(chips);
+    if (P.shopPreviewWho) P.shopPreviewWho(body, box, pv);
+    var holder = h("div", { class: "stack" });
+    body.appendChild(holder);
+    if (pv.flavour === "toolkit") {
+      holder.appendChild(h("p", { class: "muted small", text: "The Medical Toolkit's own page (its login screen: everything else is behind its login, which the panel can't open for you)." }));
+      holder.appendChild(h("div", { class: "row" }, [h("a", { class: "btn line small", href: st.toolkit, target: "_blank", rel: "noopener noreferrer", text: "Open in a new tab" })]));
+      holder.appendChild(phone(st.toolkit));
+      return;
+    }
+    if (pv.flavour === "site" && !st.web) {
+      holder.appendChild(msg("warn", "The website is switched off (WEB_SHOP_ENABLED isn't set): there is no website to preview. The Telegram Shop preview works."));
+      return;
+    }
+    var reload = h("button", { class: "btn line small", type: "button", text: "↻ Reload" });
+    reload.addEventListener("click", function () { screenShop(); });
+    var bar = h("div", { class: "pvbar" }, [h("span", { class: "small muted", id: "pvLabel", text: "Opening…" }), reload]);
+    holder.appendChild(bar);
+    holder.appendChild(h("p", { class: "muted small", text: "View only: nothing you tap in it can order, pay, send or change anything. Prices and edits are as they are now." }));
+    var open = function () { return api("POST", "shop/preview/open", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject }); };
+    var r = pv.mode === "visitor" ? await open() : await P.withStepUp(open);
+    if (!live() || S.seg !== "preview") return;
+    if (!r || !r.ok) { bar.replaceChild(h("span", { class: "small", text: "" }), bar.firstChild); holder.appendChild(msg(r && r.code === "web_off" ? "warn" : "err", (r && r.error) || "The preview couldn't be opened.")); return; }
+    document.getElementById("pvLabel").textContent = "👁 " + r.label;
+    holder.appendChild(phone(r.url));
+  }
+  function phone(url) {
+    var f = h("iframe", { title: "Preview", sandbox: "allow-scripts allow-same-origin allow-forms", referrerpolicy: "no-referrer", src: url, id: "pvFrame" });
+    return h("div", { class: "phone" }, [f]);
+  }
+  P.shopPreview = previewSegment;
+
+  // --- Preview (S4 adds the customer / coworker choice) -----------------------------------------------------------
   function shopPreview(body, box) {
     body.textContent = "";
     if (P.shopPreview) return P.shopPreview(body, box);

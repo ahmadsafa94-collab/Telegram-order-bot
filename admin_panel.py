@@ -87,6 +87,29 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' 
        "font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
+def _url_origin(url: str) -> str:
+    """scheme://host[:port] of a URL, or "" when it isn't an http(s) URL."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if u.scheme not in ("https", "http") or not u.netloc or any(c in u.netloc for c in " ;'\"\\"):
+        return ""
+    return f"{u.scheme}://{u.netloc}".lower()
+
+
+def toolkit_frame_url() -> str:
+    return _env("ADMIN_PANEL_TOOLKIT_URL", "https://medicaltoolkit.app")
+
+
+def _csp() -> str:
+    """CSP plus frame-src: the Shop tab's preview frames the website (S._web_site_url) and the Medical Toolkit (G11)."""
+    frames = [o for o in dict.fromkeys((_url_origin(S._web_site_url() if S is not None else ""),
+                                        _url_origin(toolkit_frame_url()))) if o]
+    return CSP + ("; frame-src " + " ".join(frames) if frames else "")
+
+
 class PanelError(Exception):
     def __init__(self, status: int, message: str, code: str = ""):
         super().__init__(message)
@@ -246,11 +269,25 @@ CREATE TABLE IF NOT EXISTS panel_commands (
     audit TEXT                        -- JSON [event, detail] written to admin_audit once the command is over
 );
 CREATE UNIQUE INDEX IF NOT EXISTS panel_commands_idem ON panel_commands (session_id, idem) WHERE idem IS NOT NULL;
+CREATE TABLE IF NOT EXISTS panel_previews (   -- G11: the Shop tab's previews (one-use ticket → read-only pv_ token)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_hash TEXT UNIQUE NOT NULL,  -- SHA-256 of the one-use ticket (60 s, in the frame's #fragment only)
+    token_hash TEXT UNIQUE,            -- SHA-256 of the pv_ token (customer / coworker previews), set when opened
+    mode TEXT NOT NULL,                -- visitor / customer / coworker
+    flavour TEXT NOT NULL,             -- site / app
+    subject INTEGER,                   -- the customer's user id or the coworker id
+    session_id INTEGER NOT NULL,       -- the panel sign-in that made it: the token dies with it
+    pending_json TEXT,                 -- S5 (later): a change to preview
+    ticket_expires REAL NOT NULL,
+    expires_at REAL NOT NULL,          -- the token's end (15 minutes after it was made)
+    opened_at REAL,
+    created_at REAL NOT NULL
+);
 """
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands")
+                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -651,7 +688,7 @@ def _harden(resp):
         del h[k]
     h["Cache-Control"] = "no-store"
     h["Pragma"] = "no-cache"
-    h["Content-Security-Policy"] = CSP
+    h["Content-Security-Policy"] = _csp()
     h["X-Content-Type-Options"] = "nosniff"
     h["Referrer-Policy"] = "no-referrer"
     h["X-Frame-Options"] = "DENY"

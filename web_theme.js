@@ -1365,7 +1365,7 @@ function wtAuditCInit(){
 let wtStatN=0, wtStatLive=false;
 function wtStat(e,extra){
   try{
-    if(!WEB_MODE||wtStatN>=300) return; wtStatN++;
+    if(!WEB_MODE||window.__PREVIEW__||wtStatN>=300) return; wtStatN++;   // 👁 never from the admin panel's preview (G11)
     const d=Object.assign({e:e},extra||{});
     if(navigator.webdriver) d.wd=1;   // a page driven by automation: not a person
     fetch('/api/web/ev',{method:'POST',body:JSON.stringify(d),headers:{'Content-Type':'application/json'},keepalive:true,

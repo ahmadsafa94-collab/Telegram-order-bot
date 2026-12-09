@@ -19124,6 +19124,55 @@ _WEB_BOOT_CSS = (
     "@media (min-width:641px){.wt-boot-in{padding:0 24px;height:68px}}")
 
 
+def _page_build(flavour: str, config: str = None) -> str:
+    """index.html as served on this site: "site" = the website (the window.__WEB__ block first in <head>, Telegram's
+    script left out, the admin sheets stripped: what _web_page_html caches); "app" = the Telegram Mini App's page with
+    Telegram's script and the admin sheets left out and no __WEB__ (the admin panel's preview of the Telegram Shop,
+    G11)."""
+    path = os.path.join(_WEB_DIR, "index.html")
+    if config is None:
+        config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
+    with open(path, encoding="utf-8") as fh:
+        page = fh.read()
+    page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
+    page = _web_strip_admin(page)
+    if flavour == "app":
+        return page
+    page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
+    safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
+    # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
+    # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
+    # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
+    # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
+    # no Mini App flash (owner, 6 Dec 2026): until design D is built (html.wt) the Mini App's header, tab bar and
+    # pages are never drawn; a static branded header (_WEB_BOOT_HTML, right after <body>) shows from the first paint.
+    # If design D ever fails, the pages (only the content, never the Mini App's header) show 1.5 s after the
+    # document is parsed. The old 4 s timer from navigation start fired while a slow phone was still downloading
+    # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
+    block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
+             "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
+             "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
+             f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
+    # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
+    # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
+    # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
+    for name in _WEB_PAGE_EXTRAS:
+        tag = "style" if name.endswith(".css") else "script"
+        fpath = os.path.join(_WEB_DIR, name)
+        if os.path.exists(fpath):
+            with open(fpath, encoding="utf-8") as fh:
+                code = fh.read().replace("</" + tag, "<\\/" + tag)
+            block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
+
+    block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
+    page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
+    page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
+    page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
+    return page
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
@@ -19133,46 +19182,68 @@ def _web_page_html() -> str:
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
     key = (mtime, config, _web_site_url())
     if _WEB_PAGE_CACHE.get("key") != key:
-        with open(path, encoding="utf-8") as fh:
-            page = fh.read()
-        page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
-        page = _web_strip_admin(page)
-        page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
-        safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-        # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
-        # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
-        # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
-        # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
-        # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
-        # no Mini App flash (owner, 6 Dec 2026): until design D is built (html.wt) the Mini App's header, tab bar and
-        # pages are never drawn; a static branded header (_WEB_BOOT_HTML, right after <body>) shows from the first paint.
-        # If design D ever fails, the pages (only the content, never the Mini App's header) show 1.5 s after the
-        # document is parsed. The old 4 s timer from navigation start fired while a slow phone was still downloading
-        # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
-        block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
-                 "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
-                 "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
-                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
-        # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
-        # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
-        # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
-        for name in _WEB_PAGE_EXTRAS:
-            tag = "style" if name.endswith(".css") else "script"
-            fpath = os.path.join(_WEB_DIR, name)
-            if os.path.exists(fpath):
-                with open(fpath, encoding="utf-8") as fh:
-                    code = fh.read().replace("</" + tag, "<\\/" + tag)
-                block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
-
-        block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
-        page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
-        page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
-        page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
-        page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
+        page = _page_build("site", config)
         body = page.encode()
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(body).hexdigest()[:32] + '"',
                                gz=gzip.compress(body, 9))   # served gzipped when the browser accepts it (web audit C)
     return _WEB_PAGE_CACHE["html"]
+
+
+# 👁 The admin panel's preview (G11 S3): the same page, with window.__PREVIEW__ and an in-memory localStorage /
+# sessionStorage put first in <head>, so a page framed by the panel never reads or writes the site's real storage (the
+# owner's own website login, cart …). If the storage can't be replaced, the page stops and says so.
+_PREVIEW_SHIM = (
+    "(function(){function mk(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},"
+    "setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){"
+    "d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length},"
+    "__pv:1}}try{['localStorage','sessionStorage'].forEach(function(n){Object.defineProperty(window,n,{value:mk(),"
+    "configurable:false,writable:false})});if(!window.localStorage.__pv||!window.sessionStorage.__pv)throw 0}catch(e){"
+    "window.__PREVIEW__=null;try{window.stop()}catch(x){}document.open();document.write('<p style=\"font:16px sans-serif;"
+    "padding:24px\">Preview can\\'t run in this browser.</p>');document.close();throw new Error('preview: storage')}})();")
+# Then the one-use ticket in the frame's #fragment is swapped once for what to show (window.__PREVIEW__.pv: a visitor's
+# catalogue, or a customer's / coworker's with a read-only pv_ token kept only in this page's memory) and the address
+# loses it; from then on every fetch / XMLHttpRequest that isn't a GET to this site is answered here (403 "view only"),
+# the token goes only in an Authorization header (never in an address), and a strip says "👁 Preview · … · view only".
+_PREVIEW_BOOT = r"""(function(){var P=window.__PREVIEW__,t='',d=null,V='Preview: view only. Nothing was changed.';
+try{var m=/(?:^#|&)t=([A-Za-z0-9_-]{20,100})/.exec(location.hash||'');t=m?m[1]:'';history.replaceState(null,'',location.pathname)}catch(e){}
+if(t)try{var x=new XMLHttpRequest();x.open('POST','/api/preview/open',false);x.setRequestHeader('Content-Type','application/json');
+x.send(JSON.stringify({ticket:t}));var j=JSON.parse(x.responseText||'{}');if(x.status===200&&j&&j.ok)d=j}catch(e){}
+t='';P.pv=d;
+function own(u){try{u=new URL(u,location.href);return u.origin===location.origin?u:null}catch(e){return null}}
+var F=window.fetch&&window.fetch.bind(window);
+if(F)window.fetch=function(i,o){var m=String((o&&o.method)||(typeof i!=='string'&&i&&i.method)||'GET').toUpperCase(),
+u=own(typeof i==='string'?i:(i&&i.url)||'');
+if((m!=='GET'&&m!=='HEAD')||!u)return Promise.resolve(new Response(JSON.stringify({ok:false,error:V}),{status:403,headers:{'Content-Type':'application/json'}}));
+o=Object.assign({},o||{},{credentials:'omit'});var h=new Headers(o.headers||(typeof i!=='string'&&i&&i.headers)||{});
+h.delete('Authorization');if(d&&d.tok&&u.pathname.indexOf('/api/')===0)h.set('Authorization','Bearer '+d.tok);o.headers=h;return F(u.href,o)};
+var X=XMLHttpRequest.prototype,xo=X.open,xs=X.send,xh=X.setRequestHeader;
+X.open=function(m,u){this.__pvok=/^(GET|HEAD)$/i.test(String(m))&&!!own(String(u));return xo.apply(this,arguments)};
+X.setRequestHeader=function(k){if(String(k).toLowerCase()==='authorization')return;return xh.apply(this,arguments)};
+X.send=function(){if(!this.__pvok)throw new Error(V);return xs.call(this)};
+try{navigator.sendBeacon=function(){return false}}catch(e){}
+document.addEventListener('DOMContentLoaded',function(){var b=document.createElement('div');b.id='pvStrip';
+b.textContent=d?'👁 Preview · '+(d.label||'')+' · view only':'👁 This preview has expired: press Reload in the panel.';
+b.setAttribute('style','position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:92%;white-space:nowrap;'
++'overflow:hidden;text-overflow:ellipsis;background:rgba(5,36,29,.92);color:#fff;border:1px solid #E8C46A;border-radius:999px;'
++'padding:4px 12px;font:600 12px/1.3 -apple-system,Segoe UI,Roboto,sans-serif;pointer-events:none');document.body.appendChild(b)})})();"""
+_PREVIEW_PAGE_CACHE: dict = {}
+
+
+def _preview_page_html(flavour: str) -> str:
+    """The page of /preview-site or /preview-app: _page_build(flavour) with the preview block first in <head>."""
+    path = os.path.join(_WEB_DIR, "index.html")
+    files = [path] + [os.path.join(_WEB_DIR, n) for n in _WEB_PAGE_EXTRAS]
+    config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
+    key = (flavour, tuple(os.path.getmtime(f) for f in files if os.path.exists(f)), config, _web_site_url())
+    hit = _PREVIEW_PAGE_CACHE.get(flavour)
+    if hit and hit[0] == key:
+        return hit[1]
+    page = _page_build(flavour, config)
+    block = ("<script>window.__PREVIEW__=" + json.dumps({"v": 1, "flavour": flavour}) + ";" + _PREVIEW_SHIM + "\n"
+             + _PREVIEW_BOOT + "</script>\n")
+    page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+    _PREVIEW_PAGE_CACHE[flavour] = (key, page)
+    return page
 
 
 _WEB_PAGE_HEADERS = {
