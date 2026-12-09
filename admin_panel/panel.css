@@ -279,6 +279,7 @@ input[inputmode=decimal]{min-height:46px;border:1.5px solid var(--line2);border-
 .bbkey{flex:1;text-align:center;font-size:13px;font-weight:600;color:var(--em-deep);background:var(--em-soft);border-radius:10px;padding:7px 8px;opacity:.85}
 .pvchips{display:flex;flex-wrap:wrap;gap:6px}
 .pvbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pvsample{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.pvsample select{flex:1 1 150px;min-width:0;font-size:14px;min-height:40px}
 .phone{width:100%;max-width:390px;margin:0 auto;border:10px solid var(--dark);border-radius:34px;overflow:hidden;background:#fff;box-shadow:var(--sh)}
 .phone iframe{display:block;width:100%;height:700px;border:0;background:#fff}
 @media (min-height:900px){.phone iframe{height:780px}}

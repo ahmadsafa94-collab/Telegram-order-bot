@@ -351,6 +351,7 @@
     });
     body.appendChild(chips);
     if (P.shopPreviewWho) P.shopPreviewWho(body, box, pv);
+    if (pv.flavour !== "toolkit" && st.sample) sampleControl(body, st.sample, pv);
     var holder = h("div", { class: "stack" });
     body.appendChild(holder);
     if (pv.flavour === "toolkit") {
@@ -369,11 +370,15 @@
     holder.appendChild(bar);
     holder.appendChild(h("p", { class: "muted small", text: "View only: nothing you tap in it can order, pay, send or change anything. Prices and edits are as they are now." }));
     if (pv.mode !== "visitor" && !pv.subject) { bar.firstChild.textContent = "Choose who to preview as."; return; }
-    var open = function () { return api("POST", "shop/preview/open", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject }); };
+    var open = pv.sample && pv.mode !== "visitor"
+      ? function () { return api("POST", "shop/preview/sample", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject, samples: pv.sample }); }
+      : function () { return api("POST", "shop/preview/open", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject }); };
     var r = pv.mode === "visitor" ? await open() : await P.withStepUp(open);
     if (!live() || S.seg !== "preview") return;
     if (!r || !r.ok) { bar.replaceChild(h("span", { class: "small", text: "" }), bar.firstChild); holder.appendChild(msg(r && r.code === "web_off" ? "warn" : "err", (r && r.error) || "The preview couldn't be opened.")); return; }
     document.getElementById("pvLabel").textContent = "👁 " + r.label;
+    var wh = document.getElementById("pvSampleWhere");   // a customer's page is the server's choice (website / Telegram)
+    if (wh && pv.sample) wh.textContent = sampleWhere(pv.sample, r.flavour);
     holder.appendChild(phone(r.url));
   }
   function phone(url) {
@@ -382,13 +387,88 @@
   }
   P.shopPreview = previewSegment;
 
+  // --- 🧪 Sample order: a made-up order shown only in this preview (owner, 9 Dec 2026) -----------------------------
+  // Carried by the preview's ticket on the server (never saved in the shop, never sent, never counted); "Show in
+  // preview" opens a new preview with it, "Clear" one without it.
+  var SAMPLE_WHERE = { payment: "Pending Orders → Not paid yet", receipt: "Pending Orders → Payment being checked",
+    preparing: "Pending Orders and 📦 My Orders", delivered: "My Subscriptions and 📦 My Orders" };
+  var SAMPLE_WHERE_SITE = { payment: "My subscriptions → Pending", receipt: "My subscriptions → Pending",
+    preparing: "My subscriptions → Pending", delivered: "My subscriptions → Delivered" };
+  function sampleControl(body, cfg, pv) {
+    var card = h("div", { class: "card stack", id: "pvSample" }, [h("b", { text: "🧪 Sample order" })]);
+    body.appendChild(card);
+    if (pv.mode === "visitor") {
+      card.appendChild(h("p", { class: "muted small", text: "A visitor has no orders: choose a customer or a coworker above to see a sample order in their Shop." }));
+      return;
+    }
+    if (!pv.subject) { card.appendChild(h("p", { class: "muted small", text: "Choose who to preview as, then add a sample order." })); return; }
+    card.appendChild(h("p", { class: "muted small", text: "A made-up order shown only in this preview: nothing is saved, sent, counted or seen by anyone else. Logins are fake (sample.user / Sample-1234)." }));
+    var items = cfg.items || [];
+    if (!items.length) { card.appendChild(h("p", { class: "muted small", text: "No subscription is on sale." })); return; }
+    if (!pv.draft || !pv.draft.length) pv.draft = (pv.sample || [{ item: items[0].id, stage: "delivered" }]).map(function (e) { return Object.assign({}, e); });
+    var byId = {};
+    items.forEach(function (it) { byId[it.id] = it; });
+    var rows = h("div", { class: "stack" });
+    card.appendChild(rows);
+    function drawRows() {
+      rows.textContent = "";
+      pv.draft.forEach(function (e, i) {
+        if (!byId[e.item]) e.item = items[0].id;
+        var it = byId[e.item];
+        var sel = h("select", { "aria-label": "Sample subscription " + (i + 1), "data-sample-item": String(i) }, items.map(function (x) {
+          return h("option", { value: x.id, text: x.name + (x.web ? "" : " (not on the website)") });
+        }));
+        sel.value = e.item;
+        sel.addEventListener("change", function () { e.item = sel.value; if ((byId[e.item].addons || []).indexOf(e.addon) < 0) delete e.addon; drawRows(); });
+        var stage = h("select", { "aria-label": "Sample stage " + (i + 1), "data-sample-stage": String(i) }, (cfg.stages || []).map(function (x) {
+          return h("option", { value: x[0], text: x[1] });
+        }));
+        stage.value = e.stage;
+        stage.addEventListener("change", function () { e.stage = stage.value; });
+        var line = h("div", { class: "row pvsample" }, [h("span", { class: "small muted", text: pv.draft.length > 1 ? (i + 1) + "." : "" }), sel, stage]);
+        if ((it.addons || []).length) {
+          var add = h("select", { "aria-label": "Sample add-on " + (i + 1), "data-sample-addon": String(i) },
+            [h("option", { value: "", text: "No add-on" })].concat(it.addons.map(function (a) { return h("option", { value: a, text: "+ " + ((cfg.addons || {})[a] || a) }); })));
+          add.value = e.addon || "";
+          add.addEventListener("change", function () { if (add.value) e.addon = add.value; else delete e.addon; });
+          line.appendChild(add);
+        }
+        if (i > 0) {
+          var rm = h("button", { class: "btn line small", type: "button", text: "✕", "aria-label": "Remove the second sample order" });
+          rm.addEventListener("click", function () { pv.draft.splice(i, 1); drawRows(); });
+          line.appendChild(rm);
+        }
+        rows.appendChild(line);
+      });
+    }
+    drawRows();
+    var more = h("button", { class: "btn line small", type: "button", text: "➕ A second one", id: "pvSampleMore" });
+    more.addEventListener("click", function () { if (pv.draft.length < 2) { pv.draft.push({ item: pv.draft[0].item, stage: "payment" }); drawRows(); } });
+    var go = h("button", { class: "btn small", type: "button", text: "Show in preview", id: "pvSampleShow" });
+    go.addEventListener("click", function () { pv.sample = pv.draft.map(function (e) { return Object.assign({}, e); }); screenShop(); });
+    var btns = h("div", { class: "row" }, [more, go]);
+    if (pv.sample) {
+      var clear = h("button", { class: "btn line small", type: "button", text: "Clear", id: "pvSampleClear" });
+      clear.addEventListener("click", function () { pv.sample = null; screenShop(); });
+      btns.appendChild(clear);
+    }
+    card.appendChild(btns);
+    if (pv.sample) {
+      card.appendChild(h("p", { class: "small", id: "pvSampleWhere", text: sampleWhere(pv.sample, pv.flavour) }));
+    }
+  }
+  function sampleWhere(sample, flavour) {
+    var where = flavour === "site" ? SAMPLE_WHERE_SITE : SAMPLE_WHERE;
+    return "In the preview: " + sample.map(function (e) { return where[e.stage] || ""; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).join(" · ") + ". Order numbers are negative (#-1, #-2): they can't be a real order's.";
+  }
+
   // --- Preview as a customer / a coworker (S4): a fresh check, then their own Shop, view only, passwords hidden ------
   var WHO = [["visitor", "A visitor"], ["customer", "A customer"], ["coworker", "A coworker"]];
   function previewWho(body, box, pv) {
     var chips = h("div", { class: "chips" });
     WHO.forEach(function (w) {
       var b = h("button", { type: "button", class: pv.mode === w[0] ? "on" : "", text: w[1], "data-who": w[0] });
-      b.addEventListener("click", function () { if (pv.mode !== w[0]) { pv.mode = w[0]; pv.subject = null; pv.subjectLabel = ""; } screenShop(); });
+      b.addEventListener("click", function () { if (pv.mode !== w[0]) { pv.mode = w[0]; pv.subject = null; pv.subjectLabel = ""; pv.sample = null; } screenShop(); });
       chips.appendChild(b);
     });
     body.appendChild(chips);

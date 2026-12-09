@@ -544,16 +544,30 @@ def _preview_label(mode: str, flavour: str, subject) -> str:
 @route("shop/preview/open", "POST")
 async def api_preview_open(request, sess):
     """{mode, flavour, subject?} → {url}: a one-use ticket for the frame (customer / coworker: S4)."""
+    return await _open_preview(request, sess, await ap._body(request), sample=False)
+
+
+@route("shop/preview/sample", "POST")
+async def api_preview_sample(request, sess):
+    """🧪 {mode: customer|coworker, flavour, subject, samples: [{item, stage, addon?}] (1–2)} → {url}: a preview like
+    shop/preview/open whose ticket carries made-up orders, shown only in that preview (see "Sample orders" below)."""
+    return await _open_preview(request, sess, await ap._body(request), sample=True)
+
+
+async def _open_preview(request, sess, data, sample: bool):
     if "preview" not in ap.shop_actions_on():
         raise PanelError(404, "The preview is switched off.", "off")
-    data = await ap._body(request)
     mode, flavour = data.get("mode"), data.get("flavour")
     if mode not in MODES or flavour not in FLAVOURS:
         raise PanelError(400, "Invalid request.", "bad_request")
+    if sample and mode == "visitor":
+        raise PanelError(400, "A visitor has no orders: preview a customer or a coworker to see a sample order.",
+                         "bad_request")
     s = S()
     subject = None
     if mode != "visitor":
         subject, flavour = _preview_subject(sess, mode, data.get("subject"), flavour)
+    samples = _sample_clean(data.get("samples"), flavour) if sample else None
     if flavour == "site" and not s._web_enabled():
         raise PanelError(409, "The website is switched off (WEB_SHOP_ENABLED isn't set), so there is nothing to preview "
                               "there. The Telegram Shop preview works.", "web_off")
@@ -568,12 +582,25 @@ async def api_preview_open(request, sess):
     ticket = secrets.token_urlsafe(32)
     now = time.time()
     ap._x("INSERT INTO panel_previews (ticket_hash, mode, flavour, subject, session_id, ticket_expires, expires_at, "
-          "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (_h(ticket), mode, flavour, subject, sess["id"],
-                                                          now + TICKET_SECONDS, now + TOKEN_SECONDS, now))
-    audit("preview_open", request, sess, {"mode": mode, "flavour": flavour, "subject": subject})
+          "created_at, sample_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          (_h(ticket), mode, flavour, subject, sess["id"], now + TICKET_SECONDS, now + TOKEN_SECONDS, now,
+           json.dumps({"at": _sample_now(), "orders": samples}) if samples else None))
+    if samples:
+        detail = {"mode": mode, "flavour": flavour, "subject": subject, "item": samples[0]["item"],
+                  "stage": samples[0]["stage"]}
+        if samples[0].get("addon"):
+            detail["addon"] = samples[0]["addon"]
+        if len(samples) > 1:
+            detail.update(item2=samples[1]["item"], stage2=samples[1]["stage"])
+            if samples[1].get("addon"):
+                detail["addon2"] = samples[1]["addon"]
+        audit("shop_preview_sample", request, sess, detail)
+    else:
+        audit("preview_open", request, sess, {"mode": mode, "flavour": flavour, "subject": subject})
     site = s._web_site_url()
+    label = _preview_label(mode, flavour, subject) + (" · 🧪 sample order" if samples else "")
     return _j({"ok": True, "url": f"{site}/preview-{flavour}#t={ticket}", "origin": ap._url_origin(site),
-               "label": _preview_label(mode, flavour, subject), "flavour": flavour, "mode": mode})
+               "label": label, "flavour": flavour, "mode": mode, "sample": len(samples or [])})
 
 
 def _preview_subject(sess, mode, subject, flavour):
@@ -605,7 +632,10 @@ async def api_preview_state(request, sess):
     """What the Preview segment needs: the website on/off, the Toolkit's address, the switches."""
     s = S()
     return _j({"ok": True, "web": bool(s._web_enabled()), "site": s._web_site_url(), "toolkit": ap.toolkit_frame_url(),
-               "can": can()})
+               "can": can(), "sample": {"items": sample_items(), "stages": [[k, SAMPLE_STAGE_LABELS[k]]
+                                                                             for k in SAMPLE_STAGES],
+                                        "addons": {a: S().addon_short_name(a) for a in S().UPTODATE_AI_ADDONS
+                                                   if a in S().MENU}}})
 
 
 def _site_page_headers() -> dict:
@@ -670,12 +700,15 @@ async def http_preview_open(request):
                  (now, _h(token) if token else None, now + TOKEN_SECONDS, row["id"]))
     if used != 1:
         return _pv_json({"ok": False, "error": "This preview has expired."}, 401)
+    orders = sample_orders(row) if row["mode"] != "visitor" else []
     payload = {"ok": True, "mode": row["mode"], "flavour": row["flavour"],
-               "label": _preview_label(row["mode"], row["flavour"], row["subject"]), "uid": "", "tok": "", "web": None}
+               "label": _preview_label(row["mode"], row["flavour"], row["subject"]) + (" · 🧪 sample order" if orders else ""),
+               "uid": "", "tok": "", "web": None}
     if row["mode"] == "visitor":
         payload["subs"] = _visitor_subs(row["flavour"])
     else:
         payload.update(_subject_payload(row, token))
+        _sample_into_blob(payload.get("subs"), orders, row["mode"])   # 🧪 only this preview's blob
     return _pv_json(payload)
 
 
@@ -708,6 +741,227 @@ def _subject_payload(row, token) -> dict:
                       "verified": True, "name": (acct.get("name") or "")[:60], "methods": {}, "unread": 0,
                       "preview": True}
     return out
+
+
+# --- 🧪 Sample orders (owner, 9 Dec 2026: "push a fake order to the preview page so that I see how it appears") ------
+# Made-up orders carried by ONE preview's ticket row (panel_previews.sample_json in the panel's own file, gone with the
+# ticket / token): never written to the shop DB, so never in sales, stats, the Excel, the Google sheet, coworker
+# figures, the Inbox, Telegram, @Utdreg_bot or the chatbot. Only preview_middleware (a request with that preview's pv_
+# token) and the ticket swap (its subs blob) add them; every other request never sees them. Their ids are negative
+# (order / unit / delivery -1, -2), so they can't be a real row's; a request for a negative id in that preview is
+# answered from the sample, without the handler. Fake logins only ("sample.user" / "Sample-1234"), shown unmasked.
+SAMPLE_STAGES = ("payment", "receipt", "preparing", "delivered")
+SAMPLE_STAGE_LABELS = {"payment": "Awaiting payment", "receipt": "Receipt sent (payment being checked)",
+                       "preparing": "Being prepared (paid, waiting for delivery)", "delivered": "Delivered"}
+SAMPLE_MAX = 2
+SAMPLE_USER, SAMPLE_PASS, SAMPLE_CODE = "sample.user", "Sample-1234", "SAMPLE-0000"
+_SAMPLE_ORDER_STATUS = {"payment": "awaiting_payment", "receipt": "awaiting_confirmation", "preparing": "paid",
+                        "delivered": "delivered"}
+_SAMPLE_UNIT_STATE = {"payment": "awaiting_payment", "receipt": "awaiting_confirmation",
+                      "preparing": "awaiting_delivery", "delivered": "delivered"}
+SAMPLE_NOT_YET = "Not delivered yet — we'll notify you here as soon as it's ready."
+
+
+def _sample_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+
+
+def sample_items() -> list:
+    """What a sample order can be: every subscription on sale (not removed), with the add-ons a plan can carry."""
+    s = S()
+    out = []
+    for r in s.shop_catalog_rows():
+        if r["removed"] or r["id"] in s.UPTODATE_AI_ADDONS:
+            continue
+        out.append({"id": r["id"], "name": r["name"], "web": not s.web_item_hidden(r["id"]),
+                    "addons": sorted(a for a in s.UPTODATE_AI_ADDONS if a in s.MENU)
+                    if r["id"] in s.UPTODATE_PLAN_ITEMS else []})
+    return out
+
+
+def _sample_clean(raw, flavour: str) -> list:
+    """[{item, stage, addon?}] (1–SAMPLE_MAX), each checked against what is on sale (and on the website for a website
+    preview); anything else is a 400."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= SAMPLE_MAX:
+        raise PanelError(400, "Choose one or two sample orders.", "bad_request")
+    items = {r["id"]: r for r in sample_items()}
+    out = []
+    for e in raw:
+        if not isinstance(e, dict):
+            raise PanelError(400, "Invalid request.", "bad_request")
+        item, stage, addon = e.get("item"), e.get("stage"), e.get("addon") or None
+        if not isinstance(item, str) or item not in items:
+            raise PanelError(400, "Choose a subscription that is on sale.", "bad_request")
+        if stage not in SAMPLE_STAGES:
+            raise PanelError(400, "Choose a stage.", "bad_request")
+        if addon is not None and (not isinstance(addon, str) or addon not in items[item]["addons"]):
+            raise PanelError(400, "That add-on doesn't go with this subscription.", "bad_request")
+        if flavour == "site" and not items[item]["web"]:
+            raise PanelError(400, f"{items[item]['name']} isn't sold on the website.", "bad_request")
+        out.append({"item": item, "stage": stage, **({"addon": addon} if addon else {})})
+    return out
+
+
+def _sample_text(item: str, addon, mode: str, day: str) -> str:
+    """A delivery text built like a real one (the same templates the bot sends), with made-up values."""
+    s = S()
+    if mode == "coworker":
+        text = s.coworker_credentials_text(item, SAMPLE_USER, SAMPLE_PASS)
+    else:
+        kind = s.delivery_template_kind(item)
+        if kind.startswith("uptodate"):
+            text = s.uptodate_delivery_form(item, SAMPLE_USER, SAMPLE_PASS)
+        elif kind == "imd":
+            m = re.search(r"(\d+)([my])$", item)
+            text = s.build_imd_delivery_message(SAMPLE_USER, SAMPLE_PASS, day[:10], (m.group(1) + m.group(2)) if m else None)
+        else:
+            text = (f"Subscription: {s.MENU.get(item, (item,))[0]}\nDate: {day[:10]}\n\nUsername: {SAMPLE_USER}\n"
+                    f"Password: {SAMPLE_PASS}")
+    if addon:
+        lines = []
+        label = s.addon_short_name(addon)
+        if addon in s.UPTODATE_AI_ON_ACCOUNT:
+            expert = "Uptodate Expert AI (Official App) - 1 Year" if addon == "uptodate_ai_both_1y" else label
+            lines.append(s.ADDON_EXPERT_NOTE.format(name=expert))
+        if s.UPTODATE_AI_CODE_POOL.get(addon):
+            lines.append(f"🤖 Uptodate AI (Telegram Bot) - 1 Year:\n1️⃣ Click on @Up2down_bot\n2️⃣ Type /Redeem {SAMPLE_CODE}")
+        if lines:
+            text += "\n\n" + "\n\n".join(lines)
+    return text
+
+
+def sample_orders(row) -> list:
+    """The preview's sample orders, worked out now (names and prices as they are): [] when it has none."""
+    try:
+        data = json.loads((row or {}).get("sample_json") or "null")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("orders"), list):
+        return []
+    s = S()
+    at = str(data.get("at") or _sample_now())[:19]
+    cw = row["subject"] if row.get("mode") == "coworker" else None
+    out = []
+    for n, e in enumerate(data["orders"][:SAMPLE_MAX], 1):
+        item, stage, addon = e.get("item"), e.get("stage"), e.get("addon")
+        if item not in s.MENU or stage not in SAMPLE_STAGES:
+            continue
+        price = s._coworker_unit_price_by_id(item, cw) if cw else s.customer_price(item)
+        if addon and addon in s.MENU:
+            price += s._coworker_unit_price_by_id(addon, cw) if cw else s.customer_price(addon)
+        else:
+            addon = None
+        out.append({"n": n, "id": -n, "item": item, "addon": addon, "stage": stage, "at": at,
+                    "name": s.unit_title(item, [addon] if addon else None), "price": round(float(price), 2),
+                    "text": _sample_text(item, addon, row.get("mode"), at) if stage == "delivered" else ""})
+    return out
+
+
+def _sample_into_blob(blob: dict, orders: list, mode: str) -> dict:
+    """The Shop's subs blob (Mini App: d = delivered rows, p = pending rows) with the sample orders first."""
+    if not orders or not isinstance(blob, dict):
+        return blob
+    own = 1 if mode == "customer" else 0   # as _shop_url: a coworker preview's rows are view only
+    d = [[o["name"], o["at"][:10], 1, o["id"], o["id"], o["id"]] for o in orders if o["stage"] == "delivered"]
+    p = [[o["name"], ("awaiting_delivery" if o["stage"] == "preparing" else _SAMPLE_ORDER_STATUS[o["stage"]]), o["id"],
+          o["id"], o["stage"] in ("payment", "receipt"), own, 0] for o in orders if o["stage"] != "delivered"]
+    blob["d"] = d + list(blob.get("d") or [])
+    blob["p"] = p + list(blob.get("p") or [])
+    return blob
+
+
+def _sample_web_view(o: dict) -> dict:
+    """An order as /api/web/orders and /api/web/order give it (_web_order_view), for a sample."""
+    s = S()
+    status = _SAMPLE_ORDER_STATUS[o["stage"]]
+    method = next((m for m in s.LOCAL_PAYMENT_COUNTRIES if m in s.WEB_PAYMENT_METHODS), "card")   # e.g. Lebanon
+    local, code = s.expected_local_amount(o["price"], method)
+    names = [o["item"]] + ([o["addon"]] if o["addon"] else [])
+    return {"order_id": o["id"], "status": status, "status_text": s._WEB_STATUS_TEXT.get(status, status),
+            "total": o["price"], "payment_method": method, "local_amount": local, "local_currency": code,
+            "created_at": o["at"], "items": [f"1× {s.MENU.get(i, (i,))[0]}" for i in names],
+            "can_pay": status in s.PAYABLE_ORDER_STATUSES, "can_cancel": status in s.PAYABLE_ORDER_STATUSES,
+            "discount_code": "", "missing_details": [],
+            "deliveries": [_sample_web_delivery(o)] if o["stage"] == "delivered" else [],
+            "units": [{"fulfilment_id": o["id"], "item_id": o["item"], "name": o["name"],
+                       "state": _SAMPLE_UNIT_STATE[o["stage"]]}], "sample": True}
+
+
+def _sample_web_delivery(o: dict) -> dict:
+    return {"delivery_id": o["id"], "name": o["name"], "item_id": o["item"], "text": o["text"], "delivered_at": o["at"]}
+
+
+def _sample_neg(query, key: str):
+    try:
+        v = int(query.get(key, "0"))
+    except (TypeError, ValueError):
+        return None
+    return v if v < 0 else None
+
+
+def _sample_find(orders: list, oid):
+    return next((o for o in orders if o["id"] == oid), None) if oid is not None else None
+
+
+def sample_direct(path: str, query, orders: list):
+    """(status, body) for a request about a sample (a negative id) in its preview; None for anything else."""
+    if not orders:
+        return None
+    s = S()
+    if path == "/api/my_order_detail":
+        neg = _sample_neg(query, "fulfilment_id")
+        if neg is None and str(query.get("fulfilment_id", "0") or "0") == "0":   # as the handler: a unit id first
+            neg = _sample_neg(query, "delivery_id")
+        if neg is None:
+            return None
+        o = _sample_find(orders, neg)
+        if not o:
+            return 404, {"error": "Not found"}
+        return 200, {"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
+                     "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending",
+                     "credentials": o["text"] if o["stage"] == "delivered" else SAMPLE_NOT_YET}
+    if path == "/api/delivery":
+        neg = _sample_neg(query, "delivery_id")
+        if neg is None:
+            return None
+        o = _sample_find(orders, neg)
+        return (200, {"credentials": o["text"]}) if o and o["stage"] == "delivered" else (404, {"error": "Not found"})
+    if path == "/api/unit_details":
+        if _sample_neg(query, "fid") is None:
+            return None
+        return 404, {"error": "Not found"}
+    if path == "/api/web/order":
+        neg = _sample_neg(query, "order_id")
+        if neg is None:
+            return None
+        o = _sample_find(orders, neg)
+        return (200, {"ok": True, "order": _sample_web_view(o)}) if o else (404, {"ok": False, "error": "Order not found."})
+    if path == "/api/web/delivery":
+        neg = _sample_neg(query, "id")
+        if neg is None:
+            return None
+        o = _sample_find(orders, neg)
+        if not o or o["stage"] != "delivered":
+            return 404, {"ok": False, "error": "Not found."}
+        card = s.web_delivery_card((o["id"], o["id"], o["item"], o["text"], o["at"]), None)
+        return 200, {"ok": True, "card": card}
+    return None
+
+
+def sample_merge(path: str, data, orders: list):
+    """A list answer of that preview with the sample orders added first (my_orders: the paid ones, as the real list)."""
+    if not orders or not isinstance(data, dict):
+        return data
+    if path == "/api/my_orders" and isinstance(data.get("orders"), list):
+        data["orders"] = [{"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
+                           "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending"}
+                          for o in orders if o["stage"] in ("preparing", "delivered")] + data["orders"]
+    elif path == "/api/web/orders" and isinstance(data.get("orders"), list):
+        data["orders"] = [_sample_web_view(o) for o in orders] + data["orders"]
+        if isinstance(data.get("delivered"), list):
+            data["delivered"] = [{"delivery_id": o["id"], "order_id": o["id"], "item_id": o["item"], "name": o["name"],
+                                  "delivered_at": o["at"]} for o in orders if o["stage"] == "delivered"] + data["delivered"]
+    return data
 
 
 # --- S4: what a pv_ token may do: GETs on this list, answered with passwords, serials and codes hidden ------------
@@ -810,6 +1064,11 @@ def preview_middleware():
             query.popall(k, None)   # my_orders' ?q= searches delivered passwords server-side: never in a preview
         query["uid"] = str(who)
         request = request.clone(rel_url=request.rel_url.with_query(query))
+        orders = sample_orders(row)   # 🧪 this preview's sample orders ([] for most)
+        direct = sample_direct(request.path, request.query, orders)
+        if direct is not None:   # a sample's own id (negative): answered from the sample, the shop's handler not called
+            return web.json_response(direct[1], status=direct[0], headers={"Cache-Control": "no-store",
+                                                                           "X-Content-Type-Options": "nosniff"})
         ctx = s._PREVIEW.set({"token": tok, "mode": row["mode"], "subject": row["subject"]})
         try:
             resp = await handler(request)
@@ -818,6 +1077,8 @@ def preview_middleware():
         if isinstance(resp, web.Response) and resp.content_type == "application/json" and resp.body is not None:
             try:
                 data = mask(json.loads(resp.body))
+                if resp.status == 200:
+                    data = sample_merge(request.path, data, orders)   # after the mask: the sample's logins are fake
                 resp = web.json_response(data, status=resp.status)
             except (ValueError, TypeError):
                 return _pv_refuse(500, "Something went wrong.")
