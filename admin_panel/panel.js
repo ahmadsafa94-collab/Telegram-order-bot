@@ -148,8 +148,54 @@
       if (r.ok && r.url) { location.href = r.url; return; }
       busy(btn, false); setMsg(box, "err", r.error || ERRORS.failed);
     });
-    show(h("div", { class: "card narrow stack" }, [hero("Owner sign-in", "Medic Accounts admin panel"), box, btn,
-      h("p", { class: "muted small center", text: "Then your passkey or authenticator app confirms it's you." })]));
+    var tgNote = h("p", { class: "muted small center", text: "Then your passkey or authenticator app confirms it's you." });
+    if (s.trusted_device && passkeysSupported()) {   // a trusted device: the passkey alone (no Telegram, no authenticator)
+      var pk = h("button", { class: "btn gold wide", type: "button", text: "🔑 Sign in with passkey" });
+      pk.addEventListener("click", async function () { if (await trustedSignIn(box, pk)) start(); });
+      btn.className = "btn line wide";
+      var other = h("details", null, [h("summary", { text: "Use another way" }), btn, tgNote]);
+      show(h("div", { class: "card narrow stack" }, [hero("Owner sign-in", "This is a trusted device."), box, pk,
+        h("p", { class: "muted small center", text: "Face ID, fingerprint or your device PIN. No Telegram step needed here." }), other]));
+      return;
+    }
+    show(h("div", { class: "card narrow stack" }, [hero("Owner sign-in", "Medic Accounts admin panel"), box, btn, tgNote]));
+  }
+
+  // the passkey-only sign-in on a trusted device
+  async function trustedSignIn(box, btn) {
+    busy(btn, true); setMsg(box, "", "");
+    try {
+      var o = await api("POST", "login/passkey/options");
+      if (!o.ok) { if (o.code === "not_trusted") return start().then(function () { return null; }); setMsg(box, "err", o.error); return null; }
+      var cred;
+      try { cred = await passkeyGet(o.options); } catch (e) { setMsg(box, "err", passkeyError(e)); return null; }
+      var r = await api("POST", "login/passkey/verify", { credential: cred });
+      if (!r.ok) { setMsg(box, "err", r.error); return null; }
+      return r;
+    } finally { busy(btn, false); }
+  }
+
+  // Trust this device: a passkey check (not the authenticator) in the last 5 minutes, else one now
+  async function trustDevice(box, btn) {
+    var body = { label: guessDevice() };
+    var r = await api("POST", "trust/add", body);
+    if (r && r.code === "stepup_passkey") {
+      if (!(await usePasskey(box, btn))) return null;
+      r = await api("POST", "trust/add", body);
+    }
+    if (!r || !r.ok) { setMsg(box, "err", (r && r.error) || "That didn't work."); return null; }
+    return r;
+  }
+
+  function screenOfferTrust() {
+    var box = h("div");
+    var yes = h("button", { class: "btn gold wide", type: "button", text: "Trust this device" });
+    var no = h("button", { class: "btn line wide", type: "button", text: "Not now" });
+    yes.addEventListener("click", async function () { busy(yes, true); var r = await trustDevice(box, yes); busy(yes, false); if (r) start(); });
+    no.addEventListener("click", function () { start(); });
+    show(h("div", { class: "card narrow stack" }, [hero("Trust this device?", "Only on your own phone or computer."), box,
+      h("p", { class: "muted small", text: "On a trusted device you stay signed in (up to 7 days idle, 30 days at most) and sign in again " +
+        "with your passkey alone: no Telegram step, no authenticator code. You can remove it any time in Security." }), yes, no]));
   }
 
   function screenVerify(s) {
@@ -158,7 +204,11 @@
     if (s.passkey) {
       var pb = h("button", { class: "btn gold wide", type: "button", text: "🔑 Use my passkey" });
       if (!passkeysSupported()) { pb.disabled = true; }
-      pb.addEventListener("click", async function () { var r = await usePasskey(box, pb); if (r) start(); });
+      pb.addEventListener("click", async function () {
+        var r = await usePasskey(box, pb);
+        if (r && r.offer_trust) return screenOfferTrust();
+        if (r) start();
+      });
       parts.push(pb);
     }
     if (s.totp) {
@@ -868,14 +918,39 @@
         screenSecurity();
       });
       dl.appendChild(h("li", null, [h("div", { class: "t" }, [h("b", null, [s.device || "Unknown device", s.current ? " " : "", s.current ? h("span", { class: "pill", text: "this device" }) : null]),
-        h("span", { text: "Signed in " + when(s.created_at) + " with " + (s.factor || "–") + " · last active " + when(s.last_seen) + " · network " + (s.ip || "?") })]), out]));
+        h("span", { text: "Signed in " + when(s.created_at) + " with " + (s.factor || "–").replace("_", " ") + (s.trusted ? " · trusted device" : "") + " · last active " + when(s.last_seen) + " · network " + (s.ip || "?") })]), out]));
     });
     var all = h("button", { class: "btn red", type: "button", text: "Sign out everywhere" });
     all.addEventListener("click", async function () {
-      if (!confirm("Sign out every panel session, this one included?")) return;
+      if (!confirm("Sign out every panel session, this one included, and remove every trusted device?")) return;
       await api("POST", "sessions/revoke", { all: true }); start();
     });
-    var devCard = h("section", { class: "card stack" }, [h("h2", { text: "Signed-in devices" }), dl, all]);
+    // trusted devices: the passkey alone signs in there, and sessions last longer
+    var tl = h("ul", { class: "list" });
+    (ses.trusted || []).forEach(function (t) {
+      var rm = h("button", { class: "btn red small", type: "button", text: "Remove" });
+      rm.addEventListener("click", async function () {
+        if (!confirm("Stop trusting “" + (t.label || t.device) + "”? It will need Telegram and a second step again.")) return;
+        var r = await withStepUp(function () { return api("POST", "trust/remove", { id: t.id }); });
+        if (r && !r.ok && r.code !== "stepup") setMsg(box, "err", r.error);
+        screenSecurity();
+      });
+      tl.appendChild(h("li", null, [h("div", { class: "t" }, [h("b", null, ["✅ " + (t.label || t.device || "Device"), t.current ? " " : "", t.current ? h("span", { class: "pill", text: "this device" }) : null]),
+        h("span", { text: (t.device || "") + " · trusted " + when(t.created_at) + " · last sign-in " + when(t.last_used) + " · until " + when(t.expires_at) })]), rm]));
+    });
+    var trustParts = [h("h3", { text: "Trusted devices" }), tl];
+    if (!(ses.trusted || []).length) trustParts.push(h("p", { class: "muted small", text: "None yet." }));
+    if (!ses.this_trusted && f.passkeys && f.passkeys.length) {
+      var tr = h("button", { class: "btn em", type: "button", text: "Trust this device" });
+      tr.addEventListener("click", async function () {
+        busy(tr, true); var r = await trustDevice(box, tr); busy(tr, false);
+        if (r) screenSecurity();
+      });
+      trustParts.push(tr);
+    }
+    trustParts.push(h("p", { class: "muted small", text: "A trusted device signs in with your passkey alone and stays signed in up to 30 days. " +
+      "Up to " + (ses.max_trusted || 5) + " devices. “Sign out everywhere” removes them all." }));
+    var devCard = h("section", { class: "card stack" }, [h("h2", { text: "Signed-in devices" }), dl, all].concat(trustParts));
     // sign-in methods
     var ml = h("ul", { class: "list" });
     (f.passkeys || []).forEach(function (p) {
