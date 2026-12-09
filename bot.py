@@ -5146,7 +5146,7 @@ def imd_record_unit_serial(fid, code: str):
             rec["codes"] = [c for c in (rec.get("codes") or []) if c != code] + [code]
             db_set_meta(f"imd_serial:{f}", json.dumps(rec))
     except Exception:
-        logger.exception("iMD serial %s not recorded for unit %s", code, fid)
+        logger.exception("iMD serial not recorded for unit %s", fid)
 
 
 def imd_unit_serials(fid, order_id, item_id) -> dict:
@@ -23521,6 +23521,8 @@ async def admin_sheet_core(application, action, data: dict, password=None) -> tu
                     logger.info("Delivered sheet: %s import(s) of row %s follow the edit", moved, n)
             return 200, {"ok": True, "n": n, "changed": changed}
         if action == "file":
+            if not isinstance(password, str) or not password:
+                return 400, {"ok": False, "error": "Enter the sheet password."}
             data_x = await dsheet.export_xlsx()
             locked = dsheet.encrypt_xlsx(data_x, password)
             await application.bot.send_document(
@@ -24087,7 +24089,7 @@ async def admin_delete_delivery_core(application, admin_id: int, data) -> tuple:
         return 409, {"ok": False, "error": "It isn't deleted." if restore else "It's already deleted."}
     name = unit_title(item_id, adds)
     logger.info("🗑 Delivery %s (%s, order #%s) %s by %s%s", did, item_id, order_id,
-                "restored" if restore else "deleted", admin_id, "" if restore else f": {reason}")
+                "restored" if restore else "deleted", admin_id, "" if restore else f" (reason: {len(reason)} characters)")
     notes = [f"{'♻️' if restore else '🗑'} {name} (Order #{order_id}) {'restored' if restore else 'marked DELETED'}."]
     try:   # the order's row in the delivered sheet: red with N, or pink again
         conn = sqlite3.connect(DB_PATH)
@@ -31870,8 +31872,8 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
         serial_id, serial_code = popped
         status, detail, page_text, screenshot_bytes = await attempt_imd_action(
             IMD_RENEW_URL, IMD_RENEW_FIELD_MAP, {"username": username, "serial": serial_code})
-        logger.info("iMD 2nd year for order #%s (unit %s, account %r): %s, serial %s. %s", order_id, fid, username,
-                    IMD_RESULT_WORDS.get(status, status), serial_code, " ".join(str(detail or "").split())[:200])
+        logger.info("iMD 2nd year for order #%s (unit %s): %s. %s", order_id, fid,
+                    IMD_RESULT_WORDS.get(status, status), " ".join(str(detail or "").split())[:200])
         note = {"kind": "2y", "fid": fid, "username": username}
         if status == "success":
             db_finalize_serial(serial_id, order_id, success=True)
@@ -32207,8 +32209,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     if not step_is_renew and not is_valid_email(data.get("email")):
         # A new account is registered by email (9 Dec 2026): without a usable one no serial is used; the customer is
         # asked for another (Mini App cart details are stored unchecked).
-        logger.info("iMD result for order #%s (%s): not run, the email %r isn't usable", order_id, action_label,
-                    data.get("email"))
+        logger.info("iMD result for order #%s (%s): not run, the email isn't usable", order_id, action_label)
         await _imd_ask_other_email(context, order_id, data, order, customer_user_id, action_label,
                                    "The email on file isn't a usable email address.", None)
         return
@@ -32270,11 +32271,10 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         status = "unknown"
 
     # One log line per result (the admin also gets it in Telegram), so "why didn't order X go through?" can be
-    # answered from the logs. Never the password.
-    _imd_user = data.get("imd2y_username") if imd2y_step == 2 else (data.get("prev_username") if step_is_renew else data.get("email"))
+    # answered from the logs. Never the password, the login or the serial (9 Dec 2026).
     logger.info(
-        "iMD result for order #%s (%s, account %r): %s, serial %s. %s",
-        order_id, action_label, _imd_user, IMD_RESULT_WORDS.get(status, status), serial_code,
+        "iMD result for order #%s (%s): %s. %s",
+        order_id, action_label, IMD_RESULT_WORDS.get(status, status),
         " ".join(str(detail or "").split())[:200 if step_is_renew else 600],
     )
 
