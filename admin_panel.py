@@ -2371,7 +2371,10 @@ async def api_shop_delivery_imd_serial(request, sess):
     if problem:
         _idem_drop(data)
         return _j({"ok": False, "error": problem, "code": "bad_request"}, 400)
-    return _done(data, {"ok": True, "serial": S.imd_unit_serials(fid, row[1], row[3]), "note": note})
+    # the idem cache keeps no serial (G14 review): a replay answers "saved" and the page keeps what was typed; the
+    # serial(s) and the core's note (which names codes) go to this answer only
+    _done(data, {"ok": True, "saved": True})
+    return _j({"ok": True, "saved": True, "serial": S.imd_unit_serials(fid, row[1], row[3]), "note": note})
 
 
 @route("shop/customer/chat", "GET")

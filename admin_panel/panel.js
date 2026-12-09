@@ -1868,6 +1868,7 @@
     list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Chat with the bot" }), cb, chat]));
   }
   // 🔒 The iMD serial(s) a delivered unit used (9 Dec 2026): admin only, never in anything the customer gets. ✏️ corrects it.
+  // Shared as MAPanel.imdSerialBox (Customers here, Orders → Delivered in orders.js); d = {fid, serial}.
   function imdSerialBox(d, box) {
     var wrap = h("div", { class: "adminonly" });
     function show() {
@@ -1892,7 +1893,7 @@
         var r = await withStepUp(function () { return api("POST", "shop/delivery/imd_serial", { fid: d.fid, serial: parts.join(","), idem: key }); });
         busy(save, false);
         if (!r || !r.ok) { if (!r || r.code !== "stepup") setMsg(err, "err", (r && r.error) || "Could not save."); return; }
-        d.serial = r.serial; show();
+        d.serial = r.serial || { codes: parts, source: "unit", edited: true }; show();   // a replay answers without the serial
         if (r.note) setMsg(box, "warn", r.note);
       });
       wrap.textContent = "";
@@ -1940,7 +1941,7 @@
   }
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
-    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, revealButton: revealButton,
+    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, revealButton: revealButton, imdSerialBox: imdSerialBox,
     screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
     openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });

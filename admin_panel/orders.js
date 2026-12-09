@@ -1,15 +1,18 @@
 /* 🧾 Orders (G13): Pending — every unit waiting for delivery, grouped per order, with the Mini App's Pending Orders
    buttons (📤 Deliver with the ready-made template + Access, 👁 Show, 💬 Open in chat, 🔁 Retry automatic registration,
    🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription, 🤖 Send to @Utdreg_bot, 📝 Note, 🗑 Delete order).
-   Delivered (G14) and 📑 Excel (G15) come later. Uses panel.js's helpers (window.MAPanel) and shop.js's sheet
+   Delivered (G14): every delivered subscription (text masked; opening a card loads it through the logged
+   shop/delivery/reveal, dropped after 60 s) with 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer,
+   🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox). 📑 Excel (G15) comes later.
+   Uses panel.js's helpers (window.MAPanel) and shop.js's sheet
    (MAPanel.shopUi.overlay). Everything from the server goes in with textContent / .value / DOM nodes, never as HTML. */
 (function () {
   "use strict";
   var P = window.MAPanel;
   if (!P) return;
   var h = P.h, api = P.api, msg = P.msg, setMsg = P.setMsg, busy = P.busy, kv = P.kv;
-  var O = { seg: "pending", flash: null, d: null };
-  var SEGS = [["pending", "Pending"]];   // Delivered (G14) and 📑 Excel (G15) join here
+  var O = { seg: "pending", flash: null, d: null, dq: "", dl: [], dseq: 0 };
+  var SEGS = [["pending", "Pending"], ["delivered", "Delivered"]];   // 📑 Excel (G15) joins here
   P.tabs.orders = screenOrders;
 
   function live() { return P.st.tab === "orders"; }
@@ -29,7 +32,7 @@
     var box = h("div", { id: "ordersMsg" }), body = h("div", { id: "ordersBody", class: "inbox" }, [h("p", { class: "muted", text: "Loading…" })]);
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Orders" }), seg]), box, body]);
     if (O.flash) { setMsg(box, O.flash[0], O.flash[1]); O.flash = null; }
-    return pending(body, box);
+    return O.seg === "delivered" ? delivered(body, box) : pending(body, box);
   }
 
   // one write: a fresh check when the server asks for it (or always, stepup), the button busy meanwhile, the answer's
@@ -393,6 +396,247 @@
       }
       if (r && r.field) { var el = form.querySelector('input[data-k="' + CSS.escape(r.field) + '"]'); if (el) el.focus(); }
       if (r && (r.ok || r.status === 404)) { done(); redrawAfter(r); }
+    });
+  }
+
+  // --- Delivered (G14) ------------------------------------------------------------------------------------------------
+  // a sheet holding customer data closes itself after a minute without typing or tapping (like 👁 Show)
+  function idleClose(nodes, done, box, what) {
+    var timer = null;
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(function () { done(); setMsg(box, "warn", what + " closed after a minute without typing: the details aren't kept on the page. Open it again to go on."); }, 60000);
+    }
+    nodes.forEach(function (n) { n.addEventListener("input", arm); n.addEventListener("click", arm); });
+    arm();
+    return function () { clearTimeout(timer); };
+  }
+  function delivered(body, box) {
+    body.textContent = "";
+    var search = h("input", { type: "text", id: "delSearch", maxlength: "100", autocomplete: "off", "aria-label": "Search delivered subscriptions",
+      placeholder: "🔎 #12, name, customer, ID, text, coworker, “deleted”" });
+    search.value = O.dq || "";
+    var count = h("p", { class: "muted small", id: "delCount" }), list = h("div", { class: "stack", id: "delList" }), more = h("div", { class: "stack" });
+    body.appendChild(search); body.appendChild(count); body.appendChild(list); body.appendChild(more);
+    var timer = null;
+    search.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () { O.dq = search.value.trim(); loadDelivered(true, count, list, more, box); }, 350);
+    });
+    return loadDelivered(true, count, list, more, box);
+  }
+  async function loadDelivered(reset, count, list, more, box) {
+    var seq = ++O.dseq;
+    if (reset) { O.dl = []; list.textContent = ""; list.appendChild(h("p", { class: "muted", text: "Loading…" })); }
+    var r = await api("GET", "shop/delivered?q=" + encodeURIComponent(O.dq || "") + "&offset=" + (reset ? 0 : O.dl.length));
+    if (!live() || O.seg !== "delivered" || seq !== O.dseq) return;
+    if (reset) list.textContent = "";
+    more.textContent = "";
+    if (!r.ok) { list.appendChild(msg("err", r.error || "Couldn't load.")); return; }
+    r.items.forEach(function (i) { O.dl.push(i); list.appendChild(deliveredCard(i, r, box)); });
+    count.textContent = r.total + " delivered" + (O.dq ? " match your search" : "") + (r.deleted_total ? " · " + r.deleted_total + " deleted" : "");
+    if (!O.dl.length) list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: O.dq ? "No delivered subscription matches your search." : "Nothing has been delivered yet." })]));
+    if (r.locked) more.appendChild(msg("warn", "🔒 Telegram admin is locked: “In chat” is off until you unlock it (Security)."));
+    if (O.dl.length < r.total) {
+      var b = h("button", { class: "btn line wide", type: "button", text: "Show more" });
+      b.addEventListener("click", function () { busy(b, true); loadDelivered(false, count, list, more, box); });
+      more.appendChild(b);
+    }
+  }
+  function deliveredCard(i, r, box) {
+    var can = r.can || {};
+    var head = h("button", { type: "button", class: "dhead", "aria-expanded": "false" }, [
+      h("span", { class: "dtitle" }, [h("b", { text: i.name }), h("span", { class: "muted", text: " #" + i.order_id })]),
+      h("span", { class: "pill" + (i.deleted ? " red" : ""), text: i.deleted ? "🗑 DELETED" : "✅" })]);
+    var inner = h("div", { class: "stack", hidden: true });
+    var card = h("section", { class: "card stack wcard" + (i.deleted ? " ddeleted" : ""), id: "deliv-" + (i.delivery_id || "f" + i.fid) }, [
+      head, h("p", { class: "muted small", text: (i.customer || "") + (i.user_id ? " · ID " + i.user_id : "") + " · " + (i.date || "") }),
+      i.transfer ? h("p", { class: "muted small", text: "🔁 from " + i.transfer.from + " (" + i.transfer.date + ")" }) : null,
+      tags(i),
+      i.deleted ? h("p", { class: "ddel", text: "🗑 Deleted " + i.deleted.date + " — " + i.deleted.reason }) : null, inner]);
+    var timer = null;
+    function collapse() { clearTimeout(timer); timer = null; inner.textContent = ""; inner.hidden = true; head.setAttribute("aria-expanded", "false"); }
+    head.addEventListener("click", async function () {
+      if (!inner.hidden) { collapse(); return; }
+      var full = null;
+      if (can.deliver && i.delivery_id && i.has_text) {   // the full text: a logged reveal (a fresh check within 15 min)
+        busy(head, true);
+        var x = await P.withStepUp(function () { return api("POST", "shop/delivery/reveal", { delivery_id: i.delivery_id }); });
+        busy(head, false);
+        if (!x || !x.ok) { if (x && x.code !== "stepup") setMsg(box, "err", x.error || "Couldn't load the text."); return; }
+        full = x.text;
+        timer = setTimeout(collapse, 60000);   // the text leaves the page after 60 s
+      }
+      drawOpen(i, can, r, inner, full, box);
+      inner.hidden = false; head.setAttribute("aria-expanded", "true");
+    });
+    return card;
+  }
+  function drawOpen(i, can, r, inner, full, box) {
+    inner.textContent = "";
+    var pre = h("pre", { class: "itext", text: full !== null ? full : (i.text || "No text on file for this delivery.") });
+    inner.appendChild(pre);
+    if (full === null && i.has_text) inner.appendChild(h("p", { class: "muted small", text: "Passwords and codes are hidden (📤 Deliver is switched off)." }));
+    if (i.serial && i.fid) inner.appendChild(P.imdSerialBox({ fid: i.fid, serial: i.serial }, box));
+    if (i.admin_note) inner.appendChild(h("p", { class: "onote", text: "📝 " + i.admin_note }));
+    var row = h("div", { class: "wacts" });
+    function btn(text, fn, cls) { var b = h("button", { class: "btn " + (cls || "line") + " small", type: "button", text: text }); b.addEventListener("click", function () { fn(b); }); row.appendChild(b); return b; }
+    if (full) btn("📋 Copy", function () {
+      var ok = function () { setMsg(box, "ok", "Copied."); };
+      var sel = function () { var rg = document.createRange(); rg.selectNodeContents(pre); var w = window.getSelection(); w.removeAllRanges(); w.addRange(rg); setMsg(box, "warn", "Select the text and copy it."); };
+      try { navigator.clipboard.writeText(full).then(ok, sel); } catch (e) { sel(); }
+    });
+    if (can.delivered) {
+      if (i.delivery_id && !i.deleted && full) btn("✏️ Edit", function () { openEditDelivery(i, full, box); });
+      if (i.delivery_id && !i.deleted) {
+        var chat = btn("💬 In chat", function (b) { run(b, "shop/orders/chat", { action: "editdeliv", id: i.delivery_id, idem: P.idem() }, box); });
+        if (r.locked) { chat.disabled = true; chat.title = "Telegram admin is locked"; }
+      }
+      if (i.can_delete) btn(i.deleted ? "♻️ Restore" : "🗑 Delete", function (b) { if (i.deleted) restoreDelivery(i, b, box); else openDeleteDelivery(i, box); }, i.deleted ? "line" : "red");
+      if (i.can_transfer) btn("🔁 Transfer", function () { openTransfer(i, box); });
+      if (i.can_reregister) btn("🔁 Register again", function () { openRereg(i, box); });
+    }
+    if (row.firstChild) inner.appendChild(row);
+    var lines = (i.rereg_open ? ["🔁 Being registered again (order #" + i.rereg_open + " in Pending)"] : [])
+      .concat((i.rereg || []).map(function (x) { return "🔁 Registered again " + x.date + " (order #" + x.order_id + ")" + (x.old_user ? " · old login: " + x.old_user : ""); }));
+    if (lines.length) inner.appendChild(h("p", { class: "muted small pre", text: lines.join("\n") }));
+  }
+  function noCustomer(i) { return !!i.admin && !i.user_id; }   // an order by the admin without a Telegram customer
+  function closer(r) { return !!r && (r.ok || r.status === 404 || r.status === 409); }
+
+  // ✏️ Edit what was delivered (the Mini App's openEditDelivery): the full text, ☑ tell the customer
+  function openEditDelivery(i, full, box) {
+    var ta = h("textarea", { rows: "10", maxlength: "3500", "aria-label": "Account details the customer received" });
+    ta.value = full;
+    var tell = h("input", { type: "checkbox", "aria-label": "Tell the customer" }); tell.checked = !noCustomer(i);
+    var err = h("div"), save = h("button", { class: "btn gold wide", type: "button", text: "💾 Save changes" });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var close = overlay([h("h2", { text: "✏️ Edit · " + i.name + " · Order #" + i.order_id }), h("p", { class: "muted small", text: i.customer || "" }),
+      h("label", { class: "small", text: "Account details the customer received" }), ta,
+      noCustomer(i) ? null : h("label", { class: "check" }, [tell, h("span", { text: "Tell the customer (their message is updated)" })]), err, save, cancel].filter(Boolean));
+    var stop = idleClose([ta, tell], done, box, "✏️ Edit");
+    function done() { stop(); ta.value = ""; close(); }
+    var key = P.idem();   // one per sheet: a lost answer + a second tap edits once
+    cancel.addEventListener("click", done);
+    save.addEventListener("click", async function () {
+      var text = ta.value.trim();
+      if (!text) { ta.focus(); setMsg(err, "err", "Type the corrected account details."); return; }
+      var r = await run(save, "shop/delivered/edit", { delivery_id: i.delivery_id, text: text, notify: noCustomer(i) ? false : tell.checked, idem: key }, err, true);
+      if (closer(r)) { done(); redrawAfter(r); }
+    });
+    ta.focus();
+  }
+
+  // 🗑 Delete (a reason, ☐ tell the customer) / ♻️ Restore
+  function openDeleteDelivery(i, box) {
+    var ta = h("textarea", { rows: "3", maxlength: "500", "aria-label": "Why is it deleted", placeholder: "Why? (required)" });
+    var tell = h("input", { type: "checkbox", "aria-label": "Tell the customer" });
+    var err = h("div"), go = h("button", { class: "btn red wide", type: "button", text: "🗑 Delete" });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var close = overlay([h("h2", { text: "🗑 Delete · " + i.name + " · #" + i.order_id }),
+      h("p", { class: "muted small", text: "A marker, not a refund: it stays here marked DELETED with your reason, the customer no longer sees it, its Excel row turns red. ♻️ Restore undoes it." }),
+      ta, noCustomer(i) ? null : h("label", { class: "check" }, [tell, h("span", { text: "Tell the customer it's no longer active" })]), err, go, cancel].filter(Boolean));
+    var key = P.idem();
+    cancel.addEventListener("click", close);
+    go.addEventListener("click", async function () {
+      var reason = ta.value.trim();
+      if (reason.length < 3 || reason.length > 500) { ta.focus(); setMsg(err, "err", "Write the reason (3–500 characters)."); return; }
+      if (!confirm("Delete " + i.name + " #" + i.order_id + "?")) return;
+      var r = await run(go, "shop/delivered/delete", { delivery_id: i.delivery_id, reason: reason, notify: tell.checked, idem: key }, err, true);
+      if (closer(r)) { close(); redrawAfter(r); }
+    });
+    ta.focus();
+  }
+  async function restoreDelivery(i, b, box) {
+    if (!confirm("Restore " + i.name + " #" + i.order_id + "? The customer sees it again and its Excel row turns pink.")) return;
+    redrawAfter(await run(b, "shop/delivered/delete", { delivery_id: i.delivery_id, restore: true, idem: P.idem() }, box, true));
+  }
+
+  // 🔁 Transfer: the customer typed is looked up first (preview), then that Telegram ID is sent
+  function openTransfer(i, box) {
+    var who = h("input", { type: "text", maxlength: "100", autocomplete: "off", spellcheck: "false", "aria-label": "New customer", placeholder: "Telegram ID, @username or t.me link" });
+    var out = h("p", { class: "small pre", id: "trResolved" });
+    var nNew = h("input", { type: "checkbox", "aria-label": "Send the details to the new customer" }); nNew.checked = true;
+    var nOld = h("input", { type: "checkbox", "aria-label": "Tell the old customer" });
+    var err = h("div"), send = h("button", { class: "btn gold wide", type: "button", text: "🔁 Transfer", disabled: true });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var close = overlay([h("h2", { text: "🔁 Transfer · " + i.name + " · #" + i.order_id }),
+      h("p", { class: "muted small", text: "Now with " + i.customer + ". It moves out of their subscriptions into the new customer's." }), who, out,
+      h("label", { class: "check" }, [nNew, h("span", { text: "Send the account details to the new customer" })]),
+      h("label", { class: "check" }, [nOld, h("span", { text: "Tell the old customer" })]), err, send, cancel]);
+    var T = { seq: 0, to: null, label: "" }, timer = null, key = P.idem();
+    cancel.addEventListener("click", function () { clearTimeout(timer); close(); });
+    who.addEventListener("input", function () { T.to = null; T.seq++; send.disabled = true; clearTimeout(timer); timer = setTimeout(preview, 450); });
+    async function preview() {
+      var v = who.value.trim(), seq = ++T.seq;
+      out.className = "small pre muted";
+      if (!v) { out.textContent = ""; return; }
+      out.textContent = "Looking them up…";
+      var r = await P.withStepUp(function () { return api("POST", "shop/delivered/transfer/preview", { delivery_id: i.delivery_id, customer: v }); });
+      if (seq !== T.seq) return;
+      if (!r || !r.ok) { out.className = "small pre owarn"; out.textContent = (r && r.error) || "Couldn't look them up."; return; }
+      out.className = "small pre";
+      out.textContent = "→ " + r.to.label + " · ID " + r.to.user_id + (r.to.warning ? "\n⚠️ " + r.to.warning : "") +
+        (r.kind === "import" ? "" : r.moves_order ? "\nThe whole order #" + r.order_id + " moves with it." : "\nOnly this item moves; order #" + r.order_id + " stays with the buyer.");
+      T.to = r.to.user_id; T.label = r.to.label; send.disabled = false;
+    }
+    send.addEventListener("click", async function () {
+      if (!T.to || !confirm("Transfer it to " + T.label + "?")) return;
+      var r = await run(send, "shop/delivered/transfer", { delivery_id: i.delivery_id, customer: String(T.to), notify_new: nNew.checked, notify_old: nOld.checked, idem: key }, err, true);
+      if (closer(r)) { close(); redrawAfter(r); return; }
+      if (fresh(r)) key = P.idem();
+      send.disabled = !T.to;
+    });
+    who.focus();
+  }
+
+  // 🔁 Register again: a new account that overwrites the old one once delivered (not a sale), the Mini App's replacement form
+  async function openRereg(i, box) {
+    var what = h("p", { class: "muted small pre", text: "Loading…" }), sel = h("select", { class: "osel", "aria-label": "Registered again as" });
+    var form = h("div", { class: "stack" }), dates = h("div"), err = h("div");
+    var tell = h("input", { type: "checkbox", "aria-label": "Send the new details to the customer" }); tell.checked = true;
+    var save = h("button", { class: "btn gold wide", type: "button", text: "🔁 Register again", hidden: true });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var close = overlay([h("h2", { text: "🔁 Register again · " + i.name }), what, h("label", { class: "small", text: "Registered again as" }), sel,
+      form, h("p", { class: "muted small", text: "Dates" }), dates, h("label", { class: "check" }, [tell, h("span", { text: "Send the new details to the customer" })]), err, save, cancel]);
+    var stop = function () {};
+    function done() { stop(); form.textContent = ""; close(); }
+    cancel.addEventListener("click", done);
+    var d = await P.withStepUp(function () { return api("POST", "shop/delivered/rereg/form", { delivery_id: i.delivery_id }); });
+    if (!d || !d.ok) { what.textContent = ""; if (!d || d.code !== "stepup") setMsg(err, "err", (d && d.error) || "Couldn't load the form."); else done(); return; }
+    stop = idleClose([form, sel, dates], done, box, "🔁 Register again");
+    var rp = d.replace || {}, R = { dates: "keep", vals: {}, key: P.idem() };
+    Object.keys(rp.prefill || {}).forEach(function (k) { if (k !== "password") R.vals[k] = rp.prefill[k]; });
+    what.textContent = "🔁 Replaces " + (rp.order_id ? "order #" + rp.order_id : "row " + rp.row) + " · " + (rp.name || "") + " · " + (rp.customer || "") +
+      (rp.old_user ? "\nOld login: " + rp.old_user : "") + (rp.start ? " · started " + rp.start : "") +
+      "\nNot a sale: no price, nothing in the sales. The old login stays until the new one is delivered; then it is overwritten in the bot and in your sheet.";
+    (d.products || []).forEach(function (p) { sel.appendChild(h("option", { value: p.id, text: p.name })); });
+    if ((d.products || []).some(function (p) { return p.id === rp.item_id; })) sel.value = rp.item_id;
+    function product() { return (d.products || []).filter(function (p) { return p.id === sel.value; })[0]; }
+    function keep() { form.querySelectorAll("input[data-k]").forEach(function (x) { R.vals[x.getAttribute("data-k")] = x.value; }); }
+    function fields() { var p = product(); return p && p.details ? (((d.forms || {})[p.kind || "generic"] || {}).new || []) : []; }
+    function drawForm() {
+      form.textContent = "";
+      var list = fields();
+      if (list.length) form.appendChild(h("p", { class: "muted small", text: "New account details (a registration again is always a new account)" }));
+      list.forEach(function (f) {
+        var inp = h("input", { type: f[0] === "email" ? "email" : "text", "data-k": f[0], "aria-label": f[1], autocomplete: "off", maxlength: "200" });
+        inp.value = R.vals[f[0]] || "";
+        form.appendChild(h("label", { class: "small", text: f[1] })); form.appendChild(inp);
+      });
+    }
+    function drawDates() { dates.textContent = ""; dates.appendChild(options([["keep", "Keep the original start and expiry"], ["fresh", "Fresh period from today"]], R.dates, function (v) { R.dates = v; drawDates(); })); }
+    sel.addEventListener("change", function () { keep(); drawForm(); });
+    drawForm(); drawDates(); save.hidden = false;
+    save.addEventListener("click", async function () {
+      keep();
+      var p = product();
+      if (!p) { setMsg(err, "err", "Pick the subscription."); return; }
+      var details = null;
+      if (p.details) { details = { account_type: "new" }; fields().forEach(function (f) { details[f[0]] = String(R.vals[f[0]] || "").trim(); }); }
+      var r = await run(save, "shop/delivered/rereg", { delivery_id: i.delivery_id, item_id: p.id, details: details, dates: R.dates, notify: tell.checked, idem: R.key }, err, true);
+      if (closer(r)) { done(); redrawAfter(r); return; }
+      if (fresh(r)) R.key = P.idem();
     });
   }
 

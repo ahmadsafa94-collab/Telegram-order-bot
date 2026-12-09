@@ -1,15 +1,17 @@
 """🧾 The admin panel's Orders tab (Medic-ChatBot MAP.md G13, owner 9 Dec 2026): Pending (G13) — every unit waiting for
 delivery, grouped per order, with the Mini App's Pending Orders buttons: 📤 Deliver (template + Access), 👁 Show, 💬 Open
 in chat, 🔁 Retry automatic registration (iMD), 🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription,
-🤖 Send to @Utdreg_bot, 📝 Note and 🗑 Delete order. Delivered (G14) and 📑 Excel (G15) come later.
+🤖 Send to @Utdreg_bot, 📝 Note and 🗑 Delete order. Delivered (G14) — every delivered subscription with the Mini App's
+Delivered buttons: 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer, 🔁 Register again and the 🔒 iMD
+serial (admin_panel's shop/delivery/imd_serial). 📑 Excel (G15) comes later.
 
 Routes are panel routes (admin_panel.route: the admin host, a full sign-in, Origin + CSRF on POSTs). Every write calls the
 same bot.py function the Mini App calls ("Orders cores", MAP B7), in-process: it works while 🔒 Telegram admin is locked
 (only "Open in chat" is refused then: it continues in Telegram). Switch `orders` (ADMIN_PANEL_ACTIONS); 📤 Deliver and
 👁 Show keep `deliver` (admin_panel's shop/unit/deliver, shop/unit/reveal).
 
-Secrecy: the list masks passwords, serials and codes (ap._mask_fields); the full details leave the server only through a
-logged reveal (shop/unit/reveal, shop/orders/unit/details). Audit rows, logs and the idem cache never carry customers'
+Secrecy: the lists mask passwords, serials and codes (ap._mask_fields, ap._masked_info); the full details / delivered
+text leave the server only through a logged reveal (shop/unit/reveal, shop/orders/unit/details, shop/delivery/reveal). Audit rows, logs and the idem cache never carry customers'
 details, delivery texts, serials, notes or reasons (lengths only): each answer that is cached is built from a whitelist.
 """
 
@@ -386,3 +388,207 @@ async def api_orders_delete(request, sess):
             f"Order #{oid} changed meanwhile (it now has {units} item(s) waiting). Check it again before deleting.")})
     status, payload = await s.admin_delete_order_core(_app(request), oid)   # no await inside: counted and deleted at once
     return _finish(request, sess, data, "orders_delete", detail, status, payload)
+
+
+# === Delivered (G14) ======================================================================================================
+# Every delivered subscription (bot.db_admin_delivered, the Mini App's Delivered tab), text masked; the full text comes
+# from admin_panel's logged shop/delivery/reveal when a card is opened. Switch `delivered`.
+
+DELIVERED_KEYS = ("fid", "order_id", "item_id", "name", "user_id", "customer", "date", "delivery_id", "admin", "deleted",
+                  "serial", "admin_note", "via", "transfer", "can_transfer", "rereg_open", "rereg", "can_reregister",
+                  "can_delete")
+
+
+def _did(data: dict) -> int:
+    did = data.get("delivery_id")
+    if isinstance(did, bool) or not isinstance(did, int) or not 0 < did < 2 ** 62:
+        ap._idem_drop(data)
+        raise PanelError(400, "Invalid request.", "bad_request")
+    return did
+
+
+def _delivery(did: int):
+    """(order_id, user_id, item_id) of a delivery, or None."""
+    conn = sqlite3.connect(S().DB_PATH)
+    try:
+        return conn.execute("SELECT order_id, user_id, item_id FROM deliveries WHERE id = ?", (did,)).fetchone()
+    finally:
+        conn.close()
+
+
+def _fresh_post(request, sess, switch: str, bucket: str) -> None:
+    """A read-only POST (a preview, a form): the switch, a fresh check, 60 a minute; never cached."""
+    _switch(switch)
+    ap._need_stepup(sess, ap.SHOP_STEPUP_SECONDS)
+    if not S()._web_rate(f"apanel:{bucket}:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+
+
+def _refused(status: int, payload: dict):
+    """A read-only route's refusal (never cached): the core's words, code missing / changed / bad_request."""
+    code = "missing" if status == 404 else "changed" if status == 409 else "bad_request" if status in (400, 403) else "failed"
+    return _j({"ok": False, "error": str(payload.get("error") or "That didn't work.")[:500], "code": code},
+              status if status in (400, 403, 404, 409, 502, 503) else 502)
+
+
+@route("shop/delivered", "GET")
+async def api_delivered(request, sess):
+    """?q=&offset=: every delivered subscription, newest first (bot.db_admin_delivered: search by "#12", name,
+    customer, ID, the text, a coworker, "admin", "deleted" / 🗑). The delivered text is masked (passwords, serials,
+    codes); the search still runs on the full text. + total, deleted_total, can, locked. 60 a minute."""
+    if not S()._web_rate(f"apanel:delivered:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    q = request.query.get("q", "")
+    if len(q) > 100:
+        raise PanelError(400, "Search is too long.", "bad_request")
+    try:
+        offset = max(0, min(int(request.query.get("offset", "0")), 10 ** 6))
+    except ValueError:
+        offset = 0
+    s = S()
+    rows, total = s.db_admin_delivered(q, offset)
+    items = []
+    for it in rows:
+        row = {k: it.get(k) for k in DELIVERED_KEYS}
+        row["text"] = ap._masked_info(it.get("text"))
+        row["has_text"] = bool(it.get("text"))
+        items.append(row)
+    return _j({"ok": True, "items": items, "total": total, "offset": offset,
+               "deleted_total": len(s.db_deleted_delivery_ids()), "can": can(), "locked": ap.tg_admin_locked()})
+
+
+def _pop_edit_wait(request, did: int) -> None:
+    """The owner had tapped ✏️ Edit / 💬 In chat for this delivery in Telegram: that wait (and a typed text waiting for
+    "notify?") ends, so a later Telegram reply can't overwrite what the panel saved."""
+    ap._pop_waiting(request, "awaiting_edit_delivery", did)
+    try:
+        ud = request.app["application"].user_data[ap._admin_id()]
+        if ud.get("awaiting_edit_delivery_notify") == did:
+            ud.pop("awaiting_edit_delivery_notify", None)
+            ud.pop("edit_delivery_new_text", None)
+    except Exception:
+        logger.exception("panel: the Telegram edit prompt couldn't be cleared")
+
+
+@route("shop/delivered/edit", "POST")
+async def api_delivered_edit(request, sess):
+    """{delivery_id, text, notify, idem}: ✏️ Edit what was delivered (bot.admin_edit_delivery_core); notify tells the
+    customer. Never cached or audited: the text (its length only)."""
+    data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
+    if replay is not None:
+        return replay
+    did = _did(data)
+    text, notify = data.get("text"), data.get("notify", False)
+    if not isinstance(text, str) or not isinstance(notify, bool):
+        _bad(data)
+    d = _delivery(did)
+    status, payload = await S().admin_edit_delivery_core(_app(request), did, text, notify)
+    detail = {"delivery": did, "order": d[0] if d else None, "text_len": len(text.strip()), "notify": notify}
+    if status == 200:
+        _pop_edit_wait(request, did)
+    return _finish(request, sess, data, "delivered_edit", detail, status, payload)   # `text` never leaves
+
+
+@route("shop/delivered/delete", "POST")
+async def api_delivered_delete(request, sess):
+    """{delivery_id, reason, notify, restore, idem}: 🗑 Delete (a reason of 3–500 characters, notify off by default) /
+    ♻️ Restore (bot.admin_delete_delivery_core). The reason is never audited, cached or logged (its length only)."""
+    data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
+    if replay is not None:
+        return replay
+    did = _did(data)
+    restore, notify, reason = data.get("restore", False), data.get("notify", False), data.get("reason", "")
+    if not isinstance(restore, bool) or not isinstance(notify, bool) or not isinstance(reason or "", str):
+        _bad(data)
+    reason = " ".join((reason or "").split())
+    d = _delivery(did)
+    status, payload = await S().admin_delete_delivery_core(
+        _app(request), ap._admin_id(), {"delivery_id": did, "reason": reason, "restore": restore, "notify": notify})
+    detail = {"delivery": did, "order": d[0] if d else None, "reason_len": 0 if restore else len(reason),
+              "notify": False if restore else notify}
+    out = {**payload}
+    if status == 200:   # the date, never the reason
+        out["deleted"] = {"at": payload["deleted"]["at"]} if payload.get("deleted") else None
+    return _finish(request, sess, data, "delivered_restore" if restore else "delivered_delete", detail, status, out,
+                   keep=("note", "deleted"))
+
+
+@route("shop/delivered/transfer/preview", "POST")
+async def api_delivered_transfer_preview(request, sess):
+    """{delivery_id, customer}: 🔁 Transfer's preview: who the typed ID / @username / t.me link is and what would move
+    (bot.admin_transfer_delivery_core, preview). Nothing changes; never cached."""
+    _fresh_post(request, sess, "delivered", "trprev")
+    data = await ap._body(request)
+    did, who = ap._int_id(data.get("delivery_id")), data.get("customer")
+    if not isinstance(who, str) or not who.strip() or len(who) > 100:
+        raise PanelError(400, "Type the customer's Telegram ID or @username.", "bad_request")
+    status, payload = await S().admin_transfer_delivery_core(_app(request), {"delivery_id": did, "customer": who,
+                                                                            "preview": True})
+    if status != 200:
+        return _refused(status, payload)
+    return _j({"ok": True, **{k: payload.get(k) for k in ("to", "from", "kind", "moves_order", "order_id", "name")}})
+
+
+@route("shop/delivered/transfer", "POST")
+async def api_delivered_transfer(request, sess):
+    """{delivery_id, customer (the previewed Telegram ID), notify_new (on unless false), notify_old, idem}: 🔁 Transfer
+    a delivered subscription to another customer (bot.admin_transfer_delivery_core)."""
+    data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
+    if replay is not None:
+        return replay
+    did, who = _did(data), data.get("customer")
+    nnew, nold = data.get("notify_new", True), data.get("notify_old", False)
+    if not isinstance(who, str) or not re.fullmatch(r"\d{1,15}", who) or not isinstance(nnew, bool) \
+            or not isinstance(nold, bool):
+        _bad(data)
+    d = _delivery(did)
+    status, payload = await S().admin_transfer_delivery_core(_app(request), {
+        "delivery_id": did, "customer": who, "notify_new": nnew, "notify_old": nold})
+    detail = {"delivery": did, "order": d[0] if d else None, "from": d[1] if d else None, "to": int(who),
+              "moves_order": payload.get("moves_order") if status == 200 else None, "notify_new": nnew,
+              "notify_old": nold}
+    return _finish(request, sess, data, "delivered_transfer", detail, status, payload, keep=("note", "moves_order"))
+
+
+def _rereg_data(data: dict) -> dict:
+    """The core's `replaces` for the panel's routes: a delivery here; a sheet row in 📑 Excel (G15)."""
+    return {"delivery_id": data.get("delivery_id")}
+
+
+@route("shop/delivered/rereg/form", "POST")
+async def api_delivered_rereg_form(request, sess):
+    """{delivery_id}: 🔁 Register again's form (bot.admin_replacement_core, action form): what it replaces (the old login,
+    never its password), the products it can become, the account-detail fields per kind. Never cached."""
+    _fresh_post(request, sess, "delivered", "rereg")
+    data = await ap._body(request)
+    ap._int_id(data.get("delivery_id"))
+    status, payload = await S().admin_replacement_core(_app(request), {"action": "form", "replaces": _rereg_data(data)})
+    if status != 200:
+        return _refused(status, payload)
+    products = [{**{k: p.get(k) for k in ("id", "name", "details", "addon")}, "kind": _kind(p.get("id"))}
+                for p in payload.get("products") or []]
+    return _j({"ok": True, "replace": payload.get("replace"), "products": products, "forms": _forms()})
+
+
+@route("shop/delivered/rereg", "POST")
+async def api_delivered_rereg(request, sess):
+    """{delivery_id, item_id, details, dates: keep|fresh, notify, idem}: 🔁 Register again — the carrier order (a 🧾
+    admin order, total 0, "🔁 replaces #N") that overwrites the old login once delivered (bot.admin_replacement_core).
+    The details are never cached or audited."""
+    data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
+    if replay is not None:
+        return replay
+    did = _did(data)
+    item, dates, notify, details = data.get("item_id"), data.get("dates", "keep"), data.get("notify", True), data.get("details")
+    if not isinstance(item, str) or len(item) > 120 or dates not in ("keep", "fresh") or not isinstance(notify, bool) \
+            or not (details is None or isinstance(details, dict)) or len(json.dumps(details)) > 4000:
+        _bad(data)
+    d = _delivery(did)
+    status, payload = await S().admin_replacement_core(_app(request), {
+        "replaces": _rereg_data(data), "item_id": item, "details": details, "dates": dates, "notify": notify})
+    detail = {"delivery": did, "order": d[0] if d else None, "carrier": payload.get("order_id") if status == 200 else None,
+              "item": item, "dates": dates, "notify": notify}
+    if status == 200:
+        payload = {**payload, "note": f"🔁 Registering again · {payload.get('name')} · Order #{payload.get('order_id')}"
+                                      + (" · delivered" if payload.get("state") == "delivered" else " · in Pending")}
+    return _finish(request, sess, data, "rereg_create", detail, status, payload, keep=("note", "order_id", "state"))
