@@ -503,6 +503,12 @@ def _ua_hash(request) -> str:
     return _hash(request.headers.get("User-Agent", ""), "ua:")[:32]
 
 
+def _ua_family_hash(request) -> str:
+    """A trusted device is bound to the OS and browser family only (e.g. "iPhone · Safari", no versions), so a browser
+    update doesn't silently drop the trust; sessions keep their exact User-Agent binding."""
+    return _hash(_device(request.headers.get("User-Agent", "")), "uafam:")[:32]
+
+
 def _ip(request) -> str:
     return S._web_mask_ip(S._web_client_ip(request))
 
@@ -618,9 +624,13 @@ async def tg_notme_callback(update, context):
         raise ApplicationHandlerStop
     sid = int(m.group(1))
     srow = _q("SELECT trust_id FROM admin_sessions WHERE id = ?", (sid,), one=True)
-    trust_n = _trust_revoke("not me (Telegram)", trust_id=srow["trust_id"]) if srow and srow.get("trust_id") else 0
     n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'not me (Telegram)', grace_until = ? WHERE id = ? "
            "AND revoked_at IS NULL", (time.time(), time.time() + NOT_ME_GRACE_SECONDS, sid))
+    trust_n = 0
+    if n == 1:   # only when it ended a live sign-in: an old button in the chat can't strip trust from an idle device
+        trust_n = _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = 'not me (Telegram)' WHERE "
+                     "revoked_at IS NULL AND (id = ? OR created_session = ?)",
+                     (time.time(), (srow or {}).get("trust_id") or -1, sid))
     audit("notme_from_telegram", detail={"session": sid, "ended": n, "trust_removed": trust_n})
     await q.answer("That sign-in is signed out." if n else "That sign-in had already ended.", show_alert=True)
     try:
@@ -846,7 +856,7 @@ def _trust(request):
     now = time.time()
     if row is None or row["revoked_at"] is not None or now >= row["expires_at"] \
             or now >= row["created_at"] + TRUST_MAX_SECONDS or not _admin_id() or row["tg_id"] != _admin_id() \
-            or not hmac.compare_digest(row["ua_hash"] or "", _ua_hash(request)):
+            or not hmac.compare_digest(row["ua_hash"] or "", _ua_family_hash(request)):
         return None
     row["raw"] = raw
     return row
@@ -869,9 +879,24 @@ def _trusted_list(current_id: int = None) -> list:
     return [{**r, "current": r["id"] == current_id} for r in rows]
 
 
+def _passkey_factor(sess: dict) -> bool:
+    return (sess.get("factor") or "") in ("passkey", "passkey_trusted")
+
+
+def _trust_slide(trust: dict, now: float = None) -> float:
+    """The trust's new end: 30 days from now, never past created_at + 180 days. Written; returns it."""
+    now = now or time.time()
+    expires = min(now + TRUST_SECONDS, trust["created_at"] + TRUST_MAX_SECONDS)
+    _x("UPDATE admin_trusted_devices SET expires_at = ? WHERE id = ?", (expires, trust["id"]))
+    trust["expires_at"] = expires
+    return expires
+
+
 def _trust_attach(sess: dict, trust: dict) -> None:
     """The session runs on a trusted device: the longer limits (TRUSTED_*), counted from when it became full."""
-    exp = (sess.get("full_at") or time.time()) + TRUSTED_ABSOLUTE_SECONDS
+    if not _passkey_factor(sess):   # the long limits only for a session that signed in with a passkey
+        return
+    exp = (sess.get("full_at") or sess.get("created_at") or time.time()) + TRUSTED_ABSOLUTE_SECONDS
     _x("UPDATE admin_sessions SET trust_id = ?, expires_at = ? WHERE id = ?", (trust["id"], exp, sess["id"]))
     sess.update(trust_id=trust["id"], expires_at=exp, trusted=True)
 
@@ -912,10 +937,10 @@ def _session(request):
     # a session on a trusted device (its trust still live, and this browser still carrying it) gets the longer limits;
     # once the trust is gone it falls back to the normal ones (30 min idle, 12 h from when it became full)
     trust = _trust(request) if row["stage"] == "full" and row.get("trust_id") else None
-    trusted = trust is not None and trust["id"] == row["trust_id"]
+    trusted = trust is not None and trust["id"] == row["trust_id"] and _passkey_factor(row)
     limit = row["expires_at"]
-    if row.get("trust_id") and not trusted and row.get("full_at"):
-        limit = min(limit, row["full_at"] + ABSOLUTE_SECONDS)
+    if row.get("trust_id") and not trusted:
+        limit = min(limit, (row.get("full_at") or row["created_at"]) + ABSOLUTE_SECONDS)
     why = ""
     if row["tg_id"] != _admin_id() or not _admin_id():
         why = "not the admin"
@@ -932,6 +957,9 @@ def _session(request):
     if now - row["last_seen"] > 15:
         _x("UPDATE admin_sessions SET last_seen = ? WHERE id = ?", (now, row["id"]))
     row["raw"], row["trusted"] = raw, trusted
+    if trusted and not why:   # daily use keeps the device trusted: slide its end (at most once a day) + a new cookie
+        if min(now + TRUST_SECONDS, trust["created_at"] + TRUST_MAX_SECONDS) - trust["expires_at"] > 86400:
+            row["trust_cookie"] = (trust["raw"], _trust_slide(trust, now) - now)
     return row
 
 
@@ -1277,6 +1305,9 @@ async def http_api(request):
         mark_from_owner(True)
     try:
         out = await fn(request, sess)
+        if sess is not None and sess.get("trust_cookie") and hasattr(out, "set_cookie") \
+                and not any(c == TRUST_COOKIE for c in getattr(out, "cookies", {})):
+            _set_trust_cookie(out, *sess["trust_cookie"])
     except PanelError as e:
         out = _j({"ok": False, "error": e.message, "code": e.code}, e.status)
     except web.HTTPException:
@@ -1318,8 +1349,11 @@ async def api_state(request, _):
     else:
         out.update(stage="ready", locked=tg_admin_locked(), expires_at=sess["expires_at"],
                    idle_seconds=TRUSTED_IDLE_SECONDS if sess.get("trusted") else IDLE_SECONDS,
-                   trusted_device=bool(sess.get("trusted")))
-    return _j(out)
+                   trusted_device=_trust(request) is not None, long_session=bool(sess.get("trusted")))
+    resp = _j(out)
+    if sess.get("trust_cookie"):   # the trust slid (daily use): its cookie too
+        _set_trust_cookie(resp, *sess["trust_cookie"])
+    return resp
 
 
 @route("login/start", "POST", ())
@@ -1350,14 +1384,14 @@ async def api_login_start(request, _):
 async def api_login_passkey_options(request, _):
     """The passkey-only sign-in, only on a trusted device (its __Host-ma_trust cookie, this User-Agent) and only while
     at least one passkey exists. Rate-limited like the Telegram login start."""
-    ip = S._web_client_ip(request)
-    if not S._web_rate(f"apanel:tlogin:{ip}", 10, 3600):
-        audit("login_rate_limited", request, None, {"path": "trusted"}, "refused")
-        raise PanelError(429, "Too many sign-in attempts. Try again later.", "busy")
     trust = _trust(request)
-    if trust is None:
-        audit("trusted_login_refused", request, None, {"why": "no trusted device"}, "refused")
+    if trust is None:   # under the anonymous limit only; no audit row when there is no cookie at all
+        if request.cookies.get(TRUST_COOKIE):
+            audit("trusted_login_refused", request, None, {"why": "no trusted device"}, "refused")
         raise PanelError(403, "This device isn't trusted. Log in with Telegram.", "not_trusted")
+    if not S._web_rate(f"apanel:tlogin:{trust['id']}", 10, 3600):   # per trusted device: others can't use it up
+        audit("login_rate_limited", request, None, {"path": "trusted", "trust": trust["id"]}, "refused")
+        raise PanelError(429, "Too many sign-in attempts. Try again later.", "busy")
     audit("login_start", request, None, {"via": "trusted device", "trust": trust["id"]})
     return _j({"ok": True, "options": _wa_auth_options(None, trust_id=trust["id"])})
 
@@ -1374,6 +1408,10 @@ async def api_login_passkey_verify(request, _):
     except PanelError as e:
         audit("second_factor_failed", request, None, {"method": "passkey_trusted", "why": e.code}, "refused")
         raise
+    again = _trust(request)   # revoked while the passkey prompt was open?
+    if again is None or again["id"] != trust["id"]:
+        audit("trusted_login_refused", request, None, {"why": "trust ended during sign-in"}, "refused")
+        raise PanelError(403, "This device isn't trusted any more. Log in with Telegram.", "not_trusted")
     now = time.time()
     old = request.cookies.get(COOKIE, "")   # an earlier sign-in step in this browser ends here
     if isinstance(old, str) and _TOKEN_RE.fullmatch(old):
@@ -1383,8 +1421,8 @@ async def api_login_passkey_verify(request, _):
     sess = _q("SELECT * FROM admin_sessions WHERE token_hash = ?", (_hash(raw),), one=True)
     _x("UPDATE admin_sessions SET full_at = ?, stepup_at = ?, stepup_method = 'passkey', trust_id = ? WHERE id = ?",
        (now, now, trust["id"], sess["id"]))
-    expires = min(now + TRUST_SECONDS, trust["created_at"] + TRUST_MAX_SECONDS)   # sliding, capped at 180 days
-    _x("UPDATE admin_trusted_devices SET last_used = ?, expires_at = ? WHERE id = ?", (now, expires, trust["id"]))
+    expires = _trust_slide(trust, now)   # sliding, capped at 180 days
+    _x("UPDATE admin_trusted_devices SET last_used = ? WHERE id = ?", (now, trust["id"]))
     audit("login_ok", request, sess, {"factor": "passkey_trusted", "trust": trust["id"]})
     _tell_owner(request, f"🔐 Admin panel: new sign-in (passkey, trusted device) · "
                          f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}.\nNot "
@@ -1721,7 +1759,15 @@ async def api_passkey_remove(request, sess):
         raise PanelError(409, "That's your only way in: add another passkey or the authenticator first.", "last")
     _x("DELETE FROM admin_passkeys WHERE id = ?", (pid,))
     audit("passkey_removed", request, sess, {"id": pid})
-    return _j({"ok": True, **_factors()})
+    t = _trust_revoke("passkey removed")   # a trusted device signs in with a passkey: every trust goes with one
+    if t:
+        audit("trust_removed", request, sess, {"all": True, "devices": t, "why": "passkey removed"})
+    resp = _j({"ok": True, **_factors()})
+    if t:
+        _drop_cookie(resp, TRUST_COOKIE)
+        if sess.get("trusted"):
+            _set_cookie(resp, sess["raw"])
+    return resp
 
 
 @route("enroll/totp/remove", "POST", ("full",))
@@ -1775,9 +1821,10 @@ async def api_recovery_regenerate(request, sess):
 
 @route("sessions", "GET")
 async def api_sessions(request, sess):
-    return _j({"ok": True, "sessions": _sessions_list(sess["id"]),
-               "trusted": _trusted_list(sess.get("trust_id") if sess.get("trusted") else None),
-               "this_trusted": bool(sess.get("trusted")), "max_trusted": TRUST_MAX_DEVICES})
+    here = _trust(request)   # the trust this browser carries (its session may still have the normal limits)
+    return _j({"ok": True, "sessions": _sessions_list(sess["id"]), "trusted": _trusted_list(here["id"] if here else None),
+               "this_trusted": here is not None, "long_session": bool(sess.get("trusted")),
+               "max_trusted": TRUST_MAX_DEVICES})
 
 
 @route("sessions/revoke", "POST")
@@ -1816,13 +1863,17 @@ async def api_trust_add(request, sess):
     label = re.sub(r"[\x00-\x1f\x7f<>]", "", str(data.get("label") or "")).strip()[:40] \
         or _device(request.headers.get("User-Agent", ""))
     old = _trust(request)
+    mine = _q("SELECT id FROM admin_trusted_devices WHERE created_session = ? AND revoked_at IS NULL AND id != ?",
+              (sess["id"], old["id"] if old else -1))
+    if mine:   # one trust per sign-in, unless it replaces the one this browser carries (🚫 Not me ends it whole)
+        raise PanelError(409, "This sign-in already trusted a device.", "already_trusted")
     if old is not None:   # trusting it again replaces its record (and its cookie)
         _trust_revoke("replaced", trust_id=old["id"])
     raw = secrets.token_urlsafe(32)
     now = time.time()
     _x("INSERT INTO admin_trusted_devices (token_hash, tg_id, label, device, ua_hash, ip, created_session, created_at, "
        "last_used, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-       (_trust_hash(raw), _admin_id(), label, _device(request.headers.get("User-Agent", "")), _ua_hash(request),
+       (_trust_hash(raw), _admin_id(), label, _device(request.headers.get("User-Agent", "")), _ua_family_hash(request),
         _ip(request), sess["id"], now, now, now + TRUST_SECONDS))
     trust = _q("SELECT * FROM admin_trusted_devices WHERE token_hash = ?", (_trust_hash(raw),), one=True)
     dropped = [r["id"] for r in _trusted_list()][TRUST_MAX_DEVICES:]   # newest first: the oldest go
