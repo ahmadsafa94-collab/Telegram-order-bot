@@ -4476,6 +4476,171 @@ def db_set_item_removed(item_id: str, removed: bool):
     conn.close()
 
 
+# ── Shop editor cores (MAP G11 S0, 9 Dec 2026) ─────────────────────────────────────────────────────────────────────
+# The validation and the write of every Shop edit, shared by the Mini App's ✏️ routes, 📦 Manage Stock in Telegram and
+# the admin panel's Shop tab (panel_shop.py): one place decides what a valid price, title or cost is. The routes stay
+# guard + parse + core; their answers are unchanged.
+
+def _shop_number_ok(v, low_ok: bool = False) -> bool:
+    """A JSON number (never a bool), finite, above 0 (or ≥ 0 with low_ok) and at most 10000."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return False
+    return (v >= 0 if low_ok else v > 0) and v <= 10000
+
+
+def shop_price_clean(item_id, price) -> tuple:
+    """(price, error) for a new regular price: None = put the original back; else rounded to cents."""
+    if not isinstance(item_id, str) or item_id not in MENU:
+        return None, "Unknown subscription."
+    if price is not None:
+        if not _shop_number_ok(price):
+            return None, "Enter a price above 0."
+        price = round(float(price), 2)
+    return price, None
+
+
+def shop_title_clean(key, title) -> tuple:
+    """(title, error) for a Shop title (an item id or a "grp:" group key); None = put the original back."""
+    if not isinstance(key, str) or not (key in MENU or key in PANEL_GROUP_KEYS):
+        return None, "Unknown subscription."
+    if title is not None:
+        if not isinstance(title, str):
+            return None, "Invalid title."
+        title = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", title)).strip()
+        if not title or len(title) > 80:
+            return None, "Enter a title of 1 to 80 characters."
+    return title, None
+
+
+def shop_removed_clean(ids, removed) -> tuple:
+    """(unique ids, error) for taking subscriptions out of the Shop (or putting them back): 1 to 60 known ids."""
+    if not isinstance(removed, bool) or not isinstance(ids, list) or not ids or len(ids) > 60 \
+            or any(not isinstance(i, str) or i not in MENU for i in ids):
+        return None, "Unknown subscription."
+    return list(dict.fromkeys(ids)), None
+
+
+def shop_items_set_removed(ids, removed: bool) -> list:
+    """Takes these subscriptions out of the Shop and the bot's menus (or puts them back): stored and applied to
+    ITEM_OVERRIDES at once. Past orders are unaffected. Returns the ids, each once."""
+    ids = list(dict.fromkeys(ids))
+    for item_id in ids:
+        db_set_item_removed(item_id, removed)
+        ITEM_OVERRIDES[item_id] = ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (removed,)
+    return ids
+
+
+def shop_cost_clean(item_id, cost) -> tuple:
+    """(cost, error) for what one account costs the owner (sales and profit), rounded to cents."""
+    if not isinstance(item_id, str) or item_id not in MENU:
+        return None, "Unknown subscription."
+    if not _shop_number_ok(cost, low_ok=True):
+        return None, "Enter a cost of 0 or more."
+    return round(float(cost), 2), None
+
+
+def shop_set_stock(item_id: str, out: bool) -> None:
+    """Marks one subscription out of stock (or available again), like 📦 Manage Stock → Stock."""
+    db_set_stock_status(item_id, out_of_stock=out)
+
+
+def _shop_text_clean(text, limit: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", text)).strip()
+    return text if 0 < len(text) <= limit else ""
+
+
+def shop_add_item_core(name, duration, price, cost) -> tuple:
+    """Adds a subscription "<name> - <duration>" at this price (and cost, when given): (item, cost, error) with
+    item = [item_id, full name, price]. Saved at once; offered as soon as a Shop link is refreshed."""
+    name, duration = _shop_text_clean(name, 80), _shop_text_clean(duration, 30)
+    if not name or not duration:
+        return None, None, "Give it a name and a duration."
+    if not _shop_number_ok(price):
+        return None, None, "Enter a price above 0."
+    if cost is not None and not _shop_number_ok(cost, low_ok=True):
+        return None, None, "Enter a cost of 0 or more."
+    price = round(float(price), 2)
+    full_name = f"{name} - {duration}"
+    item_id = generate_item_id(full_name)
+    db_add_custom_item(item_id, full_name, price)
+    MENU[item_id] = (full_name, price)
+    BASE_PRICES[item_id] = price
+    if item_id not in SINGLE_MAIN_ITEMS:
+        SINGLE_MAIN_ITEMS.append(item_id)
+    if cost is not None:
+        cost = round(float(cost), 2)
+        db_set_item_cost(item_id, cost)
+    return [item_id, full_name, price], cost, None
+
+
+def _panel_catalog_index() -> dict:
+    """{item_id: (product name, duration label, group key or "", group name)} from panel_catalog.json (read-only)."""
+    out = {}
+    try:
+        with open(PANEL_CATALOG_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return out
+    for product in data.get("products", []):
+        grp = product.get("group") or {}
+        for v in product.get("variants", []):
+            out[v["id"]] = (product.get("name", ""), v.get("label", ""), grp.get("key", ""), grp.get("name", ""),
+                            product.get("variants", [{}])[0].get("id", v["id"]))
+    return out
+
+
+def shop_catalog_rows() -> list:
+    """Every subscription the Shop can show, read-only, for the admin panel's Shop editor: one dict per item with its
+    name, Shop title, product / duration / group, price (regular, original, edited, the running promo's), cost,
+    removed, out of stock, kind and whether the website hides it. Order: coworker_priced_items() (the Shop's own),
+    then removed items, then anything else in MENU that a customer could still buy (custom items)."""
+    costs = db_get_item_costs()
+    oos = db_out_of_stock_items()
+    promo = active_promo()
+    hidden = promo_hidden_items()
+    panel = _panel_catalog_index()
+    custom = {r[0] for r in db_load_custom_items()}
+    order = list(coworker_priced_items())
+    legacy = {"item1", "item3", "item4", "amboss_premium_promo", "sciencedirect", "imd_new_6m", "imd_new_1y",
+              "imd_renew_6m", "imd_renew_1y", "uptodate_ai_2m", "uptodate_ai_official_3m", "uptodate_ai_bundle_3m",
+              "medical_toolkit"}
+    removed_ids = [i for i, ov in ITEM_OVERRIDES.items() if ov[3] and i in MENU and i not in order]
+    extra = [i for i in MENU if i not in order and i not in removed_ids and i not in legacy
+             and (i in custom or i in TOOLKIT_PLANS or i in TOOLKIT_CREDITS)]
+    rows = []
+    for item_id in dict.fromkeys(order + sorted(removed_ids) + extra):
+        if item_id not in MENU:
+            continue
+        name, price = MENU[item_id]
+        ov = ITEM_OVERRIDES.get(item_id, (None, None, None, False))
+        pc = panel.get(item_id)
+        if pc:
+            product, duration, group, group_name, first = pc
+            kind = "panel"
+        else:
+            product, _, duration = name.rpartition(" - ")
+            if not product:
+                product, duration = name, ""
+            group, group_name, first = "", "", item_id
+            kind = ("custom" if item_id in custom else "toolkit" if item_id in TOOLKIT_PLANS or item_id in TOOLKIT_CREDITS
+                    else "imd" if item_id.startswith("imd_") else "main")
+        base = BASE_PRICES.get(item_id, price)
+        promo_price = customer_price(item_id) if promo and item_id in promo.get("prices", {}) else None
+        rows.append({
+            "id": item_id, "name": name, "title": SHOP_TITLES.get(item_id) or SHOP_TITLES.get(first) or "",
+            "title_key": first if kind == "panel" else item_id,
+            "product": product, "duration": duration, "group": group, "group_name": group_name,
+            "group_title": SHOP_TITLES.get(group, "") if group else "",
+            "price": round(float(price), 2), "base": round(float(base), 2), "edited": ov[1] is not None,
+            "promo_price": promo_price, "promo_hidden": item_id in hidden,
+            "cost": costs.get(item_id), "removed": bool(ov[3]), "oos": item_id in oos, "kind": kind,
+            "web_hidden": item_id in WEB_HIDDEN_ITEMS,
+        })
+    return rows
+
+
 def reset_uptodate_edits_once():
     """Clears earlier Manage Stock edits (name, price, duration, removed) and Shop titles of the Uptodate plans and
     AI add-ons the first time the new Uptodate list runs, so the owner's new prices show (16 Nov 2026)."""
@@ -11087,7 +11252,7 @@ async def stock_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     item_id = query.data.split(":", 1)[1]
     currently_out = db_is_out_of_stock(item_id)
-    db_set_stock_status(item_id, out_of_stock=not currently_out)
+    shop_set_stock(item_id, not currently_out)
 
     await query.answer("Marked out of stock" if not currently_out else "Marked available")
     name, price = MENU.get(item_id, (item_id, 0))
@@ -11137,10 +11302,7 @@ async def stock_remove_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     item_id = query.data.split(":", 1)[1]
     name = MENU.get(item_id, (item_id,))[0]
-    db_set_item_removed(item_id, True)
-    ITEM_OVERRIDES[item_id] = (
-        ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (True,)
-    )
+    shop_items_set_removed([item_id], True)
     await query.edit_message_text(
         f"🗑 {name} removed from the catalog and Manage Stock.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back to Manage Stock", callback_data="stock_back")]]),
@@ -20986,13 +21148,9 @@ async def http_set_item_price(request):
         price = data.get("price")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(item_id, str) or item_id not in MENU:
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if price is not None:
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) \
-                or price <= 0 or price > 10000:
-            return web.json_response({"ok": False, "error": "Enter a price above 0."}, status=400, headers=headers)
-        price = round(float(price), 2)
+    price, error = shop_price_clean(item_id, price)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     apply_item_price(item_id, price)
     return web.json_response(
         {"ok": True, "item_id": item_id, "price": MENU[item_id][1], "original": BASE_PRICES.get(item_id, MENU[item_id][1]),
@@ -21057,13 +21215,11 @@ async def http_set_items_removed(request):
         removed = data["removed"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(removed, bool) or not isinstance(ids, list) or not ids or len(ids) > 60 \
-            or any(not isinstance(i, str) or i not in MENU for i in ids):
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    for item_id in dict.fromkeys(ids):
-        db_set_item_removed(item_id, removed)
-        ITEM_OVERRIDES[item_id] = ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (removed,)
-    return web.json_response({"ok": True, "item_ids": list(dict.fromkeys(ids)), "removed": removed}, headers=headers)
+    ids, error = shop_removed_clean(ids, removed)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
+    ids = shop_items_set_removed(ids, removed)
+    return web.json_response({"ok": True, "item_ids": ids, "removed": removed}, headers=headers)
 
 
 async def http_add_item(request):
@@ -21082,33 +21238,10 @@ async def http_add_item(request):
         cost = data.get("cost")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-
-    def clean(text, limit):
-        if not isinstance(text, str):
-            return ""
-        text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", text)).strip()
-        return text if 0 < len(text) <= limit else ""
-
-    name, duration = clean(name, 80), clean(duration, 30)
-    if not name or not duration:
-        return web.json_response({"ok": False, "error": "Give it a name and a duration."}, status=400, headers=headers)
-    if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0 or price > 10000:
-        return web.json_response({"ok": False, "error": "Enter a price above 0."}, status=400, headers=headers)
-    if cost is not None and (isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost)
-                             or cost < 0 or cost > 10000):
-        return web.json_response({"ok": False, "error": "Enter a cost of 0 or more."}, status=400, headers=headers)
-    price = round(float(price), 2)
-    full_name = f"{name} - {duration}"
-    item_id = generate_item_id(full_name)
-    db_add_custom_item(item_id, full_name, price)
-    MENU[item_id] = (full_name, price)
-    BASE_PRICES[item_id] = price
-    if item_id not in SINGLE_MAIN_ITEMS:
-        SINGLE_MAIN_ITEMS.append(item_id)
-    if cost is not None:
-        db_set_item_cost(item_id, round(float(cost), 2))
-    return web.json_response({"ok": True, "item": [item_id, full_name, price],
-                              "cost": None if cost is None else round(float(cost), 2)}, headers=headers)
+    item, cost, error = shop_add_item_core(name, duration, price, cost)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
+    return web.json_response({"ok": True, "item": item, "cost": cost}, headers=headers)
 
 
 async def http_set_item_cost(request):
@@ -21128,11 +21261,9 @@ async def http_set_item_cost(request):
         cost = data["cost"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(item_id, str) or item_id not in MENU:
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0 or cost > 10000:
-        return web.json_response({"ok": False, "error": "Enter a cost of 0 or more."}, status=400, headers=headers)
-    cost = round(float(cost), 2)
+    cost, error = shop_cost_clean(item_id, cost)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     db_set_item_cost(item_id, cost)
     return web.json_response({"ok": True, "item_id": item_id, "cost": cost}, headers=headers)
 
@@ -24144,14 +24275,9 @@ async def http_set_item_title(request):
         title = data.get("title")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(key, str) or not (key in MENU or key in PANEL_GROUP_KEYS):
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if title is not None:
-        if not isinstance(title, str):
-            return web.json_response({"ok": False, "error": "Invalid title."}, status=400, headers=headers)
-        title = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", title)).strip()
-        if not title or len(title) > 80:
-            return web.json_response({"ok": False, "error": "Enter a title of 1 to 80 characters."}, status=400, headers=headers)
+    title, error = shop_title_clean(key, title)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     apply_shop_title(key, title)
     return web.json_response({"ok": True, "item_id": key, "title": title}, headers=headers)
 
