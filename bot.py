@@ -6656,11 +6656,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    await update.message.reply_text(
+    for text, markup in welcome_messages(user_id):
+        await update.message.reply_text(text, reply_markup=markup)
+
+
+def welcome_messages(user_id: int) -> list:
+    """[(text, reply_markup)]: what a customer's /start sends (the admin panel's Shop tab shows the same, G11)."""
+    out = [(
         "Welcome! Tap 🛒 Open Shop below (or the Shop button next to the message box)."
         if MINI_APP_URL else "Welcome! Use the buttons below any time.",
-        reply_markup=main_menu_keyboard(update.effective_user.id),
-    )
+        main_menu_keyboard(user_id),
+    )]
 
     # Always follow up with a one-tap "Open Shop" button, regardless of
     # how /start was reached (plain, a referral link, or anything else) —
@@ -6670,13 +6676,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # github.io blocked or slow on their network, 29 Nov 2026): the support chatbot takes the order in its chat.
     shop_url = _shop_url(user_id)
     if shop_url:
-        await update.message.reply_text(
+        out.append((
             "🛒 Tap below to open the Shop:",
-            reply_markup=InlineKeyboardMarkup([
+            InlineKeyboardMarkup([
                 [InlineKeyboardButton("🛒 Open Shop", web_app=WebAppInfo(url=shop_url))],
                 [InlineKeyboardButton("💬 Shop not opening? Order in chat", url=f"https://t.me/{SUPPORT_CHATBOT_USERNAME}")],
             ]),
-        )
+        ))
+    return out
 
 async def main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles taps on the persistent bottom keyboard: Buy, My Subscriptions,
@@ -13343,14 +13350,17 @@ def db_log_chat(user_id: int, direction: str, body: str):
     conn.close()
 
 
-def db_customer_chat(user_id: int, limit: int = 40):
+def db_customer_chat(user_id: int, limit: int = 40, before: int = None, with_ids: bool = False):
+    """The customer's chat with the bot, oldest first: the last `limit` lines (before the line with id `before`, for
+    paging). with_ids: (id, direction, body, created_at) rows."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT direction, body, created_at FROM chat_log WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-        (user_id, limit),
+        "SELECT id, direction, body, created_at FROM chat_log WHERE user_id = ?"
+        + (" AND id < ?" if before else "") + " ORDER BY id DESC LIMIT ?",
+        (user_id, before, limit) if before else (user_id, limit),
     ).fetchall()
     conn.close()
-    return list(reversed(rows))
+    return [r if with_ids else r[1:] for r in reversed(rows)]
 
 
 ASSIST_EVENT_RETENTION_DAYS = 7
@@ -20816,7 +20826,12 @@ async def http_public_catalog(request):
     from aiohttp import web
     if not _reply_bot_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
+    return web.json_response(public_catalog_data())
 
+
+def public_catalog_data() -> dict:
+    """What GET /api/public_catalog answers (the support chatbot's view of the shop; also shown in the admin panel's
+    Shop tab, G11)."""
     out_of_stock = db_out_of_stock_items()
     item_ids = all_toggleable_items()
     for extra in sorted(MANUAL_ACCESS_ITEMS):  # sold in the Mini App, not toggleable in Manage Stock
@@ -20862,7 +20877,7 @@ async def http_public_catalog(request):
         }
         for country in LOCAL_PAYMENT_COUNTRIES
     ]
-    return web.json_response(
+    return (
         {
             "products": products,
             "payment_methods": {
@@ -24860,6 +24875,8 @@ def build_api_app(application):
     api_app.router.add_route("*", "/robots.txt", http_site_robots)      # web audit C: the website's host only
     api_app.router.add_route("*", "/sitemap.xml", http_site_sitemap)
     admin_panel.install(api_app, sys.modules[__name__])   # /admin* (admin host only) and /api/panel/* (bots' keys)
+    import panel_shop   # 🛍 the panel's Shop tab (G11): editor, customer preview, bot views
+    panel_shop.install(api_app)
     return api_app
 
 

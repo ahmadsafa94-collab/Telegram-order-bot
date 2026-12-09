@@ -358,6 +358,7 @@
   // --- the panel ---------------------------------------------------------------------------------------------------
   function screenReady() {
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
+    if (MAPanel.tabs[st.tab]) return MAPanel.tabs[st.tab]();   // tabs in their own files (shop.js: the Shop tab, G11)
     if (st.tab === "inbox") return screenInbox();
     if (st.tab === "work") return screenWork();
     if (st.tab === "security") return screenSecurity();
@@ -1880,6 +1881,10 @@
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);
   }
+  // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
+  var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
+    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {},
+    screenReady: function () { screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });
   document.querySelectorAll("#tabs button").forEach(function (b) {
     b.addEventListener("click", function () { st.tab = b.getAttribute("data-tab"); screenReady(); });
