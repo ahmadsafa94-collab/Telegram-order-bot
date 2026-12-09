@@ -1877,16 +1877,17 @@
     function form() {
       var inp = h("input", { type: "text", maxlength: "81", "aria-label": "Serial", value: ((d.serial || {}).codes || []).join(",") });
       var save = h("button", { class: "btn gold small", type: "button", text: "Save" }), cancel = h("button", { class: "btn line small", type: "button", text: "Cancel" });
-      var err = h("div");
+      var err = h("div"), key = idem();
       cancel.addEventListener("click", show);
       save.addEventListener("click", async function () {
         var v = inp.value.trim(), parts = v.split(",").map(function (x) { return x.trim(); });
-        if (!v || parts.length > 2 || parts.some(function (x) { return !x || /\s/.test(x) || x.length > 40; })) { setMsg(err, "err", "One word of at most 40 characters (two, comma-separated, for a 2-Year unit)."); return; }
+        if (!v || parts.length > 2 || parts.some(function (x) { return !x || /\s/.test(x) || x.length > 40; })) { setMsg(err, "err", "One word of at most 40 characters (two at most, comma-separated)."); return; }
         busy(save, true);
-        var r = await api("POST", "shop/delivery/imd_serial", { fid: d.fid, serial: parts.join(",") });
+        var r = await withStepUp(function () { return api("POST", "shop/delivery/imd_serial", { fid: d.fid, serial: parts.join(","), idem: key }); });
         busy(save, false);
-        if (!r || !r.ok) { setMsg(err, "err", (r && r.error) || "Could not save."); return; }
+        if (!r || !r.ok) { if (!r || r.code !== "stepup") setMsg(err, "err", (r && r.error) || "Could not save."); return; }
         d.serial = r.serial; show();
+        if (r.note) setMsg(box, "warn", r.note);
       });
       wrap.textContent = "";
       wrap.appendChild(h("b", { text: "🔒 Admin only · ✏️ Serial" }));

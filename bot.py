@@ -5084,55 +5084,86 @@ def imd_email_locked(order_id) -> list:
 
 
 def db_use_held_serials(order_id: int, fulfilment_id: int = None) -> int:
-    """The order's iMD unit was delivered by hand: the serial held for it counts as used (and is recorded as that
-    unit's serial, shown to the admin only)."""
-    conn = sqlite3.connect(DB_PATH)
-    held = [c for (c,) in conn.execute("SELECT code FROM serials WHERE status = 'held' AND used_for_order = ?",
-                                       (order_id,)).fetchall()]
-    conn.close()
-    if fulfilment_id and held:
-        for code in held:
-            imd_record_unit_serial(fulfilment_id, code)
+    """The order's iMD unit was delivered by hand: the serial held for it counts as used (and is recorded as the
+    serial of the unit its hold note names, else of this unit; shown to the admin only)."""
+    notes = db_held_notes(order_id)
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute("UPDATE serials SET status = 'used', used_at = ? WHERE status = 'held' AND used_for_order = ?",
                        (datetime.utcnow().isoformat(), order_id))
     conn.commit()
     conn.close()
+    for n in notes:
+        imd_record_unit_serial(n.get("fid") or fulfilment_id, n.get("code"))
     return cur.rowcount
 
 
 # ── The serial each delivered iMD unit used: shown to the admin only (owner, 9 Dec 2026) ──
-# meta imd_serial:<fulfilment id> = {"codes": [...], "edited": "<utc>"?}; recorded at success from now on. Older units
-# fall back to the order's used serials (labelled when the order has several iMD units). Never in anything a customer
-# gets: the Mini App's admin Delivered tab (/api/admin_delivered, admin-checked) and the admin panel only.
+# meta imd_serial:<fulfilment id> = {"codes": [...], "edited": "<utc>"?, "by": <carrier order>?}; recorded at success
+# from now on. Older units fall back to the order's used iMD serials (labelled when the order has several iMD units).
+# Never in anything a customer gets: the Mini App's admin Delivered tab (/api/admin_delivered, admin-checked) and the
+# admin panel only. 🔁 A Register-again carrier's serial is recorded on the unit it replaces (the one the admin sees).
 IMD_SERIAL_MAX = 40
+IMD_SERIAL_POOLS = ("6m", "1y")     # the iMD pools (a 2-Year unit uses two 1-Year serials)
+
+
+def _imd_serial_targets(fid) -> tuple:
+    """([fulfilment ids to record on], carrier order id or None). A carrier's unit → the unit(s) it replaces."""
+    row = db_get_fulfilment(fid)
+    rep = db_replacement_for_order(row[1]) if row else None
+    if not rep or not rep.get("id"):
+        return [fid], None
+    if rep.get("target") == "sheet":
+        try:
+            dids = json.loads(rep.get("targets") or "[]") or []
+        except (TypeError, ValueError):
+            dids = []
+        if not dids and rep.get("sheet_ref"):
+            conn = sqlite3.connect(DB_PATH)
+            dids = [r[0] for r in conn.execute("SELECT id FROM deliveries WHERE sheet_ref = ? ORDER BY id",
+                                               (rep["sheet_ref"],)).fetchall()]
+            conn.close()
+    else:
+        dids = [rep.get("delivery_id")] if rep.get("delivery_id") else []
+    fids = [f for f in (_fulfilment_for_delivery(d) for d in dids) if f]
+    return [fid] + [f for f in fids if f != fid], row[1]
 
 
 def imd_record_unit_serial(fid, code: str):
+    """Never breaks the success path it's called from."""
     if not fid or not code:
         return
     try:
-        rec = json.loads(db_get_meta(f"imd_serial:{fid}") or "{}")
-    except (TypeError, ValueError):
-        rec = {}
-    codes = [c for c in (rec.get("codes") or []) if c != code] + [code]
-    rec["codes"] = codes
-    db_set_meta(f"imd_serial:{fid}", json.dumps(rec))
+        targets, carrier = _imd_serial_targets(fid)
+        for f in targets:
+            try:
+                rec = json.loads(db_get_meta(f"imd_serial:{f}") or "{}")
+            except (TypeError, ValueError):
+                rec = {}
+            if not isinstance(rec, dict):
+                rec = {}
+            if f != fid and rec.get("by") != carrier:
+                rec = {"by": carrier}      # 🔁 registered again: the replaced unit's old serial goes
+            rec["codes"] = [c for c in (rec.get("codes") or []) if c != code] + [code]
+            db_set_meta(f"imd_serial:{f}", json.dumps(rec))
+    except Exception:
+        logger.exception("iMD serial %s not recorded for unit %s", code, fid)
 
 
 def imd_unit_serials(fid, order_id, item_id) -> dict:
-    """{codes, source: unit|order|none, ambiguous} for the admin's view of one delivered iMD unit."""
+    """{codes, source: unit|order|none, ambiguous, edited} for the admin's view of one delivered iMD unit."""
     if item_id not in IMD_TRIGGER_ITEMS:
         return {}
     try:
         rec = json.loads(db_get_meta(f"imd_serial:{fid}") or "{}") if fid else {}
     except (TypeError, ValueError):
         rec = {}
-    if rec.get("codes"):
+    if isinstance(rec, dict) and rec.get("codes"):
         return {"codes": list(rec["codes"]), "source": "unit", "ambiguous": False, "edited": bool(rec.get("edited"))}
+    pools = ",".join("?" for _ in IMD_SERIAL_POOLS)
     conn = sqlite3.connect(DB_PATH)
-    codes = [c for (c,) in conn.execute("SELECT code FROM serials WHERE used_for_order = ? AND status = 'used' ORDER BY "
-                                        "used_at, id", (order_id,)).fetchall()]
+    codes = [c for (c,) in conn.execute(f"SELECT code FROM serials WHERE used_for_order = ? AND status = 'used' AND "
+                                        f"duration IN ({pools}) ORDER BY used_at, id",
+                                        (order_id, *IMD_SERIAL_POOLS)).fetchall()]
     units = conn.execute(f"SELECT COUNT(*) FROM fulfilment WHERE order_id = ? AND item_id IN "
                          f"({','.join('?' for _ in IMD_TRIGGER_ITEMS)})", (order_id, *IMD_TRIGGER_ITEMS)).fetchone()[0]
     conn.close()
@@ -5140,45 +5171,64 @@ def imd_unit_serials(fid, order_id, item_id) -> dict:
             "edited": False}
 
 
-def imd_set_unit_serial(fid: int, code: str) -> str:
-    """✏️ The admin corrects a unit's serial. Returns "" or why not. A code in the serials table is marked used for
-    the unit's order. Customer-facing text is never touched."""
+def imd_set_unit_serial(fid: int, code: str) -> tuple:
+    """✏️ The admin corrects a delivered unit's serial: one or two codes (comma-separated). Returns (problem, note):
+    problem "" = saved. A code in the iMD pools (matched ignoring case, stored as the table spells it) that is free or
+    already this order's is marked used for this order (its stale hold note cleared); one used for another order stays
+    that order's (a warning); one not in the table is saved on the unit only (a note). A code a registration is using
+    right now (pending) or held for another order is refused. Customer-facing text is never touched."""
     codes = [c.strip() for c in str(code or "").split(",")]
     if (not codes or len(codes) > 2 or any(not c or re.search(r"\s", c) or len(c) > IMD_SERIAL_MAX for c in codes)
-            or len(set(codes)) != len(codes)):
-        return (f"The serial must be one word of at most {IMD_SERIAL_MAX} characters (a 2-Year unit may have two, "
-                "separated by a comma).")
+            or len({c.lower() for c in codes}) != len(codes)):
+        return (f"The serial must be one word of at most {IMD_SERIAL_MAX} characters (two at most, separated by a "
+                "comma)."), ""
     row = db_get_fulfilment(fid)
     if not row or row[3] not in IMD_TRIGGER_ITEMS:
-        return "That isn't an iMD unit."
+        return "That isn't an iMD unit.", ""
+    if row[5] != "delivered":
+        return "Only a delivered unit's serial can be edited.", ""
     order_id = row[1]
+    pools = ",".join("?" for _ in IMD_SERIAL_POOLS)
     conn = sqlite3.connect(DB_PATH)
-    busy = conn.execute(f"SELECT code, used_for_order FROM serials WHERE code IN ({','.join('?' for _ in codes)}) AND "
-                        "status IN ('pending', 'held') AND used_for_order IS NOT NULL AND used_for_order != ?",
-                        (*codes, order_id)).fetchone()
-    conn.close()
-    if busy:   # never take a serial another order's registration is using or holding
-        return f"{busy[0]} is held for order #{busy[1]}. Release it there first."
-    before = imd_unit_serials(fid, order_id, row[3]).get("codes") or []
-    if len(codes) > 1 and row[3] != "imd_2y":
-        return "Only a 2-Year unit uses two serials."
-    db_set_meta(f"imd_serial:{fid}", json.dumps({"codes": codes, "edited": datetime.utcnow().isoformat()}))
-    conn = sqlite3.connect(DB_PATH)
-    for c in codes:
-        # a code in the pool (or one used for this order) counts as used for this order; one used for another order
-        # stays as it is: only this unit's record says otherwise
-        conn.execute("UPDATE serials SET status = 'used', used_for_order = ?, used_at = COALESCE(used_at, ?) "
-                     "WHERE code = ? AND (status IN ('available', 'not_working') OR used_for_order IS NULL OR "
-                     "used_for_order = ?)", (order_id, datetime.utcnow().isoformat(), c, order_id))
-    conn.commit()
-    conn.close()
+    try:
+        stored, take, notes = [], [], []
+        for c in codes:
+            rows = conn.execute(f"SELECT id, code, status, used_for_order FROM serials WHERE code = ? COLLATE NOCASE "
+                                f"AND duration IN ({pools}) ORDER BY (used_for_order = ?) DESC, id",
+                                (c, *IMD_SERIAL_POOLS, order_id)).fetchall()
+            if not rows:
+                stored.append(c)
+                notes.append(f"{c} isn't in the serials table: saved on this unit only.")
+                continue
+            sid, spelled, status, used_for = rows[0]
+            stored.append(spelled)
+            if status == "pending":
+                return f"{spelled} is being used by a registration right now. Try again when it's finished.", ""
+            if status == "held" and used_for != order_id:
+                return f"{spelled} is held for order #{used_for}. Release it there first.", ""
+            if status == "available" or used_for == order_id:
+                take.append(sid)
+            else:
+                notes.append(f"⚠️ {spelled} is {'used for order #' + str(used_for) if used_for else status}: "
+                             "it stays as it is in the serials table.")
+        before = imd_unit_serials(fid, order_id, row[3]).get("codes") or []
+        now = datetime.utcnow().isoformat()
+        conn.execute("INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (f"imd_serial:{fid}", json.dumps({"codes": stored, "edited": now})))
+        for sid in take:
+            conn.execute("UPDATE serials SET status = 'used', used_for_order = ?, used_at = COALESCE(used_at, ?) "
+                         "WHERE id = ? AND (status = 'available' OR used_for_order = ?)", (order_id, now, sid, order_id))
+            conn.execute("DELETE FROM app_meta WHERE key = ?", (f"imd_hold:{sid}",))
+        conn.commit()
+    finally:
+        conn.close()
     logger.info("iMD serial of unit %s (order #%s) edited by the admin: %s -> %s", fid, order_id,
-                ", ".join(before) or "-", ", ".join(codes))
-    return ""
+                ", ".join(before) or "-", ", ".join(stored))
+    return "", " ".join(notes)
 
 
 async def http_admin_imd_serial(request):
-    """POST {fid, serial} (admin only): ✏️ the serial an iMD unit used."""
+    """POST {fid, serial} (admin only): ✏️ the serial a delivered iMD unit used."""
     from aiohttp import web
     _, err = _admin_shop_request(request)
     if err is not None:
@@ -5188,11 +5238,12 @@ async def http_admin_imd_serial(request):
         fid = int(body.get("fid"))
     except Exception:
         return web.json_response({"ok": False, "error": "Send fid and serial."}, status=400, headers=_post_cors_headers())
-    problem = imd_set_unit_serial(fid, body.get("serial"))
+    problem, note = imd_set_unit_serial(fid, body.get("serial"))
     if problem:
         return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
     row = db_get_fulfilment(fid)
-    return web.json_response({"ok": True, "serial": imd_unit_serials(fid, row[1], row[3])}, headers=_post_cors_headers())
+    return web.json_response({"ok": True, "serial": imd_unit_serials(fid, row[1], row[3]), "note": note},
+                             headers=_post_cors_headers())
 
 
 def db_release_held_serial(serial_id: int) -> bool:

@@ -2353,15 +2353,24 @@ async def api_shop_customer(request, sess):
 
 @route("shop/delivery/imd_serial", "POST")
 async def api_shop_delivery_imd_serial(request, sess):
-    """{fid, serial}: ✏️ the serial a delivered iMD unit used (admin only; never shown to the customer). Logged."""
-    data = await _body(request)
-    fid = _int_id(data.get("fid"))
-    problem = S.imd_set_unit_serial(fid, data.get("serial"))
-    if problem:
-        raise PanelError(400, problem, "bad_request")
+    """{fid, serial, idem}: ✏️ the serial a delivered iMD unit used (admin only; never shown to the customer). Follows
+    the deliver switch and its fresh check; the audit keeps the unit and order, not the serial."""
+    data, replay = await _shop_action(request, sess, "deliver", stepup=True)
+    if replay is not None:
+        return replay
+    try:
+        fid = _int_id(data.get("fid"))
+    except PanelError:
+        _idem_drop(data)
+        raise
+    problem, note = S.imd_set_unit_serial(fid, data.get("serial"))
     row = S.db_get_fulfilment(fid)
-    audit("shop_imd_serial", request, sess, {"fid": fid, "order": row[1], "serial": str(data.get("serial"))[:81]})
-    return _j({"ok": True, "serial": S.imd_unit_serials(fid, row[1], row[3])})
+    audit("shop_imd_serial", request, sess, {"fid": fid, "order": row[1] if row else None},
+          "refused" if problem else "ok")
+    if problem:
+        _idem_drop(data)
+        return _j({"ok": False, "error": problem, "code": "bad_request"}, 400)
+    return _done(data, {"ok": True, "serial": S.imd_unit_serials(fid, row[1], row[3]), "note": note})
 
 
 @route("shop/customer/chat", "GET")

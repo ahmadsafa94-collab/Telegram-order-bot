@@ -2447,7 +2447,7 @@ async function loadAdminDelivered(reset){
   }catch(e){ if(seq===adminDelSeq) el.innerHTML=failHtml(e); }
 }
 // 🔒 The iMD serial(s) a delivered unit used (owner, 9 Dec 2026): admin only, never in anything the customer gets.
-// ✏️ corrects it (a 2-Year unit may have two, comma-separated). Values go in through textContent / .value only.
+// ✏️ corrects it (two at most, comma-separated). Values go in through textContent / .value only.
 function renderAdmSerial(d){
   const n=+d.dataset.n, i=adminDel.items[n]; if(!i||!i.serial) return; const s=i.serial;
   d.innerHTML='<div style="font-weight:600;color:#7c3aed">🔒 Admin only · not shown to the customer</div>'+
@@ -2466,9 +2466,9 @@ function editAdmSerial(n){
   cancel.onclick=()=>renderAdmSerial(d);
   save.onclick=async()=>{
     const v=inp.value.trim(), parts=v.split(',').map(x=>x.trim());
-    if(!v||parts.length>2||parts.some(x=>!x||/\s/.test(x)||x.length>40)){ err.textContent='One word of at most 40 characters (two, comma-separated, for a 2-Year unit).'; return; }
+    if(!v||parts.length>2||parts.some(x=>!x||/\s/.test(x)||x.length>40)){ err.textContent='One word of at most 40 characters (two at most, comma-separated).'; return; }
     save.disabled=true; err.textContent='';
-    try{ const r=await adminPost('/api/admin_imd_serial',{fid:i.fid,serial:parts.join(',')}); i.serial=r.serial; renderAdmSerial(d); showToast('Serial saved'); }
+    try{ const r=await adminPost('/api/admin_imd_serial',{fid:i.fid,serial:parts.join(',')}); i.serial=r.serial; renderAdmSerial(d); showToast(r.note?r.note:'Serial saved'); }
     catch(e){ err.textContent=e.message; save.disabled=false; }
   };
 }
