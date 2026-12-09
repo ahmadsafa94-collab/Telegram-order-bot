@@ -76,7 +76,7 @@ PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which p
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
            "mark.svg": "image/svg+xml", "shop.js": "text/javascript; charset=utf-8",
-           "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8"}
+           "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8", "tabs.js": "text/javascript; charset=utf-8"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L
