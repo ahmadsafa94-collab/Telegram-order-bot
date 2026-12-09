@@ -27,11 +27,8 @@ logger = logging.getLogger(__name__)
 PENDING_KEYS = ("fid", "order_id", "item_id", "name", "unit", "addons", "user_id", "customer", "state", "date", "admin",
                 "imd", "template", "via", "order_done", "title", "duration", "can_reask", "can_switch", "account_type",
                 "asked_again", "can_edit", "can_change", "admin_note", "can_utd_push", "replaces")
-FIELD_KEYS = {   # the detail forms of ✏️ Edit details / 🔀 Change subscription, by bot._register_kind
-    "generic": ("generic", "new", "generic", "renew"),
-    "imd": ("imd", "new", "imd", "renew"),
-    "toolkit": ("toolkit", "new", "toolkit", "renew"),
-}
+KINDS = ("generic", "imd", "toolkit")   # bot._register_kind values with a detail form (✏️ Edit details / 🔀 Change)
+_BUNDLE_CODE_RE = re.compile(r"was already sent \([^)]*\);")   # bot._change_item_needs_force quotes the bundle's code
 
 
 def S():
@@ -105,7 +102,7 @@ def _forms() -> dict:
     """{kind: {new: [[key, label]], renew: [...]}}: the account-detail fields the cores take, labelled as the lists are."""
     s = S()
     out = {}
-    for kind in FIELD_KEYS:
+    for kind in KINDS:
         out[kind] = {}
         for atype in ("new", "renew"):
             keys = s.REGISTER_FIELDS.get((kind, atype)) or []
@@ -117,7 +114,7 @@ def _kind(item_id: str) -> str:
     s = S()
     combo = s.parse_combo(item_id) if isinstance(item_id, str) else None
     k = s._register_kind(combo[0] if combo else item_id)
-    return k if k in FIELD_KEYS else ""
+    return k if k in KINDS else ""
 
 
 @route("shop/orders/unit/details", "POST")
@@ -164,10 +161,16 @@ def _finish(request, sess, data: dict, event: str, detail: dict, status: int, pa
     return _j(out, status if status in (400, 500, 502, 503) else 502)
 
 
+def _scrub(text) -> str:
+    """A core's text without the bundle's Telegram code ("… was already sent (CODE); the customer keeps it.")."""
+    return _BUNDLE_CODE_RE.sub("was already sent;", str(text or ""))
+
+
 def _safe_note(note: str, drop=("🎟",)) -> str:
-    """A core's note for the page and the idem cache: lines that could quote a value (details, a held serial) go."""
+    """A core's note for the page and the idem cache: lines that could quote a value (details, a held serial, the
+    bundle's code) go."""
     lines = []
-    for line in str(note or "").split("\n"):
+    for line in _scrub(note).split("\n"):
         if line.startswith(drop):
             lines.append("🎟 iMD serial(s) held for this order (still held).")
             continue
@@ -190,7 +193,8 @@ async def api_orders_unit_edit(request, sess):
         _bad(data)
     row = s.db_get_fulfilment(fid)
     old = s._unit_info(row[6]) if row else {}
-    changed = sorted(k for k, v in fields.items() if isinstance(k, str) and len(k) <= 40 and str(old.get(k) or "") != str(v or "").strip())
+    real = s.REGISTER_FIELDS.get(("generic", atype.lower())) or []   # the keys edit_unit_details takes for this type
+    changed = sorted(k for k in real if k in fields and str(old.get(k) or "") != str(fields[k] or "").strip())
     if str(old.get("account_type") or "") != atype.lower():
         changed = ["account_type"] + changed
     forced = data.get("force") is True
@@ -231,7 +235,8 @@ async def api_orders_unit_change(request, sess):
     detail = {"fid": fid, "order": row[1] if row else None, "from": row[3] if row else None, "to": item, "mode": mode,
               "total_set": total is not None, "notify": notify, "forced": forced}
     if not result.get("ok"):
-        return _finish(request, sess, data, "orders_change", detail, result.get("status") or 409, result)
+        return _finish(request, sess, data, "orders_change", detail, result.get("status") or 409,
+                       {**result, "error": _scrub(result.get("error"))})
     out = {"note": _safe_note(result.get("note")), "name": result.get("name"), "total": result.get("total"),
            "reached": result.get("reached")}
     return _finish(request, sess, data, "orders_change", detail, 200, out, keep=("note", "name", "total", "reached"))
@@ -364,7 +369,7 @@ async def api_orders_delete(request, sess):
         return replay
     oid, expect = data.get("order_id"), data.get("expect_units")
     if isinstance(oid, bool) or not isinstance(oid, int) or not 0 < oid < 2 ** 62 \
-            or isinstance(expect, bool) or not isinstance(expect, int) or expect < 0:
+            or isinstance(expect, bool) or not isinstance(expect, int) or expect < 1:
         _bad(data)
     s = S()
     conn = sqlite3.connect(s.DB_PATH)

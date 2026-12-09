@@ -206,6 +206,8 @@
     });
   }
 
+  // a cached refusal (404 / 409) answers the same idem forever: the next try needs a new one
+  function fresh(r) { return !!r && !r.ok && (r.status === 409 || r.status === 404); }
   function options(list, cur, pick) {   // a row of choices; the chosen one is "on"
     var row = h("div", { class: "chips" });
     list.forEach(function (o) {
@@ -232,10 +234,12 @@
     draw();
     var close = overlay([h("h2", { text: "🔁 Ask again · " + u.name + " · Order #" + u.order_id }),
       h("p", { class: "muted small", text: "The customer is asked for the details again; the new ones replace the old ones." }), types, ta, err, send, cancel]);
+    var key = P.idem();   // one per sheet: a lost answer + a second tap never asks the customer twice
     cancel.addEventListener("click", close);
     send.addEventListener("click", async function () {
-      var r = await run(send, "shop/orders/unit/reask", { fid: u.fid, type: type, note: ta.value.trim(), idem: P.idem() }, err, true, "Ask");
-      if (r && (r.ok || r.status === 404)) { close(); redrawAfter(r); }
+      var r = await run(send, "shop/orders/unit/reask", { fid: u.fid, type: type, note: ta.value.trim(), idem: key }, err, true, "Ask");
+      if (r && (r.ok || r.status === 404)) { close(); redrawAfter(r); return; }
+      if (fresh(r)) key = P.idem();
     });
   }
 
@@ -247,12 +251,21 @@
     var save = h("button", { class: "btn gold wide", type: "button", text: "💾 Save changes", hidden: true });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
     var close = overlay([title, sub, change, form, err, save, cancel]);
-    function done() { form.textContent = ""; change.textContent = ""; close(); }   // no customer details left in the page
+    var timer = null;
+    function done() { clearTimeout(timer); form.textContent = ""; change.textContent = ""; close(); }   // no customer details left in the page
+    // the revealed details leave the page after 60 s without typing (like 👁 Show)
+    function arm() {
+      clearTimeout(timer);
+      timer = setTimeout(function () { done(); setMsg(box, "warn", "✏️ Edit details closed after a minute without typing: the details aren't kept on the page. Open it again to go on."); }, 60000);
+    }
+    form.addEventListener("input", arm); change.addEventListener("input", arm); form.addEventListener("click", arm);
     cancel.addEventListener("click", done);
     var d = await P.withStepUp(function () { return api("POST", "shop/orders/unit/details", { fid: u.fid }); });
     if (!d || !d.ok) { sub.textContent = ""; if (!d || d.code !== "stepup") setMsg(err, "err", "Could not load the details: " + ((d && d.error) || "")); else done(); return; }
     title.textContent = "✏️ " + d.name + " · Order #" + d.order_id;
-    var E = { type: d.account_type === "renew" ? "renew" : "new", vals: Object.assign({}, d.fields || {}), item: "", mode: "details", ask: "any", key: P.idem() };
+    arm();
+    var E = { type: d.account_type === "renew" ? "renew" : "new", vals: Object.assign({}, d.fields || {}), item: "", mode: "details", ask: "any",
+      key: P.idem(), ckey: P.idem() };   // one idem per sheet for ✏️ and one for 🔀: a lost answer + a second tap does it once
     var forms = d.forms || {};
 
     function keep() { form.querySelectorAll("input[data-k]").forEach(function (i) { E.vals[i.getAttribute("data-k")] = i.value; }); }
@@ -360,7 +373,8 @@
       if (!E.item) {
         var fields = {};
         ((forms[d.kind || "generic"] || forms.generic || {})[E.type] || []).forEach(function (f) { fields[f[0]] = String(E.vals[f[0]] || "").trim(); });
-        r = await run(save, "shop/orders/unit/edit", { fid: u.fid, account_type: E.type, fields: fields, idem: P.idem() }, err, true, "Save");
+        r = await run(save, "shop/orders/unit/edit", { fid: u.fid, account_type: E.type, fields: fields, idem: E.key }, err, true, "Save");
+        if (fresh(r)) E.key = P.idem();
       } else {
         var p = product(E.item), fill = E.item === d.item_id, addOnly = !!(p.combo && p.combo.plan === d.item_id && d.has_details !== false);
         var asking = p.details && E.mode === "ask" && !fill, details = null;
@@ -374,7 +388,8 @@
           if (!isFinite(total) || total < 0 || total > 10000) { setMsg(err, "err", "Type the order total in USD (0 to 10000)."); return; }
         }
         r = await run(save, "shop/orders/unit/change", { fid: u.fid, item_id: p.id, mode: asking ? "ask" : "details", details: details, ask_type: E.ask,
-          note: E.noteIn ? E.noteIn.value.trim() : "", total: total, notify: E.notify ? E.notify.checked : false, idem: P.idem() }, err, true, "Change");
+          note: E.noteIn ? E.noteIn.value.trim() : "", total: total, notify: E.notify ? E.notify.checked : false, idem: E.ckey }, err, true, "Change");
+        if (fresh(r)) E.ckey = P.idem();
       }
       if (r && r.field) { var el = form.querySelector('input[data-k="' + CSS.escape(r.field) + '"]'); if (el) el.focus(); }
       if (r && (r.ok || r.status === 404)) { done(); redrawAfter(r); }
