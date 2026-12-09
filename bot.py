@@ -22884,15 +22884,17 @@ def _replacement_delivery_target(delivery_id) -> dict:
             "old_user": old_user, "name": delivery_title(d[0], d[3])}
 
 
-async def _replacement_sheet_target(data: dict) -> dict:
+async def _replacement_sheet_target(data: dict, sheet_authed: bool = False) -> dict:
     """A row of the delivered sheet as a target ({tab: main|imd, n, expect: the row as shown}); a row whose J is a bot
-    order with exactly one delivery of that username becomes that delivery (both are updated)."""
+    order with exactly one delivery of that username becomes that delivery (both are updated). sheet_authed=True: the
+    caller already checked the admin (the admin panel's fresh passkey check), so the sheet password isn't asked."""
     sheet = data.get("sheet")
     if not isinstance(sheet, dict) or not isinstance(sheet.get("expect"), list):
         raise ReplacementRefused("Invalid request")
-    ok, why, _pw = _sheet_auth(data)
-    if not ok:
-        raise ReplacementRefused(why, 403)
+    if not sheet_authed:
+        ok, why, _pw = _sheet_auth(data)
+        if not ok:
+            raise ReplacementRefused(why, 403)
     if not dsheet.configured():
         raise ReplacementRefused(dsheet.not_configured_reason(), 503)
     key = "imd" if sheet.get("tab") == "imd" else "main"
@@ -23024,11 +23026,11 @@ async def create_replacement_order(app, target: dict, item_id: str, details, dat
             "replaces": {"order_id": orig, "customer": target["customer"]}}
 
 
-async def _http_replacement(request, data: dict, headers):
+async def admin_replacement_core(application, data: dict, sheet_authed: bool = False) -> tuple:
     """POST /api/admin_create_order with `replaces`: {delivery_id} | {sheet: {tab, n, expect}} (+ the sheet password /
     bio). action form → the target as the form shows it; otherwise {item_id, details, dates: keep|fresh, notify} saves
-    the carrier. price, date, customer, coworker and start_date are ignored (never a sale)."""
-    from aiohttp import web
+    the carrier. price, date, customer, coworker and start_date are ignored (never a sale). The Mini App and the admin
+    panel (sheet_authed: see _replacement_sheet_target). Returns (HTTP status, JSON payload)."""
     rp = data.get("replaces")
     try:
         if not isinstance(rp, dict):
@@ -23036,12 +23038,12 @@ async def _http_replacement(request, data: dict, headers):
         if "delivery_id" in rp:
             target = _replacement_delivery_target(rp.get("delivery_id"))
         else:
-            target = await _replacement_sheet_target({**data, "sheet": rp.get("sheet")})
+            target = await _replacement_sheet_target({**data, "sheet": rp.get("sheet")}, sheet_authed=sheet_authed)
         if data.get("action") == "form":
             products = [p for p in _admin_order_products() if p["id"] in target["products"]]
             today = _replacement_today().isoformat()
-            return web.json_response({"ok": True, "replace": _replacement_public(target), "products": products,
-                                      "coworkers": [], "today": today, "earliest": today}, headers=headers)
+            return 200, {"ok": True, "replace": _replacement_public(target), "products": products,
+                         "coworkers": [], "today": today, "earliest": today}
         notify = data.get("notify", True)
         if not isinstance(notify, bool):
             raise ReplacementRefused("Invalid request")
@@ -23051,21 +23053,20 @@ async def _http_replacement(request, data: dict, headers):
             item_id = combo[0]
         if not isinstance(item_id, str):
             raise ReplacementRefused("Pick the subscription.")
-        out = await create_replacement_order(request.app["application"], target, item_id, data.get("details"),
+        out = await create_replacement_order(application, target, item_id, data.get("details"),
                                              data.get("dates") or "keep", notify)
     except ReplacementRefused as exc:
-        return web.json_response({"ok": False, "error": str(exc), **exc.extra}, status=exc.status, headers=headers)
+        return exc.status, {"ok": False, "error": str(exc), **exc.extra}
     except Exception as exc:
         logger.exception("🔁 Register again failed")
-        return web.json_response({"ok": False, "error": f"Couldn't start it: {str(exc)[:200]}"}, status=502,
-                                 headers=headers)
-    return web.json_response({"ok": True, **out, "coworker": target["coworker"]}, headers=headers)
+        return 502, {"ok": False, "error": f"Couldn't start it: {str(exc)[:200]}"}
+    return 200, {"ok": True, **out, "coworker": target["coworker"]}
 
 
-async def _http_replacement_retarget(request, data: dict, headers):
+async def admin_replacement_retarget_core(data: dict, sheet_authed: bool = False) -> tuple:
     """📑 Pick the row again: a sheet write that found its row changed is sent again for the row picked now
-    ({rep, sheet: {tab, n, expect}} + the sheet password / bio)."""
-    from aiohttp import web
+    ({rep, sheet: {tab, n, expect}} + the sheet password / bio; sheet_authed: see _replacement_sheet_target). The Mini
+    App and the admin panel. Returns (HTTP status, JSON payload)."""
     rid = data.get("rep")
     try:
         if isinstance(rid, bool) or not isinstance(rid, int):
@@ -23081,7 +23082,7 @@ async def _http_replacement_retarget(request, data: dict, headers):
             raise ReplacementRefused("That registration again isn't waiting for its sheet row.", 404)
         rep = dict(row)
         sheet = data.get("sheet") or {}
-        target = await _replacement_sheet_target({**data, "sheet": sheet, "item_id": ""})
+        target = await _replacement_sheet_target({**data, "sheet": sheet, "item_id": ""}, sheet_authed=sheet_authed)
         if target["kind"] != "sheet":   # a bot order's row: found by its order number, no hint needed
             target = {"sheet_tab": "imd" if sheet.get("tab") == "imd" else "main", "sheet_row": int(sheet.get("n")),
                       "cells": dsheet.clean_cells(sheet.get("expect")),
@@ -23109,8 +23110,8 @@ async def _http_replacement_retarget(request, data: dict, headers):
         conn.commit()
         conn.close()
     except ReplacementRefused as exc:
-        return web.json_response({"ok": False, "error": str(exc)}, status=exc.status, headers=headers)
-    return web.json_response({"ok": True, "queued": oid}, headers=headers)
+        return exc.status, {"ok": False, "error": str(exc)}
+    return 200, {"ok": True, "queued": oid}
 
 
 async def http_admin_create_order(request):
@@ -23135,9 +23136,11 @@ async def http_admin_create_order(request):
         return web.json_response({"ok": False, "error": msg}, status=400, headers=headers)
 
     if data.get("action") == "retarget":   # 🔁 📑 Pick the row again (29 Nov 2026)
-        return await _http_replacement_retarget(request, data, headers)
+        status, payload = await admin_replacement_retarget_core(data)
+        return web.json_response(payload, status=status, headers=headers)
     if data.get("replaces") is not None:   # 🔁 Register again (29 Nov 2026)
-        return await _http_replacement(request, data, headers)
+        status, payload = await admin_replacement_core(request.app["application"], data)
+        return web.json_response(payload, status=status, headers=headers)
     if data.get("action") == "form":
         # what the form offers: every subscription (regular price, which details it takes) and the coworkers
         products = _admin_order_products()
@@ -23311,25 +23314,35 @@ async def http_admin_reask(request):
         return err
     try:
         data = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = await admin_reask_core(request.app["application"], data)
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_reask_core(application, data) -> tuple:
+    """🔁 Ask again / ↩️ Cancel re-ask on a pending unit ({fulfilment_id, type: new|renew|any, note, force} or
+    {fulfilment_id, action: cancel}): the Mini App's /api/admin_reask and the admin panel. Returns (HTTP status, JSON
+    payload)."""
+    try:
         fid = data["fulfilment_id"]
         ask_type = data.get("type") or "any"
         note = data.get("note") or ""
     except Exception:
-        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Invalid request"}
     if data.get("action") == "cancel" and isinstance(fid, int) and not isinstance(fid, bool):
-        result = await cancel_reask(request.app["application"], fid)
-        return web.json_response(result, status=200 if result.get("ok") else 409, headers=headers)
+        result = await cancel_reask(application, fid)
+        return (200 if result.get("ok") else 409), result
     if isinstance(fid, bool) or not isinstance(fid, int) or ask_type not in ("new", "renew", "any") \
             or not isinstance(note, str):
-        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Invalid request"}
     if len(note.strip()) > REASK_NOTE_MAX:
-        return web.json_response({"ok": False, "error": f"The note is {len(note.strip())} characters; it can be at most "
-                                                        f"{REASK_NOTE_MAX}."}, status=400, headers=headers)
-    result = await reask_unit(request.app["application"], fid, ask_type, note, force=bool(data.get("force")))
+        return 400, {"ok": False, "error": f"The note is {len(note.strip())} characters; it can be at most "
+                                          f"{REASK_NOTE_MAX}."}
+    result = await reask_unit(application, fid, ask_type, note, force=bool(data.get("force")))
     if not result.get("ok"):
-        return web.json_response({"ok": False, "error": result.get("error"), "needs_force": bool(result.get("needs_force"))},
-                                 status=409, headers=headers)
-    return web.json_response({"ok": True, "note": result["note"], "reached": result["reached"]}, headers=headers)
+        return 409, {"ok": False, "error": result.get("error"), "needs_force": bool(result.get("needs_force"))}
+    return 200, {"ok": True, "note": result["note"], "reached": result["reached"]}
 
 
 # ── 📑 Delivered sheet (admin Mini App) and @Utdreg_bot's renewals (15 Nov 2026) ──
@@ -23424,8 +23437,16 @@ async def http_admin_sheet(request):
         gone = dsheet.bio_id(data.get("bio") or data.get("token") or "")
         db_set_meta("delivered_sheet_bio", json.dumps([r for r in _sheet_bio_records() if r.get("id") != gone]))
         return web.json_response({"ok": True}, headers=headers)
+    status, payload = await admin_sheet_core(request.app["application"], action, data, password=password)
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_sheet_core(application, action, data: dict, password=None) -> tuple:
+    """📑 The delivered sheet's rows | import_preview | import | unimport | add | edit | file, once the caller checked
+    the admin (the Mini App: the sheet password or fingerprint; the admin panel: its fresh check). password: the sheet
+    password, needed only by file (the .xlsx is locked with it). Returns (HTTP status, JSON payload)."""
     if not dsheet.configured():
-        return web.json_response({"ok": False, "error": dsheet.not_configured_reason()}, status=503, headers=headers)
+        return 503, {"ok": False, "error": dsheet.not_configured_reason()}
     try:
         if action == "rows":
             tab = dsheet.IMD_TAB if data.get("tab") == "imd" else dsheet.MAIN_TAB
@@ -23442,52 +23463,50 @@ async def http_admin_sheet(request):
             current = {sheet_row_ref(key, r[:13]) for r in body}
             orphans = [{k: x[k] for k in ("delivery_id", "customer", "name", "date")}
                        for ref, lst in imports.items() if ref.startswith(key + ":") and ref not in current for x in lst]
-            return web.json_response({"ok": True, "tab": tab, "header": header, "total": len(body), "matches": len(hits),
-                                      "orphans": orphans, "retarget": db_replacements_to_retarget(),
-                                      "rows": [{"n": n, "cells": r[:13], "deleted": dsheet.deleted_text(r), "imported": [
-                                          {"delivery_id": x["delivery_id"], "customer": x["customer"]}
-                                          for x in imports.get(sheet_row_ref(key, r[:13]), [])]} for n, r in shown]},
-                                     headers=headers)
+            return 200, {"ok": True, "tab": tab, "header": header, "total": len(body), "matches": len(hits),
+                         "orphans": orphans, "retarget": db_replacements_to_retarget(),
+                         "rows": [{"n": n, "cells": r[:13], "deleted": dsheet.deleted_text(r), "imported": [
+                             {"delivery_id": x["delivery_id"], "customer": x["customer"]}
+                             for x in imports.get(sheet_row_ref(key, r[:13]), [])]} for n, r in shown]}
         if action in ("import_preview", "import"):   # ➕ Add to delivered subscriptions (owner, 21 Nov 2026)
-            return await _sheet_import(request, data, action, headers)
+            return await _sheet_import(application, data, action)
         if action == "unimport":
             did = data.get("delivery_id")
             if isinstance(did, bool) or not isinstance(did, int):
-                return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+                return 400, {"ok": False, "error": "Invalid request"}
             conn = sqlite3.connect(DB_PATH)
             gone = conn.execute("DELETE FROM deliveries WHERE id = ? AND sheet_ref IS NOT NULL", (did,)).rowcount
             conn.commit()
             conn.close()
             if not gone:
-                return web.json_response({"ok": False, "error": "That subscription isn't one added from the sheet "
-                                                                "(or it was already removed)."}, status=404, headers=headers)
+                return 404, {"ok": False, "error": "That subscription isn't one added from the sheet "
+                                                   "(or it was already removed)."}
             logger.info("Delivered sheet: the admin removed imported delivery %s", did)
-            return web.json_response({"ok": True}, headers=headers)
+            return 200, {"ok": True}
         if action in ("add", "edit"):   # the owner's own rows, typed in the Mini App (18 Nov 2026)
             tab = dsheet.IMD_TAB if data.get("tab") == "imd" else dsheet.MAIN_TAB
             if not isinstance(data.get("cells"), list) or len(data["cells"]) > len(dsheet.HEADER) or (
                     action == "edit" and (len(data["cells"]) != len(dsheet.HEADER) or not isinstance(data.get("expect"), list))):
-                return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+                return 400, {"ok": False, "error": "Invalid request"}
             cells = dsheet.clean_cells(data["cells"])
             if action == "add":
                 if not (cells[0] or cells[5]):
-                    return web.json_response({"ok": False, "error": "Fill in the subscription or the username."}, status=400, headers=headers)
+                    return 400, {"ok": False, "error": "Fill in the subscription or the username."}
                 cells = dsheet.fill_expiry(cells)
                 n = await dsheet.add_row(tab, cells)
                 logger.info("Delivered sheet: the admin added row %s on %s (%s)", n, tab, cells[0])
-                return web.json_response({"ok": True, "n": n, "cells": cells}, headers=headers)
+                return 200, {"ok": True, "n": n, "cells": cells}
             try:
                 n = int(data.get("n"))
             except (TypeError, ValueError):
-                return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+                return 400, {"ok": False, "error": "Invalid request"}
             expect = data["expect"]
             try:
                 changed = await dsheet.edit_row(tab, n, cells, expect)
             except dsheet.RowChanged as exc:
-                return web.json_response({"ok": False, "error": f"Not saved: {exc}. Search again and edit the new version."},
-                                         status=409, headers=headers)
+                return 409, {"ok": False, "error": f"Not saved: {exc}. Search again and edit the new version."}
             except LookupError as exc:
-                return web.json_response({"ok": False, "error": f"Not saved: {exc}."}, status=404, headers=headers)
+                return 404, {"ok": False, "error": f"Not saved: {exc}."}
             logger.info("Delivered sheet: the admin edited row %s on %s (columns %s)", n, tab, ",".join(changed) or "none")
             # a subscription added from this row to a customer's subscriptions stays linked to it
             key = "imd" if tab == dsheet.IMD_TAB else "main"
@@ -23500,26 +23519,26 @@ async def http_admin_sheet(request):
                 conn.close()
                 if moved:
                     logger.info("Delivered sheet: %s import(s) of row %s follow the edit", moved, n)
-            return web.json_response({"ok": True, "n": n, "changed": changed}, headers=headers)
+            return 200, {"ok": True, "n": n, "changed": changed}
         if action == "file":
             data_x = await dsheet.export_xlsx()
             locked = dsheet.encrypt_xlsx(data_x, password)
-            await request.app["application"].bot.send_document(
+            await application.bot.send_document(
                 chat_id=ADMIN_CHAT_ID, document=InputFile(io.BytesIO(locked), filename="Delivered subscriptions.xlsx"),
                 caption="📑 Delivered subscriptions. 🔒 Opens with the sheet password.")
-            return web.json_response({"ok": True}, headers=headers)
+            return 200, {"ok": True}
     except Exception as exc:
         logger.exception("Delivered sheet: %s failed", action)
-        return web.json_response({"ok": False, "error": f"Couldn't reach the sheet: {str(exc)[:200]}"}, status=502, headers=headers)
-    return web.json_response({"ok": False, "error": "Unknown action"}, status=400, headers=headers)
+        return 502, {"ok": False, "error": f"Couldn't reach the sheet: {str(exc)[:200]}"}
+    return 400, {"ok": False, "error": "Unknown action"}
 
 
-async def _sheet_import(request, data: dict, action: str, headers):
+async def _sheet_import(application, data: dict, action: str) -> tuple:
     """import_preview {tab, n, expect, customer?, item_id?} → what the form shows; import {tab, n, expect, customer,
-    item_id, text, notify} → the subscription in that customer's delivered subscriptions (only a deliveries row)."""
-    from aiohttp import web
+    item_id, text, notify} → the subscription in that customer's delivered subscriptions (only a deliveries row).
+    Returns (HTTP status, JSON payload)."""
     def fail(error, status=400):
-        return web.json_response({"ok": False, "error": error}, status=status, headers=headers)
+        return status, {"ok": False, "error": error}
     key = "imd" if data.get("tab") == "imd" else "main"
     tab = dsheet.IMD_TAB if key == "imd" else dsheet.MAIN_TAB
     try:
@@ -23569,12 +23588,12 @@ async def _sheet_import(request, data: dict, action: str, headers):
                 note = (f"Order #{cells[9]} in column J was delivered by the bot, so it may already be in "
                         f"{'@' + uname if uname else had[0]}'s subscriptions.")
         products = sorted(({"id": iid, "name": v[0]} for iid, v in MENU.items()), key=lambda x: x["name"].lower())
-        return web.json_response({
+        return 200, {
             "ok": True, "n": n, "start": start.strftime("%d/%m/%Y"), "suggested": suggested, "keep_id": keep_id,
             "item_id": item_id, "products": products, "customer": customer, "note": note,
             "text": sheet_import_message(item_id, cells, start),
             "imported": [{"delivery_id": x["delivery_id"], "customer": x["customer"]} for x in db_sheet_imports().get(ref, [])],
-        }, headers=headers)
+        }
     item_id, text = data.get("item_id"), data.get("text")
     if not isinstance(item_id, str) or not (item_id in MENU or item_id == keep_id):
         return fail("Pick the subscription.")
@@ -23600,14 +23619,14 @@ async def _sheet_import(request, data: dict, action: str, headers):
     note = f"Added to {label}'s subscriptions (from {start.strftime('%d/%m/%Y')}). They weren't told."
     if data.get("notify") is True:
         try:
-            await request.app["application"].bot.send_message(
+            await application.bot.send_message(
                 chat_id=user_id, text=f"📦 Your {name} (from {start.strftime('%d/%m/%Y')}) was added to your "
                                       "subscriptions. You'll find it under 📋 My Subscriptions.")
             note = f"Added to {label}'s subscriptions (from {start.strftime('%d/%m/%Y')}) and they were told."
         except Exception as exc:
             logger.warning("Delivered sheet: couldn't tell %s about imported delivery %s: %s", user_id, did, exc)
             note = f"Added to {label}'s subscriptions, but the message to them failed (they may have blocked the bot)."
-    return web.json_response({"ok": True, "delivery_id": did, "customer": label, "note": note}, headers=headers)
+    return 200, {"ok": True, "delivery_id": did, "customer": label, "note": note}
 
 
 async def http_delivered_sheet_renewal(request):
@@ -23721,16 +23740,23 @@ async def http_admin_edit_delivery(request):
         delivery_id, text, notify = data["delivery_id"], data["text"], bool(data.get("notify"))
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = await admin_edit_delivery_core(request.app["application"], delivery_id, text, notify)
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_edit_delivery_core(application, delivery_id, text, notify: bool) -> tuple:
+    """✏️ Edit a delivered subscription's text (notify: tell the customer): the Mini App's /api/admin_edit_delivery and
+    the admin panel. Returns (HTTP status, JSON payload)."""
     if isinstance(delivery_id, bool) or not isinstance(delivery_id, int) or not isinstance(text, str) or not text.strip() or len(text) > 3500:
-        return web.json_response({"ok": False, "error": "Type the corrected account details."}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Type the corrected account details."}
     row = db_get_delivery_admin(delivery_id)
     if not row:
-        return web.json_response({"ok": False, "error": "That delivery no longer exists."}, status=404, headers=headers)
+        return 404, {"ok": False, "error": "That delivery no longer exists."}
     if db_delivery_deleted(delivery_id):   # 🗑 (5 Dec 2026)
-        return web.json_response({"ok": False, "error": DELETED_REFUSAL}, status=409, headers=headers)
-    context = _HttpContext(request.app["application"], ADMIN_CHAT_ID)
+        return 409, {"ok": False, "error": DELETED_REFUSAL}
+    context = _HttpContext(application, ADMIN_CHAT_ID)
     name, order_id, note = await _apply_delivery_edit(context, row, text.strip(), notify)
-    return web.json_response({"ok": True, "note": f"Updated {name} (Order #{order_id}) {note}.", "text": text.strip()}, headers=headers)
+    return 200, {"ok": True, "note": f"Updated {name} (Order #{order_id}) {note}.", "text": text.strip()}
 
 
 # ── 🔁 Transfer a delivered subscription to another customer (owner, 23 Nov 2026) ─────────────────────────────────
@@ -23875,28 +23901,34 @@ async def http_admin_transfer_delivery(request):
     _, err = _admin_shop_request(request)
     if err is not None:
         return err
-    data = await _admin_json(request)
+    status, payload = await admin_transfer_delivery_core(request.app["application"], await _admin_json(request))
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_transfer_delivery_core(application, data) -> tuple:
+    """🔁 Transfer a delivered subscription ({delivery_id, customer, notify_new, notify_old, preview?}; data None = not
+    a JSON object): the Mini App's /api/admin_transfer_delivery and the admin panel. Returns (HTTP status, JSON
+    payload)."""
     did = data.get("delivery_id") if data else None
     if isinstance(did, bool) or not isinstance(did, int) or not isinstance(data.get("customer"), str):
-        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Invalid request"}
     fid_lock = _fulfilment_for_delivery(did)
     async with unit_lock(fid_lock or -did):
         try:
             plan = transfer_plan(did, data["customer"])
         except TransferRefused as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=exc.status, headers=headers)
+            return exc.status, {"ok": False, "error": str(exc)}
         public = {"to": {"user_id": plan["to_user"], "label": plan["to_label"], "warning": plan["warning"]},
                   "from": plan["from_label"], "kind": plan["kind"], "moves_order": plan["moves_order"],
                   "order_id": plan["order_id"], "name": plan["name"]}
         if data.get("preview") is True:
-            return web.json_response({"ok": True, **public}, headers=headers)
+            return 200, {"ok": True, **public}
         if not db_transfer_delivery(plan):
-            return web.json_response({"ok": False, "error": "It changed meanwhile. Reload and try again."},
-                                     status=409, headers=headers)
+            return 409, {"ok": False, "error": "It changed meanwhile. Reload and try again."}
     name, order_id, new, old = plan["name"], plan["order_id"], plan["to_user"], plan["from_user"]
     logger.info("🔁 Delivery %s (%s, order #%s) transferred from %s to %s (order moved: %s)",
                 did, plan["item_id"], order_id, old, new, plan["moves_order"])
-    bot = request.app["application"].bot
+    bot = application.bot
     order_part = f" (Order #{order_id})" if order_id else ""
     notes = [f"🔁 {name}{order_part} moved from {plan['from_label']} to {plan['to_label']}"
              + ("" if plan["kind"] == "import" else
@@ -23930,7 +23962,7 @@ async def http_admin_transfer_delivery(request):
                                     "" if old == ADMIN_ORDER_USER_ID else str(old), str(new), db_get_username(new) or "")
         except Exception:
             logger.exception("Couldn't queue the delivered-sheet transfer for delivery %s", did)
-    return web.json_response({"ok": True, **public, "note": " ".join(notes)}, headers=headers)
+    return 200, {"ok": True, **public, "note": " ".join(notes)}
 
 
 # ── 🗑 Delete a delivered subscription (owner, 5 Dec 2026) ─────────────────────────────────────────────────────────
@@ -24022,35 +24054,37 @@ async def http_admin_delete_delivery(request):
     admin_id, err = _admin_shop_request(request)
     if err is not None:
         return err
-    data = await _admin_json(request)
+    status, payload = await admin_delete_delivery_core(request.app["application"], admin_id, await _admin_json(request))
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_delete_delivery_core(application, admin_id: int, data) -> tuple:
+    """🗑 Delete / ♻️ Restore a delivered subscription ({delivery_id, reason, restore?, notify?}; data None = not a JSON
+    object): the Mini App's /api/admin_delete_delivery and the admin panel. Returns (HTTP status, JSON payload)."""
     did = data.get("delivery_id") if data else None
     if isinstance(did, bool) or not isinstance(did, int):
-        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Invalid request"}
     restore = data.get("restore") is True
     reason = data.get("reason")
     reason = " ".join(reason.split()) if isinstance(reason, str) else ""
     if not restore and not 3 <= len(reason) <= DELETE_REASON_MAX:
-        return web.json_response({"ok": False, "error": f"Write why it's deleted (3–{DELETE_REASON_MAX} characters)."},
-                                 status=400, headers=headers)
+        return 400, {"ok": False, "error": f"Write why it's deleted (3–{DELETE_REASON_MAX} characters)."}
     conn = sqlite3.connect(DB_PATH)
     d = conn.execute("SELECT id, order_id, user_id, item_id, message, sheet_ref, addons FROM deliveries WHERE id = ?",
                      (did,)).fetchone()
     conn.close()
     if not d:
-        return web.json_response({"ok": False, "error": "That delivery no longer exists."}, status=404, headers=headers)
+        return 404, {"ok": False, "error": "That delivery no longer exists."}
     _, order_id, user_id, item_id, message, sheet_ref, adds = d
     if sheet_ref and not order_id:
-        return web.json_response({"ok": False, "error": "This one was added from the Excel: use ↩️ Undo on its row."},
-                                 status=409, headers=headers)
+        return 409, {"ok": False, "error": "This one was added from the Excel: use ↩️ Undo on its row."}
     fid = _fulfilment_for_delivery(did)
     async with unit_lock(fid or -did):
         if not restore and db_open_replacement_for_delivery(did):
-            return web.json_response({"ok": False, "error": "It's being registered again: finish or cancel that first."},
-                                     status=409, headers=headers)
+            return 409, {"ok": False, "error": "It's being registered again: finish or cancel that first."}
         done = db_restore_delivery(did, admin_id) if restore else db_set_delivery_deleted(did, admin_id, reason)
     if not done:
-        return web.json_response({"ok": False, "error": "It isn't deleted." if restore else "It's already deleted."},
-                                 status=409, headers=headers)
+        return 409, {"ok": False, "error": "It isn't deleted." if restore else "It's already deleted."}
     name = unit_title(item_id, adds)
     logger.info("🗑 Delivery %s (%s, order #%s) %s by %s%s", did, item_id, order_id,
                 "restored" if restore else "deleted", admin_id, "" if restore else f": {reason}")
@@ -24068,7 +24102,7 @@ async def http_admin_delete_delivery(request):
         logger.exception("Couldn't queue the delivered-sheet delete for delivery %s", did)
     if not restore and data.get("notify") is True and user_id != ADMIN_ORDER_USER_ID:   # unticked by default
         try:
-            await request.app["application"].bot.send_message(
+            await application.bot.send_message(
                 chat_id=user_id, text=f"ℹ️ Your {name} (Order #{order_id}) is no longer active, so it no longer shows "
                                       "in your subscriptions.")
             notes.append("The customer was told.")
@@ -24076,9 +24110,8 @@ async def http_admin_delete_delivery(request):
             logger.warning("🗑 Couldn't tell %s about deleted delivery %s: %s", user_id, did, exc)
             notes.append("The customer couldn't be told (they may have blocked the bot).")
     gone = db_delivery_deleted(did)
-    return web.json_response({"ok": True, "note": " ".join(n for n in notes if n),
-                              "deleted": {"at": gone["at"][:10], "reason": gone["reason"]} if gone else None},
-                             headers=headers)
+    return 200, {"ok": True, "note": " ".join(n for n in notes if n),
+                 "deleted": {"at": gone["at"][:10], "reason": gone["reason"]} if gone else None}
 
 
 async def http_subscription_deleted(request):
@@ -24123,23 +24156,30 @@ async def http_admin_delete_order(request):
         order_id = (await request.json())["order_id"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = await admin_delete_order_core(request.app["application"], order_id)
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_delete_order_core(application, order_id) -> tuple:
+    """🗑 Delete order (the customer isn't told): the Mini App's /api/admin_delete_order and the admin panel. Drops the
+    admin's chat prompt for one of its units. Returns (HTTP status, JSON payload)."""
     if isinstance(order_id, bool) or not isinstance(order_id, int):
-        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+        return 400, {"ok": False, "error": "Invalid request"}
     if not db_get_order(order_id):
-        return web.json_response({"ok": False, "error": "That order no longer exists."}, status=404, headers=headers)
+        return 404, {"ok": False, "error": "That order no longer exists."}
     conn = sqlite3.connect(DB_PATH)
     fids = {r[0] for r in conn.execute("SELECT id FROM fulfilment WHERE order_id = ?", (order_id,))}
     dids = {r[0] for r in conn.execute("SELECT id FROM deliveries WHERE order_id = ?", (order_id,))}
     conn.close()
     db_delete_order(order_id)
     # if the admin was in the middle of typing details for one of its units, drop that prompt
-    ud = request.app["application"].user_data[ADMIN_CHAT_ID]
+    ud = application.user_data[ADMIN_CHAT_ID]
     if ud.get("awaiting_credentials_fulfilment") in fids:
         ud.pop("awaiting_credentials_fulfilment", None)
     for key in ("awaiting_edit_delivery", "awaiting_edit_delivery_notify"):
         if ud.get(key) in dids:
             ud.pop(key, None)
-    return web.json_response({"ok": True, "note": f"Order #{order_id} deleted."}, headers=headers)
+    return 200, {"ok": True, "note": f"Order #{order_id} deleted."}
 
 
 async def http_admin_chat_action(request):
@@ -24155,19 +24195,24 @@ async def http_admin_chat_action(request):
         action, ident = data["action"], data["id"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = await admin_chat_action_core(request.app["application"], action, ident)
+    return web.json_response(payload, status=status, headers=headers)
+
+
+async def admin_chat_action_core(application, action, ident) -> tuple:
+    """deliver / editdeliv: the chat button's prompt is sent to the admin's chat; imdretry: 🔁 Retry automatic
+    registration. The Mini App's /api/admin_chat_action and the admin panel. Returns (HTTP status, JSON payload)."""
     if isinstance(ident, bool) or not isinstance(ident, int) or action not in ("deliver", "editdeliv", "imdretry"):
-        return web.json_response({"ok": False, "error": "Unknown action"}, status=400, headers=headers)
-    application = request.app["application"]
+        return 400, {"ok": False, "error": "Unknown action"}
     context = _HttpContext(application, ADMIN_CHAT_ID)
     if action == "imdretry":
         why = await _admin_imd_retry(context, ident)
         if why:
-            return web.json_response({"ok": False, "error": why}, status=409, headers=headers)
-        return web.json_response({"ok": True, "message": "Automatic registration started; the result comes in the chat."},
-                                 headers=headers)
+            return 409, {"ok": False, "error": why}
+        return 200, {"ok": True, "message": "Automatic registration started; the result comes in the chat."}
     update = _HttpCbUpdate(ADMIN_CHAT_ID, f"{action}:{ident}")
     await (deliver_start if action == "deliver" else edit_delivery_start)(update, context)
-    return web.json_response({"ok": True}, headers=headers)
+    return 200, {"ok": True}
 
 
 async def _admin_imd_retry(context, fid: int):
@@ -28340,9 +28385,28 @@ async def http_unit_details(request):
         fid = int(request.query.get("fid", ""))
     except ValueError:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    if user_id == ADMIN_CHAT_ID:
+        status, payload = admin_unit_details_core(fid)
+        return web.json_response(payload, status=status, headers=headers)
     row = db_get_fulfilment(fid)
     if not _edit_actor(user_id, row):
         return web.json_response({"ok": False, "error": "Not found"}, status=404, headers=headers)
+    return web.json_response(_unit_details_out(fid, row, admin=False), headers=headers)
+
+
+def admin_unit_details_core(fid) -> tuple:
+    """✏️ Edit details as the admin sees it (the Mini App's admin answer of /api/unit_details, and the admin panel):
+    the unit's details in full plus the 🔀 Change subscription part. Returns (HTTP status, JSON payload)."""
+    if isinstance(fid, bool) or not isinstance(fid, int):
+        return 400, {"ok": False, "error": "Invalid request"}
+    row = db_get_fulfilment(fid)
+    if not _edit_actor(ADMIN_CHAT_ID, row):
+        return 404, {"ok": False, "error": "Not found"}
+    return 200, _unit_details_out(fid, row, admin=True)
+
+
+def _unit_details_out(fid: int, row, admin: bool) -> dict:
+    """The ✏️ Edit details sheet's data for one unit; the admin's answer adds the 🔀 Change subscription part."""
     info = _unit_info(row[6])
     problem = _edit_unit_problem(row)
     out = {
@@ -28350,7 +28414,7 @@ async def http_unit_details(request):
         "editable": problem is None, "problem": problem or "", "account_type": _unit_account_type(row[6]),
         "fields": {k: str(v) for k, v in info.items() if k in REGISTER_FIELDS[("generic", "new")] + REGISTER_FIELDS[("generic", "renew")]},
     }
-    if user_id == ADMIN_CHAT_ID:
+    if admin:
         # 🔀 Change subscription (24 Nov 2026): only ever in the admin's answer
         change_problem = _change_item_problem(row)
         out.update(can_change=change_problem is None, change_problem=change_problem or "", item_id=row[3],
@@ -28362,7 +28426,7 @@ async def http_unit_details(request):
             order = db_get_order(row[1])
             out.update(total=round(float(order[4] or 0), 2) if order else 0.0,
                        products=_admin_order_products(_order_coworker_id(row[1]), extra=True))
-    return web.json_response(out, headers=headers)
+    return out
 
 
 async def http_edit_unit_details(request):
