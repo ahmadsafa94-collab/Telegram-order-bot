@@ -116,6 +116,111 @@
     }
   }
 
+
+  // --- S2: the writes. Add = a sheet with a dry-run Check; delete / put back / delete all = shop.js's review sheet. ----
+  function ui() { return P.shopUi; }
+  P.stockPoolActions = function (acts, p, d, box) {
+    if (!d.can.stock) return;
+    var add = h("button", { class: "btn em", type: "button", text: "➕ Add" });
+    add.addEventListener("click", function () { addSheet(p); });
+    acts.appendChild(add);
+  };
+  function planList(r) {
+    var b = r.breakdown, out = [];
+    out.push((b.new ? b.new : "No") + " new");
+    if (b.same_pool) out.push(b.same_pool + " already in this pool");
+    if (b.used) out.push(b.used + " already used" + (b.used_orders.length ? " (order " + b.used_orders.map(function (o) { return "#" + o; }).join(", ") + ")" : ""));
+    b.other_pool.forEach(function (o) { out.push(o.n + " already in " + o.label); });
+    if (b.repeated) out.push(b.repeated + " repeated in your paste");
+    return out;
+  }
+  function addSheet(p) {
+    var box = h("div"), ta = h("textarea", { class: "stockta", autocomplete: "off", spellcheck: "false", autocapitalize: "off",
+      "aria-label": "Serial codes", placeholder: "Paste the codes here" });
+    var res = h("div", { class: "stack" });
+    var check = h("button", { class: "btn em wide", type: "button", text: "Check" });
+    var addBtn = h("button", { class: "btn gold wide", type: "button", text: "Add", hidden: true });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Close" });
+    var close = ui().overlay([h("h2", null, [h("span", { text: "Add serials to " }), h("b", { text: p.label })]),
+      h("p", { class: "muted small", text: "One per line, or separated by spaces or “ - ”. Up to 1000 at a time: paste a big list in batches." }),
+      ta, box, res, check, addBtn, cancel]);
+    var key = P.idem(), added = false;
+    cancel.addEventListener("click", function () { close(); if (added) T.again(); });
+    ta.addEventListener("input", function () { addBtn.hidden = true; res.textContent = ""; box.textContent = ""; });
+    function tooBig() {
+      if (ta.value.length > 60000) { setMsg(box, "err", "That's too much at once: paste in batches."); return true; }
+      if (!ta.value.trim()) { setMsg(box, "err", "Paste at least one code."); ta.focus(); return true; }
+      return false;
+    }
+    check.addEventListener("click", async function () {
+      if (tooBig()) return;
+      P.busy(check, true);
+      var r = await P.withStepUp(function () { return api("POST", "shop/stock/add", { pool: p.pool, codes: ta.value, dry: true, idem: P.idem() }); });
+      P.busy(check, false);
+      res.textContent = ""; box.textContent = "";
+      if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error || "That didn't work."); return; }
+      res.appendChild(h("ul", { class: "plan" }, planList(r).map(function (t) { return h("li", { text: t }); })));
+      if (r.breakdown.odd_length) res.appendChild(msg("warn", r.breakdown.odd_length + " new code(s) aren't " + r.breakdown.usual_length +
+        " characters long like the others in this pool: check you picked the right pool."));
+      if (r.skipped.length) res.appendChild(h("p", { class: "muted small", text: "Skipped: " + r.skipped.map(function (x) { return x.tail + " (" + x.why + ")"; }).join(", ") }));
+      addBtn.hidden = !r.breakdown.new;
+      addBtn.textContent = "Add " + r.breakdown.new + " to " + p.label;
+    });
+    addBtn.addEventListener("click", async function () {
+      if (tooBig()) return;
+      P.busy(addBtn, true);
+      var r = await P.withStepUp(function () { return api("POST", "shop/stock/add", { pool: p.pool, codes: ta.value, idem: key }); });
+      P.busy(addBtn, false);
+      if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error || "That didn't work."); return; }
+      added = true; key = P.idem();
+      ta.value = ""; addBtn.hidden = true; res.textContent = "";
+      setMsg(box, "ok", r.note + (r.skipped ? " " + r.skipped + " skipped." : ""));
+    });
+    ta.focus();
+  }
+  P.stockRowActions = function (acts, row, code, p, d, box) {
+    if (!d.can.stock) return;
+    if (P.stockReveal) P.stockReveal(acts, row, code, box);
+    if (row.status === "available" || row.status === "not_working") {
+      var del = h("button", { class: "btn line small", type: "button", text: "🗑 Delete" });
+      del.addEventListener("click", function () {
+        ui().review({ title: "Delete this serial", what: p.label + " · " + row.tail, before: row.status === "available" ? "available" : "not working",
+          after: "deleted", route: "shop/stock/delete", body: { id: row.id, expect: row.status }, save: "Delete",
+          notes: ["It can't be undone: to have it again, add the code again."] });
+      });
+      acts.appendChild(del);
+    }
+    if (row.status === "not_working" || row.status === "held") {
+      var back = h("button", { class: "btn line small", type: "button", text: "♻️ Put back" });
+      back.addEventListener("click", function () {
+        ui().review({ title: "Put it back in the pool", what: p.label + " · " + row.tail, before: row.status === "held" ? "set aside" : "not working",
+          after: "available", route: "shop/stock/restore", body: { id: row.id, expect: row.status }, save: "Put back",
+          notes: row.status === "held" ? ["Only if you checked on iMD that it wasn't used. The order's next try will take a new serial; the email lock on that order ends."]
+            : ["Only if you checked that it works: the next order gets it."] });
+      });
+      acts.appendChild(back);
+    }
+  };
+  P.stockViewTools = function (tools, p, d, box) {
+    if (!d.can.stock || T.status !== "not_working" || !p.counts.not_working) return;
+    var all = h("button", { class: "btn line small", type: "button", text: "🗑 Delete all " + p.counts.not_working });
+    all.addEventListener("click", function () {
+      ui().review({ title: "Delete every not-working serial", what: p.label, before: p.counts.not_working + " not working", after: "deleted",
+        route: "shop/stock/clear", body: { pool: p.pool, expect_n: p.counts.not_working }, save: "Delete all",
+        notes: ["Only this pool. It can't be undone."] });
+    });
+    tools.appendChild(all);
+  };
+  P.stockItemToggle = function (it, label) {
+    var b = h("button", { type: "button", class: "pill " + (it.out ? "red" : ""), text: label });
+    b.addEventListener("click", function () {
+      ui().review({ title: it.out ? "Mark available" : "Mark out of stock", what: it.name, before: it.out ? "Out of stock" : "Available",
+        after: it.out ? "Available" : "Out of stock", route: "shop/edit/stock", body: { item_id: it.id, out: !it.out, expect: it.out },
+        notes: ["Live at once in the Shop, as with 📦 Manage Stock in Telegram. It can be undone in the Editor for 10 minutes."] });
+    });
+    return b;
+  };
+
   P.shopStock = stock;
   P.stockState = T;
 })();

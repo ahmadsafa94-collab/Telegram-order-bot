@@ -104,3 +104,156 @@ async def api_stock_list(request, sess):
 
 def sync_state() -> dict:
     return {"state": "idle"}
+
+
+# --- S2: the writes ------------------------------------------------------------------------------------------------
+# Each POST: the switch `stock` + a fresh check (SHOP_STEPUP_SECONDS) + an idem (ap._shop_action); compare and apply under
+# panel_shop._EDIT_LOCK with no await between. Audit rows carry ids, counts and the pool only; the idem cache keeps the
+# answer, which never holds a code or a tail. No Undo for an add or a delete (a wrong-pool add: delete them from View).
+
+def _ps():
+    import panel_shop
+    return panel_shop
+
+
+def _label(pool: str) -> str:
+    return S().SERIAL_POOL_LABELS.get(pool, pool)
+
+
+def _left(pool: str) -> int:
+    return S().db_count_serials(pool)
+
+
+def _changed(data: dict, error: str = None):
+    return ap._done(data, {"ok": False, "code": "changed", "error": error or "This was changed meanwhile (an order, "
+                           "Telegram or another page). Here is how it is now: check it and try again.",
+                           "pools": pools_payload()}, 409)
+
+
+def _breakdown(plan: dict, repeated: int) -> dict:
+    """Counts only (never a code): how a paste divides up."""
+    other = {}
+    for o in plan["other_pool"]:
+        other[o["label"]] = other.get(o["label"], 0) + 1
+    orders = sorted({u["order"] for u in plan["used"] if u["order"]})[:5]
+    return {"new": len(plan["new"]), "same_pool": len(plan["same_pool"]),
+            "other_pool": [{"label": k, "n": v} for k, v in other.items()], "used": len(plan["used"]),
+            "used_orders": orders, "repeated": repeated, "odd_length": len(plan["odd_length"]),
+            "usual_length": plan["usual_length"]}
+
+
+def _skipped_tails(plan: dict) -> list:
+    """The dry run only (never cached): which pasted codes wouldn't be added, as ••••1234."""
+    out = [{"tail": tail(c), "why": "already in this pool"} for c in plan["same_pool"]]
+    out += [{"tail": tail(o["code"]), "why": "already in " + o["label"]} for o in plan["other_pool"]]
+    out += [{"tail": tail(u["code"]), "why": "already used" + (f" (order #{u['order']})" if u["order"] else "")}
+            for u in plan["used"]]
+    return out[:50]
+
+
+def _serial_id(data: dict) -> int:
+    sid = data.get("id")
+    if isinstance(sid, bool) or not isinstance(sid, int) or not 0 < sid < 2 ** 62:
+        _ps()._bad(data, "Invalid request.")
+    return sid
+
+
+@route("shop/stock/add", "POST")
+async def api_stock_add(request, sess):
+    """{pool, codes, dry, idem}: dry → how the paste divides up (counts, skipped ones as ••••1234), nothing written, the
+    idem freed; else the codes are added (serial_add_core) → {added, skipped, breakdown, pools, note}."""
+    data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
+    if replay is not None:
+        return replay
+    s, ps = S(), _ps()
+    pool = data.get("pool")
+    if not isinstance(pool, str) or pool not in s.SERIAL_POOL_LABELS:
+        ps._bad(data, "Unknown pool.")
+    codes, repeated, error = s.serial_codes_clean(data.get("codes"))
+    if error:
+        ps._bad(data, error)
+    dry = data.get("dry") is True
+    async with ps._EDIT_LOCK:
+        plan = s.serial_add_plan(pool, codes)
+        if dry:
+            ap._idem_drop(data)
+            return _j({"ok": True, "dry": True, "pool": pool, "label": _label(pool),
+                       "breakdown": _breakdown(plan, repeated), "skipped": _skipped_tails(plan)})
+        result, error = s.serial_add_core(pool, data["codes"])
+    if error:
+        ps._bad(data, error)
+    now = _left(pool)
+    ap.audit("stock_add", request, sess, {"pool": pool, "added": result["added"], "skipped": result["skipped"], "now": now})
+    ps._note(request, f"🖥 From the panel: {result['added']} serial(s) added to {_label(pool)} (now {now} left)")
+    return ap._done(data, {"ok": True, "pool": pool, "added": result["added"], "skipped": result["skipped"],
+                           "breakdown": _breakdown(plan, repeated), "pools": pools_payload(),
+                           "note": f"{result['added']} added to {_label(pool)}: now {now} left."})
+
+
+@route("shop/stock/delete", "POST")
+async def api_stock_delete(request, sess):
+    """{id, expect, idem}: deletes an available or not-working serial (a used, pending or set-aside one → 409)."""
+    data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    sid = _serial_id(data)
+    if data.get("expect") not in ("available", "not_working"):
+        _ps()._bad(data, "Invalid request.")
+    async with _ps()._EDIT_LOCK:
+        info = s.serial_info(sid)
+        if info is None or info["status"] != data["expect"] or not s.serial_delete_core(serial_id=sid):
+            return _changed(data, None if info else "That serial no longer exists.")
+    now = _left(info["pool"])
+    ap.audit("stock_delete", request, sess, {"id": sid, "pool": info["pool"], "status": info["status"]})
+    _ps()._note(request, f"🖥 From the panel: a serial deleted from {_label(info['pool'])} (now {now} left)")
+    return ap._done(data, {"ok": True, "id": sid, "pools": pools_payload(),
+                           "note": f"Deleted from {_label(info['pool'])}: {now} left."})
+
+
+@route("shop/stock/clear", "POST")
+async def api_stock_clear(request, sess):
+    """{pool, expect_n, idem}: deletes every not-working serial of the pool, when there are still expect_n of them."""
+    data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    pool, n = data.get("pool"), data.get("expect_n")
+    if not isinstance(pool, str) or pool not in s.SERIAL_POOL_LABELS or isinstance(n, bool) or not isinstance(n, int) \
+            or n < 1:
+        _ps()._bad(data, "Invalid request.")
+    async with _ps()._EDIT_LOCK:
+        if s.serial_pool_counts()[pool]["not_working"] != n:
+            return _changed(data)
+        removed = s.serial_clear_not_working_core(pool)
+    ap.audit("stock_clear", request, sess, {"pool": pool, "removed": removed})
+    _ps()._note(request, f"🖥 From the panel: {removed} not-working serial(s) deleted from {_label(pool)}")
+    return ap._done(data, {"ok": True, "removed": removed, "pools": pools_payload(),
+                           "note": f"{removed} not-working serial(s) deleted from {_label(pool)}."})
+
+
+@route("shop/stock/restore", "POST")
+async def api_stock_restore(request, sess):
+    """{id, expect, idem}: ♻️ back to available. expect "not_working" (the owner found it works) or "held" (he checked on
+    iMD that the unclear try didn't use it: db_release_held_serial, which also ends that order's email lock)."""
+    data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    sid = _serial_id(data)
+    expect = data.get("expect")
+    if expect not in ("not_working", "held"):
+        _ps()._bad(data, "Invalid request.")
+    async with _ps()._EDIT_LOCK:
+        info = s.serial_info(sid)
+        if info is None or info["status"] != expect:
+            return _changed(data, None if info else "That serial no longer exists.")
+        done = s.serial_restore_core(sid) if expect == "not_working" else s.db_release_held_serial(sid)
+        if not done:
+            return _changed(data)
+    now = _left(info["pool"])
+    ap.audit("stock_restore", request, sess, {"id": sid, "pool": info["pool"], "from": expect, "order": info["order"]})
+    _ps()._note(request, f"🖥 From the panel: a {'set-aside' if expect == 'held' else 'not-working'} serial put back in "
+                         f"{_label(info['pool'])} (now {now} left)")
+    return ap._done(data, {"ok": True, "id": sid, "pools": pools_payload(),
+                           "note": f"Put back in {_label(info['pool'])}: {now} left."})

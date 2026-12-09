@@ -5281,6 +5281,16 @@ def serial_restore_core(serial_id: int) -> bool:
     return cur.rowcount > 0
 
 
+def serial_info(serial_id: int):
+    """{id, pool, status, order} of one serial (never its code), or None."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT id, duration, status, used_for_order FROM serials WHERE id = ?", (serial_id,)).fetchone()
+    finally:
+        conn.close()
+    return {"id": row[0], "pool": row[1], "status": row[2], "order": row[3]} if row else None
+
+
 def serial_status_of(code: str):
     """The status of the serial with this code, or None when there is none."""
     conn = sqlite3.connect(DB_PATH)
