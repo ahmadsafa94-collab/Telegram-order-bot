@@ -1,10 +1,10 @@
 """📦 The admin panel's Shop → Stock (Medic-ChatBot MAP.md G12, owner 9 Dec 2026): the serial pools (iMD 6 Months / 1 Year,
-Uptodate AI), how many are left, adding serials with a dry-run check, viewing them masked (••••1234), deleting, putting
+Uptodate AI), how many are left, adding serials with a dry-run check, viewing them in full with a 📋 Copy button (owner, 9 Dec 2026), deleting, putting
 back, the low-stock alert threshold and the iMD reseller sync.
 
 Routes are panel routes (admin_panel.route: the admin host, a full sign-in, Origin + CSRF on POSTs). The writes go
 through the same cores as 🔑 Serials in Telegram and the Mini App (bot.py "Serial stock cores"). Serials are customers'
-credentials: a full code leaves the server only through shop/stock/reveal (a fresh check, audited); never in an audit
+credentials: full codes leave the server in the signed-in list (shop/stock/list) and shop/stock/reveal; never in an audit
 row, a log line, an idem cache, a note or an Inbox item, never a tail in those either. The reseller password is never
 stored or logged.
 """
@@ -82,7 +82,7 @@ def _held_notes(pool: str, rows: list) -> dict:
 
 @route("shop/stock/list", "GET")
 async def api_stock_list(request, sess):
-    """?pool=&status=&before=: one pool's serials with one status, newest first, 50 a page; codes as ••••1234."""
+    """?pool=&status=&before=: one pool's serials with one status, newest first, 50 a page; full codes (owner, 9 Dec 2026)."""
     if "stock" not in ap.shop_actions_on():
         raise PanelError(404, "This action is switched off.", "off")
     s = S()
@@ -101,7 +101,7 @@ async def api_stock_list(request, sess):
     notes = _held_notes(pool, rows) if status == "held" else {}
     return _j({"ok": True, "pool": pool, "status": status, "more": more, "next": rows[-1]["id"] if more else None,
                "counts": s.serial_pool_counts()[pool],
-               "rows": [{"id": r["id"], "tail": tail(r["code"]), "status": r["status"],
+               "rows": [{"id": r["id"], "code": r["code"], "tail": tail(r["code"]), "status": r["status"],
                          "order": r["used_for_order"], "used_at": r["used_at"], "note": notes.get(r["id"], "")}
                         for r in rows]})
 

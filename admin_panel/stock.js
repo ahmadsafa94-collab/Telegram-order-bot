@@ -1,7 +1,7 @@
 /* 📦 Shop → Stock (G12): the serial pools (iMD 6 Months / 1 Year, Uptodate AI), how many are left, adding serials (a
-   dry-run Check first), viewing them masked (••••1234), deleting, putting back, the low-stock alert and the reseller sync.
+   dry-run Check first), viewing them in full with 📋 Copy, deleting, putting back, the low-stock alert and the reseller sync.
    Uses panel.js's helpers (window.MAPanel) and shop.js's sheets (MAPanel.shopUi). Everything from the server goes in with
-   textContent / DOM nodes, never as HTML. A full code is only ever on the page after 👁 Show, for 60 seconds. */
+   textContent / DOM nodes, never as HTML. Codes are listed in full with a 📋 Copy button (owner, 9 Dec 2026). */
 (function () {
   "use strict";
   var P = window.MAPanel;
@@ -29,7 +29,7 @@
     if (badge) { badge.hidden = !d.low; badge.textContent = String(d.low || ""); }   // the Shop tab's badge (S5)
     if (T.view && poolOf(d, T.view)) return viewPool(body, box, d, poolOf(d, T.view));
     T.view = null;
-    body.appendChild(h("p", { class: "muted small", text: d.can.stock ? "Serials and codes the bot hands out by itself. Codes are hidden as ••••1234; 👁 Show needs your passkey and is logged."
+    body.appendChild(h("p", { class: "muted small", text: d.can.stock ? "Serials and codes the bot hands out by itself. Tap 📋 Copy to copy a code."
       : "Stock is switched off (ADMIN_PANEL_ACTIONS): counts only." }));
     var grid = h("div", { class: "pools" });
     d.pools.forEach(function (p) { grid.appendChild(poolCard(p, d, box)); });
@@ -66,7 +66,7 @@
     return P.stockItemToggle(it, label);
   }
 
-  // --- View: one pool's serials by status, masked ----------------------------------------------------------------------
+  // --- View: one pool's serials by status, full codes ----------------------------------------------------------------------
   function viewPool(body, box, d, p) {
     var back = h("button", { class: "btn line small", type: "button", text: "← Pools" });
     back.addEventListener("click", function () { T.view = null; T.again(); });
@@ -98,7 +98,7 @@
     if (!before) list.textContent = "";
     if (!r.ok) { list.appendChild(msg("err", r.error || "The list couldn't be loaded.")); return; }
     r.rows.forEach(function (row) {
-      var code = h("code", { class: "stail", text: row.tail });
+      var code = h("code", { class: "stail", text: row.code || row.tail });
       var meta = h("span", { class: "muted small", text: rowMeta(row) });
       var acts = h("div", { class: "row sacts" });
       var card = h("div", { class: "card stockrow", id: "serial-" + row.id }, [h("div", { class: "smain" }, [code, meta]), acts]);
@@ -223,10 +223,21 @@
     return b;
   };
 
-  // --- S3: 👁 Show: the full code for 60 seconds (passkey, logged) ------------------------------------------------------
-  P.stockReveal = function (acts, row, code, box) {
-    acts.appendChild(P.revealButton("👁 Show", "shop/stock/reveal", { id: row.id }, function (r) { code.textContent = r.code; },
-      function () { code.textContent = row.tail; }, box));
+  // --- S3: 📋 Copy: the code to the clipboard (falls back to selecting it) -------------------------------------------------
+  P.stockReveal = function (acts, row, code) {
+    var b = h("button", { class: "btn line small", type: "button", text: "📋 Copy" });
+    function done(t) { b.textContent = t; setTimeout(function () { b.textContent = "📋 Copy"; }, 1500); }
+    function select() {
+      try { var r = document.createRange(); r.selectNodeContents(code); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } catch (e) {}
+      done("Selected, copy it");
+    }
+    b.addEventListener("click", function () {
+      var text = row.code || "";
+      if (!text) return select();
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done("Copied ✓"); }, select);
+      else select();
+    });
+    acts.appendChild(b);
   };
 
   // --- S4: the low-stock alert threshold ------------------------------------------------------------------------------
