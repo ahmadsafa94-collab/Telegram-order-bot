@@ -305,6 +305,7 @@ CREATE TABLE IF NOT EXISTS panel_previews (   -- G11: the Shop tab's previews (o
     subject INTEGER,                   -- the customer's user id or the coworker id
     session_id INTEGER NOT NULL,       -- the panel sign-in that made it: the token dies with it
     pending_json TEXT,                 -- S5 (later): a change to preview
+    sample_json TEXT,                  -- 🧪 sample orders shown only in this preview (never in the shop DB)
     ticket_expires REAL NOT NULL,
     expires_at REAL NOT NULL,          -- the token's end (15 minutes after it was made)
     opened_at REAL,
@@ -379,7 +380,8 @@ def _db():
                                  ("admin_sessions", "trust_id", "INTEGER"),
                                  ("admin_sessions", "full_at", "REAL"),
                                  ("admin_sessions", "stepup_method", "TEXT"),
-                                 ("panel_inbox", "cb", "TEXT")):   # cb: the Telegram buttons' callback data (phase 1c)
+                                 ("panel_inbox", "cb", "TEXT"),   # cb: the Telegram buttons' callback data (phase 1c)
+                                 ("panel_previews", "sample_json", "TEXT")):   # 🧪 the preview's sample orders
             if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
         conn.execute("CREATE INDEX IF NOT EXISTS panel_inbox_ref ON panel_inbox (ref)")
