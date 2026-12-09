@@ -151,7 +151,7 @@ _API_CALLER_PATHS = {
     "CHATBOT_API_KEY": frozenset((
         "/api/assist_events", "/api/assist_reply", "/api/create_order", "/api/customer_chat", "/api/customer_orders",
         "/api/edit_order_details", "/api/imd_resources", "/api/order_logins", "/api/order_progress", "/api/orders",
-        "/api/payment_details", "/api/public_catalog", "/api/register_account", "/api/renewal_request",
+        "/api/payment_details", "/api/public_catalog", "/api/register_account", "/api/imd2y_username", "/api/renewal_request",
         "/api/renewal_updates", "/api/sales_export", "/api/submit_receipt", "/api/webchat/pending",
         "/api/webchat/reply")),
     "UTDREG_API_KEY": frozenset((
@@ -945,6 +945,10 @@ IMD_EMAIL_SENT_RE = re.compile(
     r"\b(e-?mail|link|invitation)\b[^.\n]{0,80}\b(sent|emailed)\b"
     r"|\b(sent|emailed)\b[^.\n]{0,80}\b(e-?mail|link|inbox)\b"
     r"|\b(has been|was|were)\s+(sent|emailed)\b", re.I)
+# "has not been sent", "wasn't sent", "No email was sent", "will be sent shortly", "has already been sent": a negated,
+# future or repeated send is never a success (review, 9 Dec 2026). Looked for within ~30 characters before the word.
+IMD_SENT_WORD_RE = re.compile(r"\b(sent|emailed)\b", re.I)
+IMD_SENT_NEGATION_RE = re.compile(r"\b(not|no|never|will|to be|already|be)\b|n't|n’t", re.I)
 IMD_SEND_FAILED_RE = re.compile(r"(could ?n[o']t|cannot|can't|unable to|failed to|\bnot)\s+(be\s+)?(send|sent)"
                                 r"|error sending", re.I)
 
@@ -1002,7 +1006,6 @@ RENEWAL_FIELDS = [
 IMD_FIELD_PROMPTS = {
     "prev_username": "Reply with your previous iMD username:",
     "email": "Reply with your email address:",
-    "imd2y_username": "Reply with the username you set for your iMD account:",
 }
 
 # Combined lookup for re-prompting a non-iMD field, covering both the New
@@ -4858,21 +4861,41 @@ def db_pop_serial(duration: str, order_id: int = None):
     return serial_id, code
 
 
-def db_serial_held_for(duration: str, order_id: int) -> bool:
-    """A serial of this pool is set aside for this order (an earlier iMD try was unclear and may have used it)."""
+def db_held_notes(order_id: int, duration: str = None) -> list:
+    """The serials set aside for this order (an earlier iMD try was submitted but unclear, or cut short by a restart),
+    each with what was sent with it: [{serial_id, code, kind, email, username, fid}] (kind/email/... missing for a
+    hold made before 9 Dec 2026 or by a restart). Pre-submit failures are never held (review, 9 Dec 2026)."""
     conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT 1 FROM serials WHERE duration = ? AND status = 'held' AND used_for_order = ? LIMIT 1",
-                       (duration, order_id)).fetchone()
+    q = "SELECT id, code FROM serials WHERE status = 'held' AND used_for_order = ?" + (" AND duration = ?" if duration else "")
+    rows = conn.execute(q + " ORDER BY id", (order_id, duration) if duration else (order_id,)).fetchall()
     conn.close()
-    return bool(row)
+    out = []
+    for serial_id, code in rows:
+        try:
+            note = json.loads(db_get_meta(f"imd_hold:{serial_id}") or "{}")
+        except (TypeError, ValueError):
+            note = {}
+        out.append({**(note if isinstance(note, dict) else {}), "serial_id": serial_id, "code": code})
+    return out
 
 
-def db_hold_serial(serial_id: int, order_id: int):
-    """Sets a serial aside for this order: iMD may have used it, so no other order gets it."""
+def db_hold_serial(serial_id: int, order_id: int, note: dict = None):
+    """Sets a serial aside for this order: iMD may have used it, so no other order gets it. note: what was submitted
+    with it ({kind: register|renew|2y, email, username, fid}), kept until the serial is used or released."""
     conn = sqlite3.connect(DB_PATH)
     conn.execute("UPDATE serials SET status = 'held', used_for_order = ? WHERE id = ?", (order_id, serial_id))
     conn.commit()
     conn.close()
+    if note:
+        db_set_meta(f"imd_hold:{serial_id}", json.dumps(note))
+
+
+def imd_email_locked(order_id) -> list:
+    """The emails an unclear iMD registration of this order was submitted with (its serial is still held): while any,
+    the email can't be corrected, iMD may have emailed the link already (review, 9 Dec 2026). [] when free."""
+    if not order_id:
+        return []
+    return [n.get("email") or "?" for n in db_held_notes(order_id) if n.get("kind") in ("register", None)]
 
 
 def db_use_held_serials(order_id: int) -> int:
@@ -4887,6 +4910,7 @@ def db_use_held_serials(order_id: int) -> int:
 
 def db_release_held_serial(serial_id: int) -> bool:
     """♻️ Back to the pool: the admin checked that iMD didn't use it."""
+    db_del_meta(f"imd_hold:{serial_id}")
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute("UPDATE serials SET status = 'available', used_for_order = NULL WHERE id = ? AND status = 'held'",
                        (serial_id,))
@@ -4908,6 +4932,7 @@ def db_hold_interrupted_serials() -> list:
 
 
 def db_finalize_serial(serial_id: int, order_id: int, success: bool, mark_not_working: bool = False):
+    db_del_meta(f"imd_hold:{serial_id}")
     conn = sqlite3.connect(DB_PATH)
     if success:
         conn.execute(
@@ -17632,6 +17657,15 @@ def web_delivery_card(row: tuple, info_json=None) -> dict:
     if set_by_you:
         # iMD by email link (owner, 9 Dec 2026): the note is the first remark, in red
         notes["remarks"] = [{"icon": "❗", "text": IMD_EMAIL_LINK_NOTE, "warn": True}] + list(notes.get("remarks") or [])
+        if item_id == "imd_2y":
+            # a 2-Year account whose second year still waits for the username (review, 9 Dec 2026)
+            try:
+                fid2 = _fulfilment_for_delivery(did)
+                meta2 = _imd2y_meta(fid2) if fid2 else {}
+            except Exception:
+                meta2 = {}
+            if meta2 and not meta2.get("done"):
+                notes["remarks"].insert(1, {"icon": "➕", "text": IMD2Y_WEB_TEXT, "warn": True})
     try:
         day = datetime.strptime((at or "")[:10], "%Y-%m-%d")
         date = f"{day.day} {day.strftime('%b %Y')}"
@@ -20231,6 +20265,12 @@ async def _retry_stuck_imd_unit(application, order_id: int, user_id: int, wanted
     fields = ("account_type", "prev_username", "email")
     if all(clean.get(f) == stored_cmp.get(f) for f in fields):
         return None  # same details as the run already made: don't renew or register twice
+    locked = imd_email_locked(order_id)
+    if locked and clean.get("account_type") == "new" and clean.get("email") != stored_cmp.get("email"):
+        # iMD may already have emailed the link to the earlier address (review, 9 Dec 2026)
+        return web.json_response(
+            {"error": f"the iMD registration of order #{order_id} was already sent with {', '.join(locked)} and is "
+                      "being checked; the email can't be changed now", "locked_email": locked}, status=409)
 
     # Drop the "reply with your correct username" prompt the failed run left open here.
     customer_data = _customer_user_data(application, user_id)
@@ -20312,7 +20352,7 @@ EDIT_FIELD_KEYS = {
     "prev_username": ["prev_username"], "login_username": ["login_username"], "login_password": ["login_password"],
 }
 # Every form of email (owner, 9 Dec 2026): one @, no spaces, a dotted domain, any TLD (digits, hyphens, IDN).
-_EMAIL_RE = re.compile(r"^(?=.{3,254}$)[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
+_EMAIL_RE = re.compile(r"^(?=.{3,254}$)[^@\s]+@[^@\s./]+(?:\.[^@\s./]+)+$")
 
 
 def _edit_problem(kind: str, info: dict, key: str, value: str):
@@ -20426,6 +20466,12 @@ async def _edit_order_details(request):
         problem = _edit_problem(kind, probe, key, value)
         if problem:
             return web.json_response({"error": problem}, status=400)
+        if (key == "email" and kind == "imd" and str(info.get(key) or "") != value and imd_email_locked(order_id)):
+            # iMD may already have emailed the link to the earlier address (review, 9 Dec 2026)
+            return web.json_response(
+                {"error": f"the iMD registration of order #{order_id} was already sent with "
+                          f"{', '.join(imd_email_locked(order_id))} and is being checked; the email can't be changed now",
+                 "locked_email": imd_email_locked(order_id)}, status=409)
         if str(info.get(key) or "") != value:
             changed.append({"field": label(key), "key": key, "old": str(info.get(key) or ""), "new": value})
             info[key] = value
@@ -24657,6 +24703,7 @@ def build_api_app(application):
     api_app.router.add_post("/api/submit_receipt", http_submit_receipt)
     api_app.router.add_post("/api/create_order", http_create_order)
     api_app.router.add_post("/api/register_account", http_register_account)
+    api_app.router.add_post("/api/imd2y_username", http_imd2y_username)
     api_app.router.add_get("/api/sales_export", http_sales_export)
     api_app.router.add_post("/api/set_item_price", http_set_item_price)
     api_app.router.add_options("/api/set_item_price", http_set_coworker_price_options)
@@ -28284,6 +28331,10 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
         (f"✅ iMD details sent to you to forward (🧾 admin order #{order_id})." if user_id == ADMIN_ORDER_USER_ID
          else f"✅ iMD details sent to the customer (Order #{order_id})."), reply_markup=back
     )
+    if await imd2y_open_after_delivery(context, fulfilment_id, order_id, user_id, item_id, message):
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+            f"➕ Order #{order_id} is a 2-Year account: its second year is added once the customer sends the username "
+            "they set."), reply_markup=_imd2y_admin_buttons(fulfilment_id))
 
     # Continue with any remaining items in the same order.
     await process_next_in_queue(context, user_id, order_id)
@@ -28467,10 +28518,16 @@ async def _start_imd_manual_automation(context: ContextTypes.DEFAULT_TYPE, order
         )
         return
 
+    try:   # a 2-Year order between its two steps keeps where it was (review, 9 Dec 2026)
+        stored = json.loads((db_get_fulfilment(fulfilment_id) or [None] * 7)[6] or "{}")
+    except (TypeError, ValueError):
+        stored = {}
+    keep = {k: stored[k] for k in ("imd2y_step", "imd2y_username") if isinstance(stored, dict) and stored.get(k)}
+    info = {**info, **keep}
     db_set_fulfilment_info(fulfilment_id, info)
     db_set_fulfilment_state(fulfilment_id, "awaiting_delivery")
     is_renew = info["account_type"] == "renew"
-    reg_data = {
+    reg_data = {**keep,
         "duration": IMD_DURATION_MAP.get(item_id, "6m" if "6m" in item_id else "1y"),
         "is_renew": is_renew,
         "order_id": order_id,
@@ -28524,6 +28581,10 @@ async def _finish_imd_manual_delivery(context: ContextTypes.DEFAULT_TYPE, order_
         text=(f"✅ {name} sent to you to forward (🧾 admin order #{order_id})." if user_id == ADMIN_ORDER_USER_ID
               else f"✅ {name} delivered to the customer (Order #{order_id})."),
     )
+    if await imd2y_open_after_delivery(context, fulfilment_id, order_id, user_id, item_id, message):
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+            f"➕ Order #{order_id} is a 2-Year account: its second year is added once the customer sends the username "
+            "they set."), reply_markup=_imd2y_admin_buttons(fulfilment_id))
 
     # Continue with any remaining items in the same order.
     await process_next_in_queue(context, user_id, order_id)
@@ -29067,6 +29128,9 @@ async def text_state_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("awaiting_imd_search"):
         await imd_search_query(update, context)
         return
+
+    if context.user_data.get("imd2y_input") and await imd2y_username_reply(update, context):
+        return   # ➕ Add my 2nd year: its own key, so it never catches another form's answer (review, 9 Dec 2026)
 
     if context.user_data.get("awaiting_registration_field"):
         await registration_field_reply(update, context)
@@ -30207,15 +30271,6 @@ async def registration_field_reply(update: Update, context: ContextTypes.DEFAULT
         await _off_topic_reply(update, prompt)
         return
 
-    # The 2nd year of a 2-Year new account: the username the customer set through iMD's email (9 Dec 2026).
-    if field == "imd2y_username":
-        fid = context.user_data.get("imd2y_second_fid")
-        context.user_data.pop("awaiting_registration_field", None)
-        if not fid:
-            return
-        await imd_second_year(context, fid, value, customer_id=update.effective_user.id)
-        return
-
     data = context.user_data.setdefault("registration_data", {})
 
     if not is_renew and field in ("username", "password"):
@@ -30235,6 +30290,13 @@ async def registration_field_reply(update: Update, context: ContextTypes.DEFAULT
             await update.message.reply_text("⚠️ That doesn't look like an email address. Please send it again:",
                                             reply_markup=_cancel_button())
             return
+        # iMD emails the link there: the customer confirms it first (review, 9 Dec 2026)
+        data["email_pending"] = value
+        await update.message.reply_text(
+            f"Is this your email?\n{value}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Correct", callback_data="imdemail:ok"),
+                                                InlineKeyboardButton("✏️ Change", callback_data="imdemail:change")]]))
+        return
 
     data[field] = value
 
@@ -30255,6 +30317,27 @@ async def registration_field_reply(update: Update, context: ContextTypes.DEFAULT
     # New account: the email is all (iMD emails the customer a link to set their username and password).
     if field == "email":
         await finish_imd_collection(update, context, data)
+
+
+async def imd_email_confirm_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """✅ Correct / ✏️ Change under "Is this your email?" (a new iMD account, review 9 Dec 2026)."""
+    query = update.callback_query
+    await query.answer()
+    data = context.user_data.get("registration_data") or {}
+    pending = data.get("email_pending")
+    if context.user_data.get("awaiting_registration_field") != "email" or not pending:
+        await query.edit_message_text("This question has expired.")
+        return
+    if query.data.endswith(":change"):
+        data.pop("email_pending", None)
+        await query.edit_message_text(IMD_FIELD_PROMPTS["email"], reply_markup=_cancel_button())
+        return
+    data.pop("email_pending", None)
+    data["email"] = pending
+    await query.edit_message_text(f"✅ Email: {pending}")
+    shim = types.SimpleNamespace(message=query.message, effective_user=query.from_user)
+    context.user_data.pop("registration_retry_field", None)
+    await finish_imd_collection(shim, context, data)
 
 
 def db_imd_unit_for_order(order_id: int):
@@ -30581,6 +30664,8 @@ IMD_RESULT_WORDS = {
     "username_error": "username not accepted (customer asked for another)",
     "email_error": "email not accepted (customer asked for another)",
     "unknown": "could not confirm (admin asked to check by hand)",
+    "not_submitted": "not submitted (the page didn't load; serial back in the pool)",
+    "email_format": "email format refused by iMD's form before submitting (customer asked for another)",
 }
 
 
@@ -30670,12 +30755,20 @@ async def _imd_ask_other_email(context, order_id: int, data: dict, order, custom
         )
 
 
-# ── 2-Year new account by email link (owner, 9 Dec 2026) ──
+# ── 2-Year new account by email link (owner, 9 Dec 2026; review fixes the same day) ──
 # Year 1 is registered with the email and delivered at once. The username only exists once the customer sets it
-# through iMD's email, so the second 1-Year serial is applied as a renewal when the customer sends that username (or the
-# admin: ➕ Add 2nd year / /imd2y <unit> <username>). State: meta imd2y_second:<fid> {order_id, user_id, email, at,
+# through iMD's email, so the second 1-Year serial is applied as a renewal once the customer gives that username:
+# the delivery is followed by a "➕ Add my 2nd year" button (never a free-text question that could catch another
+# answer), which asks for the username under its own key (user_data["imd2y_input"]) and confirms it first. The
+# support chatbot can pass it too (POST /api/imd2y_username), and the admin: ➕ Add 2nd year, /imd2y <unit>
+# <username>, ✅ Mark 2nd year done (renewed by hand). State: meta imd2y_second:<fid> {order_id, user_id, email, at,
 # username?, done?}.
 _IMD2Y_RUNNING: set = set()
+IMD2Y_OFFER_TEXT = ("➕ Your 2-year iMD subscription: the first year is active now. After you set your username "
+                    "through iMD's email, tap the button below and send us that username; we'll add the second year.")
+IMD2Y_ASK_TEXT = "Reply with the username you set for your iMD account (the username, not your email):"
+IMD2Y_WEB_TEXT = "Your second year is added once you send us the username you set: write it in the support chat."
+IMD2Y_LATER_TEXT = "We'll finish adding your second year shortly; you'll get a message here once it's done."
 
 
 def _imd2y_meta(fid) -> dict:
@@ -30698,19 +30791,97 @@ def _imd2y_second_open(fid, order_id, user_id, email):
     _imd2y_save(fid, meta)
 
 
-IMD2Y_ASK_TEXT = ("➕ Your 2-year iMD subscription: the first year is active now. After you set your username through "
-                  "iMD's email, reply here with that username and we'll add the second year.")
+def imd2y_open_units(user_id) -> list:
+    """[(fid, meta)] of this customer's 2-Year units whose second year is still to be added."""
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT key, value FROM app_meta WHERE key LIKE 'imd2y_second:%'").fetchall()
+    conn.close()
+    out = []
+    for key, value in rows:
+        try:
+            meta = json.loads(value or "{}")
+            fid = int(key.split(":", 1)[1])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(meta, dict) and meta.get("user_id") == user_id and not meta.get("done"):
+            out.append((fid, meta))
+    return out
 
 
-async def _imd2y_ask_username(context, user_id, fid, text: str = IMD2Y_ASK_TEXT):
-    """Asks the customer for the username they set (an order by the admin: the admin uses ➕ Add 2nd year)."""
+def imd2y_username_problem(value) -> str:
+    """Why this can't be the iMD username the customer set ("" when it can)."""
+    text = str(value or "")
+    if "\n" in text or "\r" in text:
+        return "Please send only the username, on one line."
+    text = text.strip()
+    if not text:
+        return "Please send the username you set for your iMD account."
+    if "@" in text:
+        return "That's an email address. Please send the username you set on iMD (not the email)."
+    if len(text) > 64:
+        return "That's too long for a username. Please send only the username you set on iMD."
+    return ""
+
+
+async def _imd2y_offer(context, user_id, fid, text: str = IMD2Y_OFFER_TEXT):
+    """The customer's way to send the username: a button in Telegram (an order by the admin: the admin's buttons)."""
     if user_id in (None, ADMIN_ORDER_USER_ID):
         return
-    customer_data = _customer_user_data(context.application, user_id)
-    _drop_browse_steps(customer_data)
-    customer_data["imd2y_second_fid"] = fid
-    customer_data["awaiting_registration_field"] = "imd2y_username"
-    await context.bot.send_message(chat_id=user_id, text=text)
+    if is_web_user(user_id):
+        await context.bot.send_message(chat_id=user_id, text=IMD2Y_WEB_TEXT)
+        return
+    await context.bot.send_message(chat_id=user_id, text=text, reply_markup=InlineKeyboardMarkup(
+        [[InlineKeyboardButton("➕ Add my 2nd year", callback_data=f"imd2yadd:{fid}")]]))
+
+
+def _imd2y_admin_buttons(fid) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("➕ Add 2nd year", callback_data=f"imd2y2:{fid}")],
+                                 [InlineKeyboardButton("✅ Mark 2nd year done", callback_data=f"imd2ydone:{fid}")]])
+
+
+async def imd2y_open_after_delivery(context, fid, order_id, user_id, item_id, delivery_message, offer: bool = True) -> bool:
+    """A 2-Year new account delivered by email link (any path): its second year is opened and offered to the customer."""
+    email = imd_email_only_delivery(delivery_message)
+    if item_id != "imd_2y" or not email or not fid or _imd2y_meta(fid).get("done"):
+        return False
+    _imd2y_second_open(fid, order_id, user_id, email)
+    if offer:
+        try:
+            await _imd2y_offer(context, user_id, fid)
+        except Exception:
+            logger.exception("iMD order #%s: couldn't offer the 2nd year", order_id)
+    return True
+
+
+def _imd2y_blocked(fid, meta) -> str:
+    """Why the second year can't be added now ("" when it can): the order closed, the unit not delivered, its delivery
+    deleted (review, 9 Dec 2026)."""
+    order = db_get_order(meta.get("order_id"))
+    if not order:
+        return "the order no longer exists"
+    if order[5] in ORDER_CLOSED_STATUSES:
+        return f"the order is {order[5]}"
+    unit = db_get_fulfilment(fid)
+    if not unit or unit[5] != "delivered":
+        return "the unit isn't delivered"
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("SELECT message FROM deliveries WHERE order_id = ? AND deleted_at IS NULL",
+                        (meta.get("order_id"),)).fetchall()
+    conn.close()
+    if not any(imd_email_only_delivery(m) for (m,) in rows):
+        return "its delivery was deleted"
+    return ""
+
+
+async def _imd2y_tell_customer(context, meta, text):
+    user_id = meta.get("user_id")
+    if user_id is None:
+        return
+    try:
+        await context.bot.send_message(chat_id=_unit_chat(user_id), text=(
+            _admin_fwd(meta.get("order_id")) + text if user_id == ADMIN_ORDER_USER_ID else text))
+    except Exception:
+        logger.exception("iMD 2nd year for order #%s: couldn't tell the customer", meta.get("order_id"))
 
 
 async def imd_second_year(context, fid: int, username: str, customer_id=None):
@@ -30725,9 +30896,14 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
         if customer_id is not None:
             await context.bot.send_message(chat_id=customer_id, text="✅ The second year was already added to your iMD account.")
         return
-    username = sanitize_imd_field(str(username or ""), keep_spaces=True)
-    if not username:
-        await _imd2y_ask_username(context, user_id, fid, "Please reply with the username you set for your iMD account:")
+    blocked = _imd2y_blocked(fid, meta)
+    if blocked:
+        await _safe_admin_send(context, f"⚠️ 2nd year of order #{order_id} not added: {blocked}.")
+        if customer_id is not None:
+            await context.bot.send_message(chat_id=customer_id, text="We'll check your order and get back to you here.")
+        return
+    username = sanitize_imd_field(str(username or "").strip(), keep_spaces=True)
+    if not username or imd2y_username_problem(username):
         return
     if fid in _IMD2Y_RUNNING:
         return
@@ -30735,42 +30911,59 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
     try:
         meta["username"] = username
         _imd2y_save(fid, meta)
-        retry = InlineKeyboardMarkup([[InlineKeyboardButton("➕ Add 2nd year", callback_data=f"imd2y2:{fid}")]])
+        buttons = _imd2y_admin_buttons(fid)
         if customer_id is not None:
             await context.bot.send_message(chat_id=customer_id, text="⏳ Adding the second year to your iMD account…")
+        # An earlier unclear try for this unit may have renewed it already (its serial is held): "serial used" then most
+        # likely means it did (review, 9 Dec 2026).
+        was_held = any(n.get("kind") in ("2y", None) and n.get("fid") in (None, fid) for n in db_held_notes(order_id, "1y"))
         popped = db_pop_serial("1y", order_id=order_id)
         if not popped:
             await _safe_admin_send(context, f"⚠️ No 1 Year serials in stock for the 2nd year of order #{order_id} "
-                                            f"(iMD username {username}). Add some via ➕ Add Serials, then tap below.",
-                                   reply_markup=retry)
+                                            f"(iMD username {username}). Add some via ➕ Add Serials, then tap ➕ Add 2nd year.",
+                                   reply_markup=buttons)
+            await _imd2y_tell_customer(context, meta, IMD2Y_LATER_TEXT)
             return
         serial_id, serial_code = popped
         status, detail, page_text, screenshot_bytes = await attempt_imd_action(
             IMD_RENEW_URL, IMD_RENEW_FIELD_MAP, {"username": username, "serial": serial_code})
         logger.info("iMD 2nd year for order #%s (unit %s, account %r): %s, serial %s. %s", order_id, fid, username,
                     IMD_RESULT_WORDS.get(status, status), serial_code, " ".join(str(detail or "").split())[:200])
+        note = {"kind": "2y", "fid": fid, "username": username}
         if status == "success":
             db_finalize_serial(serial_id, order_id, success=True)
             meta["done"] = datetime.utcnow().isoformat()
             _imd2y_save(fid, meta)
             until = extract_valid_until(page_text)
-            text = f"✅ The second year was added to your iMD account {username}." + (f"\nValid until: {until}" if until else "")
-            try:
-                await context.bot.send_message(chat_id=_unit_chat(user_id), text=(
-                    _admin_fwd(order_id) + text if user_id == ADMIN_ORDER_USER_ID else text))
-            except Exception:
-                logger.exception("iMD 2nd year for order #%s: couldn't tell the customer", order_id)
+            await _imd2y_tell_customer(context, meta, f"✅ The second year was added to your iMD account {username}."
+                                       + (f"\nValid until: {until}" if until else ""))
             await _safe_admin_send(context, f"✅ 2nd year added for order #{order_id} ({username}). "
                                             f"Serial used: {serial_code}\n\n{detail}")
+            return
+        if status == "not_submitted":
+            db_finalize_serial(serial_id, order_id, success=False)     # iMD never saw it: back to the pool
+            await _safe_admin_send(context, f"⚠️ 2nd year of order #{order_id} ({username}): nothing was submitted "
+                                            f"(the page didn't load). Serial {serial_code} is back in the pool.\n\n{detail}",
+                                   reply_markup=buttons)
+            await _imd2y_tell_customer(context, meta, IMD2Y_LATER_TEXT)
+            return
+        if status == "serial_error" and was_held:
+            db_hold_serial(serial_id, order_id, note)    # never the next serial: the earlier try most likely worked
+            await _safe_admin_send(context, f"⚠️ 2nd year PROBABLY ALREADY APPLIED — order #{order_id} ({username})\n\n"
+                                            f"The earlier try was unclear and iMD now says:\n{detail}\n\nSerial {serial_code} "
+                                            "stays set aside. Check the account's expiry on iMD, then tap ✅ Mark 2nd year done.",
+                                   reply_markup=buttons)
             return
         if status == "username_error":
             db_finalize_serial(serial_id, order_id, success=False)
             await _safe_admin_send(context, f"🟠 2nd year of order #{order_id}: iMD didn't find the username '{username}'. "
                                             f"Serial {serial_code} returned to the pool; the customer was asked again.\n\n{detail}",
-                                   reply_markup=retry)
-            await _imd2y_ask_username(context, user_id, fid, (
-                "⚠️ We couldn't find an iMD account with that username.\n\nPlease reply with the username you set "
-                "for your iMD account:"))
+                                   reply_markup=buttons)
+            try:
+                await _imd2y_offer(context, user_id, fid, "⚠️ We couldn't find an iMD account with that username.\n\n"
+                                                          "Tap below and send the username you set for your iMD account:")
+            except Exception:
+                logger.exception("iMD 2nd year for order #%s: couldn't ask again", order_id)
             return
         if status == "serial_error":
             db_finalize_serial(serial_id, order_id, success=False, mark_not_working=True)
@@ -30780,16 +30973,78 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
                 context.application.create_task(imd_second_year(context, fid, username))
             else:
                 await _safe_admin_send(context, f"🔴 ALL SERIALS EXHAUSTED — 2nd year of order #{order_id} "
-                                                f"({username}). Add a working serial, then tap below.\n\n{detail}",
-                                       reply_markup=retry)
+                                                f"({username}). Add a working serial, then tap ➕ Add 2nd year.\n\n{detail}",
+                                       reply_markup=buttons)
+                await _imd2y_tell_customer(context, meta, IMD2Y_LATER_TEXT)
             return
-        db_hold_serial(serial_id, order_id)
+        db_hold_serial(serial_id, order_id, note)
         await _safe_admin_send(
             context, f"⚠️ COULD NOT CONFIRM — 2nd year of order #{order_id}\n\nUsername: {username}\n"
-                     f"Serial to use: {serial_code} (set aside for this order). Renew it by hand on iMD, or tap below to "
-                     f"try again.\n\n{detail}", reply_markup=retry)
+                     f"Serial to use: {serial_code} (set aside for this order). Renew it by hand on iMD and tap ✅ Mark 2nd "
+                     f"year done, or tap ➕ Add 2nd year to try again.\n\n{detail}", reply_markup=buttons)
+        await _imd2y_tell_customer(context, meta, IMD2Y_LATER_TEXT)
     finally:
         _IMD2Y_RUNNING.discard(fid)
+
+
+async def imd2y_add_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The customer tapped ➕ Add my 2nd year: asks for the username under its own key."""
+    query = update.callback_query
+    await query.answer()
+    fid = int(query.data.split(":", 1)[1])
+    meta = _imd2y_meta(fid)
+    if not meta or meta.get("user_id") != query.from_user.id:
+        await context.bot.send_message(chat_id=query.from_user.id, text="This subscription isn't waiting for anything.")
+        return
+    if meta.get("done"):
+        await context.bot.send_message(chat_id=query.from_user.id, text="✅ The second year was already added to your iMD account.")
+        return
+    context.user_data["imd2y_input"] = {"fid": fid, "at": time.time()}
+    await context.bot.send_message(chat_id=query.from_user.id, text=IMD2Y_ASK_TEXT)
+
+
+async def imd2y_username_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """A message while ➕ Add my 2nd year waits for the username. False when the wait is stale (the message is routed
+    as usual)."""
+    state = context.user_data.get("imd2y_input")
+    if not state:
+        return False
+    if step_is_stale(state.get("at")):
+        context.user_data.pop("imd2y_input", None)
+        return False
+    value = update.message.text or ""
+    problem = imd2y_username_problem(value)
+    if problem:
+        await update.message.reply_text(f"⚠️ {problem}")
+        return True
+    username = value.strip()
+    state.update({"username": username, "at": time.time()})
+    fid = state["fid"]
+    await update.message.reply_text(
+        f"Add the 2nd year to iMD account '{username}'?",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Yes", callback_data=f"imd2yok:{fid}"),
+                                            InlineKeyboardButton("✏️ Change", callback_data=f"imd2ychg:{fid}")]]))
+    return True
+
+
+async def imd2y_confirm_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """✅ Yes / ✏️ Change under "Add the 2nd year to iMD account 'X'?"."""
+    query = update.callback_query
+    await query.answer()
+    action, fid = query.data.split(":", 1)
+    fid = int(fid)
+    state = context.user_data.get("imd2y_input") or {}
+    if state.get("fid") != fid or not state.get("username"):
+        await query.edit_message_text("This question has expired. Tap ➕ Add my 2nd year again.")
+        return
+    if action == "imd2ychg":
+        state.pop("username", None)
+        state["at"] = time.time()
+        await query.edit_message_text(IMD2Y_ASK_TEXT)
+        return
+    context.user_data.pop("imd2y_input", None)
+    await query.edit_message_text(f"⏳ Adding the second year to iMD account '{state['username']}'…")
+    context.application.create_task(imd_second_year(context, fid, state["username"], customer_id=query.from_user.id))
 
 
 async def imd2y_second_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -30812,13 +31067,50 @@ async def imd2y_second_button(update: Update, context: ContextTypes.DEFAULT_TYPE
         await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
             f"The customer of order #{meta.get('order_id')} hasn't sent their iMD username yet (email "
             f"{meta.get('email')}). Once they do it runs by itself. To give it yourself, send:\n"
-            f"/imd2y {fid} <username>"))
+            f"/imd2y {fid} <username>\nRenewed it by hand on iMD? Tap ✅ Mark 2nd year done."),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Mark 2nd year done",
+                                                                     callback_data=f"imd2ydone:{fid}")]]))
         return
     context.application.create_task(imd_second_year(context, fid, meta["username"]))
 
 
+async def imd2y_done_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: ✅ Mark 2nd year done (renewed by hand, or the earlier unclear try did it): the held serial counts as
+    used and the customer is told."""
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    await query.answer()
+    fid = int(query.data.split(":", 1)[1])
+    meta = _imd2y_meta(fid)
+    if not meta:
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text="That 2-Year unit has no second year waiting.")
+        return
+    if meta.get("done"):
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=f"✅ The 2nd year of order #{meta.get('order_id')} "
+                                                                   "was already marked done.")
+        return
+    order_id = meta.get("order_id")
+    used = []
+    for n in db_held_notes(order_id, "1y"):
+        if n.get("kind") in ("2y", None) and n.get("fid") in (None, fid):
+            db_finalize_serial(n["serial_id"], order_id, success=True)
+            used.append(n["code"])
+    meta["done"] = datetime.utcnow().isoformat()
+    meta["done_by"] = "admin"
+    _imd2y_save(fid, meta)
+    who = meta.get("username")
+    await _imd2y_tell_customer(context, meta, "✅ The second year was added to your iMD account"
+                               + (f" {who}." if who else "."))
+    await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+        f"✅ 2nd year of order #{order_id} marked done; the customer was told."
+        + (f" Serial counted as used: {', '.join(used)}" if used else "")))
+
+
 async def imd2y_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/imd2y <unit> <username>: the admin gives the username for a 2-Year new account's second year."""
+    """/imd2y <unit> <username>: the admin gives the username for a 2-Year new account's second year (a delivered
+    2-Year unit by email link without an open second year gets one)."""
     if update.effective_user.id != ADMIN_CHAT_ID:
         return
     args = context.args or []
@@ -30826,10 +31118,69 @@ async def imd2y_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: /imd2y <unit number> <iMD username>")
         return
     fid = int(args[0])
-    if not _imd2y_meta(fid):
-        await update.message.reply_text("That unit has no second year waiting.")
+    username = " ".join(args[1:])
+    problem = imd2y_username_problem(username)
+    if problem:
+        await update.message.reply_text(problem)
         return
-    context.application.create_task(imd_second_year(context, fid, " ".join(args[1:])))
+    if not _imd2y_meta(fid):
+        unit = db_get_fulfilment(fid)
+        opened = False
+        if unit and unit[3] == "imd_2y" and unit[5] == "delivered":
+            conn = sqlite3.connect(DB_PATH)
+            rows = conn.execute("SELECT message FROM deliveries WHERE order_id = ? AND deleted_at IS NULL",
+                                (unit[1],)).fetchall()
+            conn.close()
+            msg = next((m for (m,) in rows if imd_email_only_delivery(m)), None)
+            if msg:
+                opened = await imd2y_open_after_delivery(context, fid, unit[1], unit[2], unit[3], msg, offer=False)
+        if not opened:
+            await update.message.reply_text("That unit isn't a delivered 2-Year iMD account registered by email.")
+            return
+    context.application.create_task(imd_second_year(context, fid, username))
+
+
+async def http_imd2y_username(request):
+    """POST /api/imd2y_username {user_id, username, order_id?} (support chatbot, X-Api-Key): the username a customer
+    set on iMD for their 2-Year account's second year. Finds that customer's open second year (the only one, or the
+    given order's), checks the username and starts the renewal in the background. 200 {ok: true, order_id,
+    fulfilment_id, started: true}; 400 {error} (bad request / invalid username); 404 {error} no open second year;
+    409 {error, orders} several open (send order_id)."""
+    from aiohttp import web
+    from telegram.ext import CallbackContext
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    try:
+        body = await request.json()
+        user_id = int(body.get("user_id"))
+    except Exception:
+        return web.json_response({"error": "send user_id and username"}, status=400)
+    order_id = body.get("order_id")
+    try:
+        order_id = int(order_id) if order_id not in (None, "") else None
+    except (TypeError, ValueError):
+        return web.json_response({"error": "order_id must be a number"}, status=400)
+    username = body.get("username")
+    problem = imd2y_username_problem(username if isinstance(username, str) else "")
+    if problem:
+        return web.json_response({"error": problem}, status=400)
+    units = imd2y_open_units(user_id)
+    if order_id is not None:
+        units = [(f, m) for f, m in units if m.get("order_id") == order_id]
+    if not units:
+        return web.json_response({"error": "no 2-year iMD subscription of this customer is waiting for its second year"
+                                           + (f" in order #{order_id}" if order_id else "")}, status=404)
+    if len(units) > 1:
+        return web.json_response({"error": "several 2-year iMD subscriptions are waiting; say which order",
+                                  "orders": sorted({m.get("order_id") for _, m in units})}, status=409)
+    fid, meta = units[0]
+    blocked = _imd2y_blocked(fid, meta)
+    if blocked:
+        return web.json_response({"error": f"the second year can't be added: {blocked}"}, status=409)
+    application = request.app["application"]
+    context = CallbackContext(application, chat_id=user_id, user_id=user_id)
+    application.create_task(imd_second_year(context, fid, username.strip()))
+    return web.json_response({"ok": True, "order_id": meta.get("order_id"), "fulfilment_id": fid, "started": True})
 
 
 async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: int):
@@ -30917,9 +31268,12 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
                                    "The email on file isn't a usable email address.", None)
         return
 
-    # An earlier unclear try may have gone through on iMD (its serial is held for this order): a new registration that
-    # now says "serial used" / "email taken" most likely means it did (review, 9 Dec 2026).
-    was_held = db_serial_held_for(pool_duration, order_id)
+    # An earlier unclear try may have gone through on iMD (its serial is held for this order, submitted): a registration
+    # that now says "serial used" / "email taken", or a renewal that says "serial used", most likely means it did
+    # (review, 9 Dec 2026). Holds from a 2nd year (kind 2y) don't count here.
+    held_notes = [n for n in db_held_notes(order_id, pool_duration)
+                  if n.get("kind") in (None, "renew" if step_is_renew else "register")]
+    was_held = bool(held_notes)
     popped = db_pop_serial(pool_duration, order_id=order_id)   # the serial held for this order first
     if not popped:
         pool_label = "1 Year" if pool_duration == "1y" else "6 Months"
@@ -31036,6 +31390,9 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         now_status = order[5] if order else None
         if now_status in ORDER_CLOSED_STATUSES:
             logger.warning("iMD success for order #%s, but the order is %s now: not delivered", order_id, now_status)
+            if second_year:
+                await imd2y_open_after_delivery(context, data.get("fulfilment_id"), order_id, customer_user_id,
+                                                data.get("item_id"), delivery_message, offer=False)
             if data.get("fulfilment_id"):
                 # never back in the queue as "needs its iMD run": confirming the order again must not use a second
                 # serial for an account that already exists (review, 26 Nov 2026)
@@ -31060,8 +31417,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
                 context, f"✅ {action_label} confirmed for order #{order_id} (year 1 of 2). Serial used: {serial_code}\n"
                          "The second serial is applied once the customer sends the username they set.\n\n"
                          f"{detail}",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                    "➕ Add 2nd year", callback_data=f"imd2y2:{data['fulfilment_id']}")]]))
+                reply_markup=_imd2y_admin_buttons(data["fulfilment_id"]))
         else:
             await _safe_admin_send(
                 context, f"✅ {action_label} confirmed for order #{order_id}. Serial used: {serial_code}\n\n{detail}")
@@ -31076,10 +31432,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
                     context, f"⚠️ Order #{order_id}: iMD worked and it's saved as delivered, but the message to the "
                              f"customer failed. Send them this:\n\n{delivery_message}")
             if second_year and data.get("fulfilment_id"):
-                try:
-                    await _imd2y_ask_username(context, customer_user_id, data["fulfilment_id"])
-                except Exception:
-                    logger.exception("iMD order #%s: couldn't ask for the username for the 2nd year", order_id)
+                await imd2y_open_after_delivery(context, data["fulfilment_id"], order_id, customer_user_id,
+                                                data.get("item_id"), delivery_message)
             for step in (lambda: send_delivery_promo(context, customer_user_id),
                          lambda: post_subscription_to_channel(context, order_id, data.get("item_id"), delivery_message)):
                 try:
@@ -31092,19 +31446,46 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         return
 
     # Everything below is a non-success.
-    if not step_is_renew and was_held and status in ("serial_error", "email_error"):
+    fid = data.get("fulfilment_id")
+    hold_note = ({"kind": "renew", "username": renew_username, "fid": fid} if step_is_renew
+                 else {"kind": "register", "email": data.get("email"), "fid": fid})
+    if status in ("not_submitted", "email_format"):
+        # Nothing reached iMD (the page or its button didn't load, or its own email check refused it): the serial goes
+        # back to the pool, never held (review, 9 Dec 2026).
+        db_finalize_serial(serial_id, order_id, success=False)
+        if status == "email_format" and not step_is_renew:
+            await _imd_ask_other_email(context, order_id, data, order, customer_user_id, action_label, detail, serial_code)
+            return
+        await _safe_admin_send(
+            context, f"⚠️ NOT SUBMITTED — Order #{order_id} ({action_label})\n\nNothing reached iMD, so nothing was sent "
+                     f"to the customer and serial {serial_code} is back in the pool. Tap 🔁 Retry to try again.\n\n{detail}",
+            reply_markup=retry_button)
+        return
+
+    if was_held and (status == "serial_error" or (status == "email_error" and not step_is_renew)):
         # The earlier unclear try most likely went through (review, 9 Dec 2026): keep the serial for this order, use
         # no other, don't ask the customer; the admin checks.
-        db_hold_serial(serial_id, order_id)
-        fid = data.get("fulfilment_id")
+        db_hold_serial(serial_id, order_id, hold_note)
         buttons = ([[InlineKeyboardButton("📤 Send iMD Details Now", callback_data=f"imddeliver:{fid}")]] if fid else [])
         buttons.append([InlineKeyboardButton(f"🔁 Retry {action_label}", callback_data=f"reg_go:{order_id}")])
-        await _safe_admin_send(
-            context, f"⚠️ PROBABLY ALREADY REGISTERED — Order #{order_id} ({action_label})\n\n"
-                     f"The earlier try was unclear and iMD now says:\n{detail}\n\nEmail: {data.get('email')}\n"
-                     f"Serial {serial_code} stays set aside for this order. Check that the customer got iMD's email, "
-                     "then 📤 Send iMD Details Now (or ♻️ release the serial).",
-            reply_markup=InlineKeyboardMarkup(buttons))
+        if step_is_renew:
+            earlier = ", ".join(sorted({n.get("username") or "?" for n in held_notes}))
+            await _safe_admin_send(
+                context, f"⚠️ PROBABLY ALREADY RENEWED — Order #{order_id} ({action_label})\n\n"
+                         f"The earlier try was unclear and iMD now says:\n{detail}\n\n"
+                         f"Username tried earlier: {earlier}\nUsername now: {renew_username}\n"
+                         f"Serial {serial_code} stays set aside for this order. Check the account's expiry on iMD, then "
+                         "📤 Send iMD Details Now (or ♻️ release the serial).",
+                reply_markup=InlineKeyboardMarkup(buttons))
+        else:
+            earlier = ", ".join(sorted({n.get("email") or "?" for n in held_notes}))
+            await _safe_admin_send(
+                context, f"⚠️ PROBABLY ALREADY REGISTERED — Order #{order_id} ({action_label})\n\n"
+                         f"The earlier try was unclear and iMD now says:\n{detail}\n\n"
+                         f"Email submitted earlier: {earlier}\nEmail now: {data.get('email')}\n"
+                         f"Serial {serial_code} stays set aside for this order. Check that the customer got iMD's email, "
+                         "then 📤 Send iMD Details Now (or ♻️ release the serial).",
+                reply_markup=InlineKeyboardMarkup(buttons))
         return
 
     # For serial errors, mark the serial
@@ -31155,7 +31536,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     if status in ("username_error", "email_error"):
         db_finalize_serial(serial_id, order_id, success=False)
     else:
-        db_hold_serial(serial_id, order_id)
+        db_hold_serial(serial_id, order_id, hold_note)
 
     # ---- Username problem: ask the customer to supply a different one.
     # Only reachable for step 1 (step 2's username/email errors are
@@ -31347,8 +31728,16 @@ def sanitize_imd_field(value: str, keep_spaces: bool = False):
 def clean_email(value) -> str:
     """An email as typed, made usable (owner, 9 Dec 2026: accept every form of email): full-width letters and ＠
     folded (NFKC), every space and invisible mark removed, a leading mailto: and wrapping <> " ' dropped, trailing
-    . , ; trimmed. Case is kept. Check the result with _EMAIL_RE."""
+    . , ; trimmed. Case is kept. Check the result with _EMAIL_RE.
+    Text with spaces inside ("my email is ali@x.com"): the one word with an @ is taken; none or several: "" (review,
+    9 Dec 2026)."""
     text = unicodedata.normalize("NFKC", str(value or ""))
+    words = text.split()
+    if len(words) > 1:
+        with_at = [w for w in words if "@" in w]
+        if len(with_at) != 1:
+            return ""
+        text = with_at[0]
     text = sanitize_imd_field(text) or ""
     text = re.sub(r"^mailto:", "", text, flags=re.I)
     text = text.strip("<>\"'`").rstrip(".,;")
@@ -31368,7 +31757,9 @@ def classify_imd_register_result(page_text: str, error_text: str = "") -> str:
     probe = (err or body).lower()
     serial_bad = any(k in probe for k in IMD_SERIAL_ERROR_KEYWORDS)
     email_bad = bool(IMD_REG_EMAIL_ERROR_RE.search(err or body))
-    sent = bool(IMD_EMAIL_SENT_RE.search(body)) and not IMD_SEND_FAILED_RE.search(body) and not err
+    negated = any(IMD_SENT_NEGATION_RE.search(body[max(0, m.start() - 30):m.start()])
+                  for m in IMD_SENT_WORD_RE.finditer(body))
+    sent = bool(IMD_EMAIL_SENT_RE.search(body)) and not IMD_SEND_FAILED_RE.search(body) and not err and not negated
     if sent:
         return "unknown" if (serial_bad or email_bad) else "success"
     if serial_bad:
@@ -31395,8 +31786,11 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
     'success', 'serial_error', 'username_error', 'email_error',
     'unknown', or 'error' (the automation itself failed). page_text is
     the visible text of the result page, used to pull details like the
-    new expiry date out of a successful extension."""
+    new expiry date out of a successful extension.
+    'not_submitted' (9 Dec 2026): it failed before the form was submitted (Cloudflare, the page or its button didn't
+    load), so iMD never saw the serial; 'email_format': the register form's own email check refused it, not submitted."""
     from playwright.async_api import async_playwright
+    submitted = False
 
     try:
         async with async_playwright() as p:
@@ -31440,7 +31834,8 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
             if "Just a moment" in title:
                 content = await page.content()
                 await browser.close()
-                return "error", f"Still blocked by Cloudflare before the form loaded. Title: {title}\n{content[:500]}", "", None
+                # nothing was submitted: the serial wasn't used (review, 9 Dec 2026)
+                return "not_submitted", f"Still blocked by Cloudflare before the form loaded. Title: {title}\n{content[:500]}", "", None
 
             register = field_map is IMD_REGISTER_FIELD_MAP
             for key, field_name in field_map.items():
@@ -31455,13 +31850,16 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
                     ok = True
                 if ok is False:
                     await browser.close()
-                    return "email_error", "iMD's form refused this email format", "", None
+                    return "email_format", "iMD's form refused this email format (nothing was submitted)", "", None
 
             # The register page's button has no id (9 Dec 2026); ess.php still has #submit.
-            if await page.query_selector("#submit"):
-                await page.click("#submit")
-            else:
-                await page.click('form button[type="submit"], form input[type="submit"]')
+            button = await page.query_selector("#submit") or await page.query_selector(
+                'form button[type="submit"], form input[type="submit"]')
+            if not button:
+                await browser.close()
+                return "not_submitted", "The form's submit button wasn't found; nothing was submitted.", "", None
+            submitted = True     # from here on iMD may have the request: an error no longer means "not used"
+            await button.click()
             await page.wait_for_load_state("networkidle", timeout=30000)
 
             # Wait out the post-submit Cloudflare interstitial — up to ~60s.
@@ -31507,6 +31905,8 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
             return status, f"Page title: {result_title}\nPage said:\n{snippet}", body_text, screenshot_bytes
 
     except Exception as exc:
+        if not submitted:
+            return "not_submitted", f"Browser automation failed before submitting: {exc}", "", None
         return "error", f"Browser automation failed: {exc}", "", None
 
 
@@ -34926,6 +35326,10 @@ def main():
     app.add_handler(CallbackQueryHandler(edit_delivery_notify_choice, pattern=r"^editdelivnotify:"))
     app.add_handler(CallbackQueryHandler(reg_go, pattern=r"^reg_go:"))
     app.add_handler(CallbackQueryHandler(imd2y_second_button, pattern=r"^imd2y2:"))
+    app.add_handler(CallbackQueryHandler(imd2y_done_button, pattern=r"^imd2ydone:"))
+    app.add_handler(CallbackQueryHandler(imd2y_add_button, pattern=r"^imd2yadd:"))
+    app.add_handler(CallbackQueryHandler(imd2y_confirm_button, pattern=r"^imd2y(ok|chg):"))
+    app.add_handler(CallbackQueryHandler(imd_email_confirm_button, pattern=r"^imdemail:"))
     app.add_handler(CallbackQueryHandler(imd_registration_type_choice, pattern=r"^imdregtype:"))
     app.add_handler(CallbackQueryHandler(add_serials_pick_duration, pattern=r"^addser:"))
     app.add_handler(CallbackQueryHandler(serials_add_menu, pattern=r"^serials_add_menu$"))
