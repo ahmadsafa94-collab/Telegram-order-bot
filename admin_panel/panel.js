@@ -358,6 +358,7 @@
   // --- the panel ---------------------------------------------------------------------------------------------------
   function screenReady() {
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
+    if (MAPanel.tabs[st.tab]) return MAPanel.tabs[st.tab]();   // tabs in their own files (shop.js: the Shop tab, G11)
     if (st.tab === "inbox") return screenInbox();
     if (st.tab === "work") return screenWork();
     if (st.tab === "security") return screenSecurity();
@@ -1805,10 +1806,14 @@
     if (st.tab !== "work" || w.customer !== uid) return;
     list.textContent = ""; list.appendChild(h("div", { class: "row" }, [back]));
     if (!r.ok) { list.appendChild(msg("err", r.error)); return; }
-    var c = r.customer;
+    var c = r.customer, pvb = null;
+    if (MAPanel.previewCustomer) {   // 👁 the Shop tab's preview as this customer (G11)
+      pvb = h("button", { class: "btn line small", type: "button", text: "👁 Preview as this customer" });
+      pvb.addEventListener("click", function () { MAPanel.previewCustomer(c.user_id, c.username ? "@" + c.username : "ID " + c.user_id); });
+    }
     list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: (c.username ? "@" + c.username : "Customer") + " · ID " + c.user_id }),
       kv([["Paid orders", num(c.orders)], ["Spent", money(c.spent)], ["Credits", num(c.credits) + " (" + money(c.credits_usd) + ")"],
-        ["First seen · last seen", c.seen ? c.seen.first + " · " + c.seen.last : "–"]])]));
+        ["First seen · last seen", c.seen ? c.seen.first + " · " + c.seen.last : "–"]]), pvb]));
     if (r.orders.length) {
       var ol = h("ul", { class: "mini" });
       r.orders.forEach(function (o) {
@@ -1880,6 +1885,10 @@
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);
   }
+  // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
+  var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
+    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {},
+    screenReady: function () { screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });
   document.querySelectorAll("#tabs button").forEach(function (b) {
     b.addEventListener("click", function () { st.tab = b.getAttribute("data-tab"); screenReady(); });

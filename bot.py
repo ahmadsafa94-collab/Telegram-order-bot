@@ -4477,6 +4477,183 @@ def db_set_item_removed(item_id: str, removed: bool):
     conn.close()
 
 
+# ── Shop editor cores (MAP G11 S0, 9 Dec 2026) ─────────────────────────────────────────────────────────────────────
+# The validation and the write of every Shop edit, shared by the Mini App's ✏️ routes, 📦 Manage Stock in Telegram and
+# the admin panel's Shop tab (panel_shop.py): one place decides what a valid price, title or cost is. The routes stay
+# guard + parse + core; their answers are unchanged.
+
+def _shop_number_ok(v, low_ok: bool = False) -> bool:
+    """A JSON number (never a bool), finite, above 0 (or ≥ 0 with low_ok) and at most 10000."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return False
+    return (v >= 0 if low_ok else v > 0) and v <= 10000
+
+
+def shop_price_clean(item_id, price) -> tuple:
+    """(price, error) for a new regular price: None = put the original back; else rounded to cents."""
+    if not isinstance(item_id, str) or item_id not in MENU:
+        return None, "Unknown subscription."
+    if price is not None:
+        if not _shop_number_ok(price):
+            return None, "Enter a price above 0."
+        price = round(float(price), 2)
+        if price <= 0:   # review M1 (9 Dec 2026): 0.004 passed "above 0" and became a $0.00 price
+            return None, "Enter a price above 0."
+    return price, None
+
+
+def shop_title_clean(key, title) -> tuple:
+    """(title, error) for a Shop title (an item id or a "grp:" group key); None = put the original back."""
+    if not isinstance(key, str) or not (key in MENU or key in PANEL_GROUP_KEYS):
+        return None, "Unknown subscription."
+    if title is not None:
+        if not isinstance(title, str):
+            return None, "Invalid title."
+        title = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", title)).strip()
+        if not title or len(title) > 80:
+            return None, "Enter a title of 1 to 80 characters."
+    return title, None
+
+
+def shop_removed_clean(ids, removed) -> tuple:
+    """(unique ids, error) for taking subscriptions out of the Shop (or putting them back): 1 to 60 known ids."""
+    if not isinstance(removed, bool) or not isinstance(ids, list) or not ids or len(ids) > 60 \
+            or any(not isinstance(i, str) or i not in MENU for i in ids):
+        return None, "Unknown subscription."
+    return list(dict.fromkeys(ids)), None
+
+
+def shop_items_set_removed(ids, removed: bool) -> list:
+    """Takes these subscriptions out of the Shop and the bot's menus (or puts them back): stored and applied to
+    ITEM_OVERRIDES at once. Past orders are unaffected. Returns the ids, each once."""
+    ids = list(dict.fromkeys(ids))
+    for item_id in ids:
+        db_set_item_removed(item_id, removed)
+        ITEM_OVERRIDES[item_id] = ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (removed,)
+    return ids
+
+
+def shop_cost_clean(item_id, cost) -> tuple:
+    """(cost, error) for what one account costs the owner (sales and profit), rounded to cents."""
+    if not isinstance(item_id, str) or item_id not in MENU:
+        return None, "Unknown subscription."
+    if not _shop_number_ok(cost, low_ok=True):
+        return None, "Enter a cost of 0 or more."
+    return round(float(cost), 2), None
+
+
+def db_clear_item_cost(item_id: str):
+    """No cost for this subscription any more (the admin panel's Undo of a first cost, G11)."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM item_costs WHERE item_id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+
+
+def shop_set_stock(item_id: str, out: bool) -> None:
+    """Marks one subscription out of stock (or available again), like 📦 Manage Stock → Stock."""
+    db_set_stock_status(item_id, out_of_stock=out)
+
+
+def _shop_text_clean(text, limit: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", text)).strip()
+    return text if 0 < len(text) <= limit else ""
+
+
+def shop_add_item_core(name, duration, price, cost) -> tuple:
+    """Adds a subscription "<name> - <duration>" at this price (and cost, when given): (item, cost, error) with
+    item = [item_id, full name, price]. Saved at once; offered as soon as a Shop link is refreshed."""
+    name, duration = _shop_text_clean(name, 80), _shop_text_clean(duration, 30)
+    if not name or not duration:
+        return None, None, "Give it a name and a duration."
+    if not _shop_number_ok(price):
+        return None, None, "Enter a price above 0."
+    if cost is not None and not _shop_number_ok(cost, low_ok=True):
+        return None, None, "Enter a cost of 0 or more."
+    price = round(float(price), 2)
+    if price <= 0:   # review M1: a price that rounds to $0.00
+        return None, None, "Enter a price above 0."
+    full_name = f"{name} - {duration}"
+    item_id = generate_item_id(full_name)
+    db_add_custom_item(item_id, full_name, price)
+    MENU[item_id] = (full_name, price)
+    BASE_PRICES[item_id] = price
+    if item_id not in SINGLE_MAIN_ITEMS:
+        SINGLE_MAIN_ITEMS.append(item_id)
+    if cost is not None:
+        cost = round(float(cost), 2)
+        db_set_item_cost(item_id, cost)
+    return [item_id, full_name, price], cost, None
+
+
+def _panel_catalog_index() -> dict:
+    """{item_id: (product name, duration label, group key or "", group name)} from panel_catalog.json (read-only)."""
+    out = {}
+    try:
+        with open(PANEL_CATALOG_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return out
+    for product in data.get("products", []):
+        grp = product.get("group") or {}
+        for v in product.get("variants", []):
+            out[v["id"]] = (product.get("name", ""), v.get("label", ""), grp.get("key", ""), grp.get("name", ""),
+                            product.get("variants", [{}])[0].get("id", v["id"]))
+    return out
+
+
+def shop_catalog_rows() -> list:
+    """Every subscription the Shop can show, read-only, for the admin panel's Shop editor: one dict per item with its
+    name, Shop title, product / duration / group, price (regular, original, edited, the running promo's), cost,
+    removed, out of stock, kind and whether the website hides it. Order: coworker_priced_items() (the Shop's own),
+    then removed items, then anything else in MENU that a customer could still buy (custom items)."""
+    costs = db_get_item_costs()
+    oos = db_out_of_stock_items()
+    promo = active_promo()
+    hidden = promo_hidden_items()
+    panel = _panel_catalog_index()
+    custom = {r[0] for r in db_load_custom_items()}
+    order = list(coworker_priced_items())
+    legacy = {"item1", "item3", "item4", "amboss_premium_promo", "sciencedirect", "imd_new_6m", "imd_new_1y",
+              "imd_renew_6m", "imd_renew_1y", "uptodate_ai_2m", "uptodate_ai_official_3m", "uptodate_ai_bundle_3m",
+              "medical_toolkit"}
+    removed_ids = [i for i, ov in ITEM_OVERRIDES.items() if ov[3] and i in MENU and i not in order]
+    extra = [i for i in MENU if i not in order and i not in removed_ids and i not in legacy
+             and (i in custom or i in TOOLKIT_PLANS or i in TOOLKIT_CREDITS)]
+    rows = []
+    for item_id in dict.fromkeys(order + sorted(removed_ids) + extra):
+        if item_id not in MENU:
+            continue
+        name, price = MENU[item_id]
+        ov = ITEM_OVERRIDES.get(item_id, (None, None, None, False))
+        pc = panel.get(item_id)
+        if pc:
+            product, duration, group, group_name, first = pc
+            kind = "panel"
+        else:
+            product, _, duration = name.rpartition(" - ")
+            if not product:
+                product, duration = name, ""
+            group, group_name, first = "", "", item_id
+            kind = ("custom" if item_id in custom else "toolkit" if item_id in TOOLKIT_PLANS or item_id in TOOLKIT_CREDITS
+                    else "imd" if item_id.startswith("imd_") else "main")
+        base = BASE_PRICES.get(item_id, price)
+        promo_price = customer_price(item_id) if promo and item_id in promo.get("prices", {}) else None
+        rows.append({
+            "id": item_id, "name": name, "title": SHOP_TITLES.get(item_id) or SHOP_TITLES.get(first) or "",
+            "title_key": first if kind == "panel" else item_id,
+            "product": product, "duration": duration, "group": group, "group_name": group_name,
+            "group_title": SHOP_TITLES.get(group, "") if group else "",
+            "price": round(float(price), 2), "base": round(float(base), 2), "edited": ov[1] is not None,
+            "promo_price": promo_price, "promo_hidden": item_id in hidden,
+            "cost": costs.get(item_id), "removed": bool(ov[3]), "oos": item_id in oos, "kind": kind,
+            "web_hidden": item_id in WEB_HIDDEN_ITEMS,
+        })
+    return rows
+
+
 def reset_uptodate_edits_once():
     """Clears earlier Manage Stock edits (name, price, duration, removed) and Shop titles of the Uptodate plans and
     AI add-ons the first time the new Uptodate list runs, so the owner's new prices show (16 Nov 2026)."""
@@ -6523,11 +6700,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    await update.message.reply_text(
+    for text, markup in welcome_messages(user_id):
+        await update.message.reply_text(text, reply_markup=markup)
+
+
+def welcome_messages(user_id: int) -> list:
+    """[(text, reply_markup)]: what a customer's /start sends (the admin panel's Shop tab shows the same, G11)."""
+    out = [(
         "Welcome! Tap 🛒 Open Shop below (or the Shop button next to the message box)."
         if MINI_APP_URL else "Welcome! Use the buttons below any time.",
-        reply_markup=main_menu_keyboard(update.effective_user.id),
-    )
+        main_menu_keyboard(user_id),
+    )]
 
     # Always follow up with a one-tap "Open Shop" button, regardless of
     # how /start was reached (plain, a referral link, or anything else) —
@@ -6537,13 +6720,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # github.io blocked or slow on their network, 29 Nov 2026): the support chatbot takes the order in its chat.
     shop_url = _shop_url(user_id)
     if shop_url:
-        await update.message.reply_text(
+        out.append((
             "🛒 Tap below to open the Shop:",
-            reply_markup=InlineKeyboardMarkup([
+            InlineKeyboardMarkup([
                 [InlineKeyboardButton("🛒 Open Shop", web_app=WebAppInfo(url=shop_url))],
                 [InlineKeyboardButton("💬 Shop not opening? Order in chat", url=f"https://t.me/{SUPPORT_CHATBOT_USERNAME}")],
             ]),
-        )
+        ))
+    return out
 
 async def main_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles taps on the persistent bottom keyboard: Buy, My Subscriptions,
@@ -11122,7 +11306,7 @@ async def stock_toggle(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     item_id = query.data.split(":", 1)[1]
     currently_out = db_is_out_of_stock(item_id)
-    db_set_stock_status(item_id, out_of_stock=not currently_out)
+    shop_set_stock(item_id, not currently_out)
 
     await query.answer("Marked out of stock" if not currently_out else "Marked available")
     name, price = MENU.get(item_id, (item_id, 0))
@@ -11172,10 +11356,7 @@ async def stock_remove_do(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     item_id = query.data.split(":", 1)[1]
     name = MENU.get(item_id, (item_id,))[0]
-    db_set_item_removed(item_id, True)
-    ITEM_OVERRIDES[item_id] = (
-        ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (True,)
-    )
+    shop_items_set_removed([item_id], True)
     await query.edit_message_text(
         f"🗑 {name} removed from the catalog and Manage Stock.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back to Manage Stock", callback_data="stock_back")]]),
@@ -13216,14 +13397,17 @@ def db_log_chat(user_id: int, direction: str, body: str):
     conn.close()
 
 
-def db_customer_chat(user_id: int, limit: int = 40):
+def db_customer_chat(user_id: int, limit: int = 40, before: int = None, with_ids: bool = False):
+    """The customer's chat with the bot, oldest first: the last `limit` lines (before the line with id `before`, for
+    paging). with_ids: (id, direction, body, created_at) rows."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT direction, body, created_at FROM chat_log WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-        (user_id, limit),
+        "SELECT id, direction, body, created_at FROM chat_log WHERE user_id = ?"
+        + (" AND id < ?" if before else "") + " ORDER BY id DESC LIMIT ?",
+        (user_id, before, limit) if before else (user_id, limit),
     ).fetchall()
     conn.close()
-    return list(reversed(rows))
+    return [r if with_ids else r[1:] for r in reversed(rows)]
 
 
 ASSIST_EVENT_RETENTION_DAYS = 7
@@ -14883,6 +15067,16 @@ def _web_session_user_id(uid_str, token):
 
 
 def _web_session(request, required: bool = True):
+    token = _web_request_token(request)
+    if isinstance(token, str) and token.startswith("pv_"):   # 👁 G11: the panel's preview of this website customer
+        pv = _PREVIEW.get()
+        account = None
+        if pv and pv["mode"] == "customer" and hmac.compare_digest(pv["token"].encode(), token.encode()):
+            row = db_web_account(user_id=pv["subject"])
+            account = dict(row, session_hash=None, session_via="preview") if row else None
+        if account is None and required:
+            raise _WebError(401, "Please log in again.")
+        return account
     account = db_web_session(_web_request_token(request))
     if account is None and required:
         raise _WebError(401, "Please log in again.")
@@ -17070,7 +17264,7 @@ def _web_verified_account(request) -> dict:
     account = _web_session(request)
     if not _web_account_trusted(account):
         raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
-    if _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
+    if _PREVIEW.get() is None and _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
         raise _WebError(401, "Please log in again.")
     return account
 
@@ -18992,6 +19186,55 @@ _WEB_BOOT_CSS = (
     "@media (min-width:641px){.wt-boot-in{padding:0 24px;height:68px}}")
 
 
+def _page_build(flavour: str, config: str = None) -> str:
+    """index.html as served on this site: "site" = the website (the window.__WEB__ block first in <head>, Telegram's
+    script left out, the admin sheets stripped: what _web_page_html caches); "app" = the Telegram Mini App's page with
+    Telegram's script and the admin sheets left out and no __WEB__ (the admin panel's preview of the Telegram Shop,
+    G11)."""
+    path = os.path.join(_WEB_DIR, "index.html")
+    if config is None:
+        config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
+    with open(path, encoding="utf-8") as fh:
+        page = fh.read()
+    page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
+    page = _web_strip_admin(page)
+    if flavour == "app":
+        return page
+    page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
+    safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
+    # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
+    # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
+    # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
+    # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
+    # no Mini App flash (owner, 6 Dec 2026): until design D is built (html.wt) the Mini App's header, tab bar and
+    # pages are never drawn; a static branded header (_WEB_BOOT_HTML, right after <body>) shows from the first paint.
+    # If design D ever fails, the pages (only the content, never the Mini App's header) show 1.5 s after the
+    # document is parsed. The old 4 s timer from navigation start fired while a slow phone was still downloading
+    # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
+    block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
+             "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
+             "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
+             f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
+    # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
+    # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
+    # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
+    for name in _WEB_PAGE_EXTRAS:
+        tag = "style" if name.endswith(".css") else "script"
+        fpath = os.path.join(_WEB_DIR, name)
+        if os.path.exists(fpath):
+            with open(fpath, encoding="utf-8") as fh:
+                code = fh.read().replace("</" + tag, "<\\/" + tag)
+            block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
+
+    block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
+    page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
+    page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
+    page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
+    return page
+
+
 def _web_page_html() -> str:
     """index.html as the website serves it: the window.__WEB__ block (which switches the page to WEB_MODE) put first
     in <head>, and Telegram's script left out (nothing is loaded from telegram.org)."""
@@ -19001,46 +19244,70 @@ def _web_page_html() -> str:
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
     key = (mtime, config, _web_site_url())
     if _WEB_PAGE_CACHE.get("key") != key:
-        with open(path, encoding="utf-8") as fh:
-            page = fh.read()
-        page = _WEB_TG_SCRIPT_RE.sub("", page, count=1)
-        page = _web_strip_admin(page)
-        page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
-        safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-        # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
-        # the website has none, and the page's own defaults are the dark ones. Only the website gets this.
-        # Design pass (owner, 1 Dec 2026): the class "web" on <html> (set before anything is drawn) switches on the
-        # website's own styles (landing, "From $X" cards, the wide layout, How it works); the brand is Medic Accounts,
-        # with a favicon, a description and Open Graph tags for link previews (WhatsApp, Instagram …).
-        # no Mini App flash (owner, 6 Dec 2026): until design D is built (html.wt) the Mini App's header, tab bar and
-        # pages are never drawn; a static branded header (_WEB_BOOT_HTML, right after <body>) shows from the first paint.
-        # If design D ever fails, the pages (only the content, never the Mini App's header) show 1.5 s after the
-        # document is parsed. The old 4 s timer from navigation start fired while a slow phone was still downloading
-        # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
-        block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
-                 "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
-                 "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
-                 f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
-        # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
-        # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
-        # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
-        for name in _WEB_PAGE_EXTRAS:
-            tag = "style" if name.endswith(".css") else "script"
-            fpath = os.path.join(_WEB_DIR, name)
-            if os.path.exists(fpath):
-                with open(fpath, encoding="utf-8") as fh:
-                    code = fh.read().replace("</" + tag, "<\\/" + tag)
-                block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
-
-        block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
-        page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
-        page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
-        page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
-        page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
+        page = _page_build("site", config)
         body = page.encode()
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(body).hexdigest()[:32] + '"',
                                gz=gzip.compress(body, 9))   # served gzipped when the browser accepts it (web audit C)
     return _WEB_PAGE_CACHE["html"]
+
+
+# 👁 The admin panel's preview (G11 S3): the same page, with window.__PREVIEW__ and an in-memory localStorage /
+# sessionStorage put first in <head>, so a page framed by the panel never reads or writes the site's real storage (the
+# owner's own website login, cart …). If the storage can't be replaced, the page stops and says so.
+_PREVIEW_SHIM = (
+    "(function(){function mk(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},"
+    "setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){"
+    "d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length},"
+    "__pv:1}}try{['localStorage','sessionStorage'].forEach(function(n){Object.defineProperty(window,n,{value:mk(),"
+    "configurable:false,writable:false})});if(!window.localStorage.__pv||!window.sessionStorage.__pv)throw 0}catch(e){"
+    "window.__PREVIEW__={dead:1,pv:null};try{window.stop()}catch(x){}document.open();document.write('<p style=\"font:16px sans-serif;"
+    "padding:24px\">Preview can\\'t run in this browser.</p>');document.close();throw new Error('preview: storage')}})();")
+# Then the one-use ticket in the frame's #fragment is swapped once for what to show (window.__PREVIEW__.pv: a visitor's
+# catalogue, or a customer's / coworker's with a read-only pv_ token kept only in this page's memory) and the address
+# loses it; from then on every fetch / XMLHttpRequest that isn't a GET to this site is answered here (403 "view only"),
+# the token goes only in an Authorization header (never in an address), and a strip says "👁 Preview · … · view only".
+_PREVIEW_GUARD = r"""(function(){var P=window.__PREVIEW__,V='Preview: view only. Nothing was changed.',S='/api/preview/open';
+function own(u){try{u=new URL(String(u),location.href);return u.origin===location.origin?u:null}catch(e){return null}}
+var F=window.fetch&&window.fetch.bind(window);
+if(F)window.fetch=function(i,o){var m=String((o&&o.method)||(i&&typeof i==='object'&&i.method)||'GET').toUpperCase(),
+u=own(i&&typeof i==='object'&&'url' in i?i.url:String(i));
+if((m!=='GET'&&m!=='HEAD')||!u)return Promise.resolve(new Response(JSON.stringify({ok:false,error:V}),{status:403,headers:{'Content-Type':'application/json'}}));
+o=Object.assign({},o||{},{credentials:'omit'});var h=new Headers(o.headers||(i&&typeof i==='object'&&i.headers)||{});
+h.delete('Authorization');var d=P&&P.pv;if(d&&d.tok&&u.pathname.indexOf('/api/')===0)h.set('Authorization','Bearer '+d.tok);o.headers=h;return F(u.href,o)};
+var X=XMLHttpRequest.prototype,xo=X.open,xs=X.send,xh=X.setRequestHeader;
+X.open=function(m,u){var g=own(u);this.__pvok=!!g&&(/^(GET|HEAD)$/i.test(String(m))||(String(m).toUpperCase()==='POST'&&g.pathname===S&&!P.__swapped));
+return xo.apply(this,arguments)};
+X.setRequestHeader=function(k){if(String(k).toLowerCase()==='authorization')return;return xh.apply(this,arguments)};
+X.send=function(b){if(!this.__pvok)throw new Error(V);return xs.call(this,b)};
+try{navigator.sendBeacon=function(){return false}}catch(e){}})();"""
+_PREVIEW_BOOT = r"""(function(){var P=window.__PREVIEW__,t='',d=null;if(!P||P.dead)return;
+try{var m=/(?:^#|&)t=([A-Za-z0-9_-]{20,100})/.exec(location.hash||'');t=m?m[1]:'';history.replaceState(null,'',location.pathname)}catch(e){}
+if(t)try{var x=new XMLHttpRequest();x.open('POST','/api/preview/open',false);x.setRequestHeader('Content-Type','application/json');
+x.send(JSON.stringify({ticket:t}));var j=JSON.parse(x.responseText||'{}');if(x.status===200&&j&&j.ok)d=j}catch(e){}
+t='';P.__swapped=1;P.pv=d;
+document.addEventListener('DOMContentLoaded',function(){var b=document.createElement('div');b.id='pvStrip';
+b.textContent=d?'\ud83d\udc41 Preview \u00b7 '+(d.label||'')+' \u00b7 view only':'\ud83d\udc41 This preview has expired: press Reload in the panel.';
+b.setAttribute('style','position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:92%;white-space:nowrap;'
++'overflow:hidden;text-overflow:ellipsis;background:rgba(5,36,29,.92);color:#fff;border:1px solid #E8C46A;border-radius:999px;'
++'padding:4px 12px;font:600 12px/1.3 -apple-system,Segoe UI,Roboto,sans-serif;pointer-events:none');document.body.appendChild(b)})})();"""
+_PREVIEW_PAGE_CACHE: dict = {}
+
+
+def _preview_page_html(flavour: str) -> str:
+    """The page of /preview-site or /preview-app: _page_build(flavour) with the preview block first in <head>."""
+    path = os.path.join(_WEB_DIR, "index.html")
+    files = [path] + [os.path.join(_WEB_DIR, n) for n in _WEB_PAGE_EXTRAS]
+    config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
+    key = (flavour, tuple(os.path.getmtime(f) for f in files if os.path.exists(f)), config, _web_site_url())
+    hit = _PREVIEW_PAGE_CACHE.get(flavour)
+    if hit and hit[0] == key:
+        return hit[1]
+    page = _page_build(flavour, config)
+    block = ("<script>window.__PREVIEW__=" + json.dumps({"v": 1, "flavour": flavour}) + ";" + _PREVIEW_GUARD + "\n"
+             + _PREVIEW_SHIM + "\n" + _PREVIEW_BOOT + "</script>\n")
+    page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
+    _PREVIEW_PAGE_CACHE[flavour] = (key, page)
+    return page
 
 
 _WEB_PAGE_HEADERS = {
@@ -20714,7 +20981,12 @@ async def http_public_catalog(request):
     from aiohttp import web
     if not _reply_bot_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
+    return web.json_response(public_catalog_data())
 
+
+def public_catalog_data() -> dict:
+    """What GET /api/public_catalog answers (the support chatbot's view of the shop; also shown in the admin panel's
+    Shop tab, G11)."""
     out_of_stock = db_out_of_stock_items()
     item_ids = all_toggleable_items()
     for extra in sorted(MANUAL_ACCESS_ITEMS):  # sold in the Mini App, not toggleable in Manage Stock
@@ -20760,7 +21032,7 @@ async def http_public_catalog(request):
         }
         for country in LOCAL_PAYMENT_COUNTRIES
     ]
-    return web.json_response(
+    return (
         {
             "products": products,
             "payment_methods": {
@@ -20797,6 +21069,22 @@ def _mini_app_token(user_id: int) -> str:
     return hmac.new(BOT_TOKEN.encode(), str(user_id).encode(), hashlib.sha256).hexdigest()
 
 
+# 👁 The admin panel's customer / coworker preview (G11 S4): panel_shop's middleware sets this, for one allowed GET at a
+# time, to {"token", "mode", "subject"} when the request carries a live pv_ token; outside it a pv_ token is nobody.
+import contextvars as _contextvars  # noqa: E402
+_PREVIEW = _contextvars.ContextVar("shop_preview", default=None)
+
+
+def _preview_user(uid_str: str, token: str):
+    """The user a pv_ token stands for inside its own preview request: the customer, or (a coworker's preview) the
+    admin id with the coworker taken from the preview (_effective_preview_coworker_id); else None."""
+    pv = _PREVIEW.get()
+    if not pv or not isinstance(token, str) or not hmac.compare_digest(pv["token"].encode(), token.encode()):
+        return None
+    who = pv["subject"] if pv["mode"] == "customer" else ADMIN_CHAT_ID
+    return who if str(uid_str) == str(who) else None
+
+
 def _verify_mini_app_token(uid_str: str, token: str):
     """Returns the verified user_id (int) if token matches uid_str, else
     None. The only safe way to know which customer a Mini App API request
@@ -20805,6 +21093,8 @@ def _verify_mini_app_token(uid_str: str, token: str):
     would let anyone read anyone else's data just by changing the number."""
     if not uid_str or not token:
         return None
+    if isinstance(token, str) and token.startswith("pv_"):
+        return _preview_user(uid_str, token)   # 👁 G11: only inside its own preview request, read only
     if isinstance(token, str) and token.startswith("ws_"):
         # 🌐 a web shop session (1 Dec 2026): refused unless WEB_SHOP_ENABLED; never the admin or a coworker
         return _web_session_user_id(uid_str, token)
@@ -20984,6 +21274,8 @@ def _verify_request_user(request):
     G1 (7 Dec 2026): while 🔒 Lock Telegram admin is on, the admin's Mini App token is refused (an admin surface opened
     from Telegram); the admin panel itself never comes through here."""
     user_id = _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
+    if _PREVIEW.get() is not None:
+        return user_id   # 👁 G11: a panel preview (read only) is not a Telegram admin surface: no lock, no inbox mark
     if user_id and user_id == ADMIN_CHAT_ID and _tg_admin_locked():
         return None
     if user_id and user_id == ADMIN_CHAT_ID:
@@ -21016,6 +21308,12 @@ def _effective_preview_coworker_id(request, user_id: int):
     correctly. Trusted only when user_id itself was token-verified as
     ADMIN_CHAT_ID, so no other caller can spoof another coworker's data by
     adding the same query param."""
+    pv = _PREVIEW.get()
+    if pv is not None:   # 👁 G11: the panel's preview: its coworker, never a query parameter
+        if pv["mode"] == "coworker":
+            return pv["subject"]
+        login = db_get_user_coworker(user_id) if user_id and user_id != ADMIN_CHAT_ID else None
+        return login[0] if login else None
     if _is_web_session_request(request):
         return None   # 🌐 a web session is never a coworker nor the admin's preview
     if user_id == ADMIN_CHAT_ID:
@@ -21046,13 +21344,9 @@ async def http_set_item_price(request):
         price = data.get("price")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(item_id, str) or item_id not in MENU:
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if price is not None:
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) \
-                or price <= 0 or price > 10000:
-            return web.json_response({"ok": False, "error": "Enter a price above 0."}, status=400, headers=headers)
-        price = round(float(price), 2)
+    price, error = shop_price_clean(item_id, price)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     apply_item_price(item_id, price)
     return web.json_response(
         {"ok": True, "item_id": item_id, "price": MENU[item_id][1], "original": BASE_PRICES.get(item_id, MENU[item_id][1]),
@@ -21117,13 +21411,11 @@ async def http_set_items_removed(request):
         removed = data["removed"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(removed, bool) or not isinstance(ids, list) or not ids or len(ids) > 60 \
-            or any(not isinstance(i, str) or i not in MENU for i in ids):
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    for item_id in dict.fromkeys(ids):
-        db_set_item_removed(item_id, removed)
-        ITEM_OVERRIDES[item_id] = ITEM_OVERRIDES.get(item_id, (None, None, None, False))[:3] + (removed,)
-    return web.json_response({"ok": True, "item_ids": list(dict.fromkeys(ids)), "removed": removed}, headers=headers)
+    ids, error = shop_removed_clean(ids, removed)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
+    ids = shop_items_set_removed(ids, removed)
+    return web.json_response({"ok": True, "item_ids": ids, "removed": removed}, headers=headers)
 
 
 async def http_add_item(request):
@@ -21142,33 +21434,10 @@ async def http_add_item(request):
         cost = data.get("cost")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-
-    def clean(text, limit):
-        if not isinstance(text, str):
-            return ""
-        text = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", text)).strip()
-        return text if 0 < len(text) <= limit else ""
-
-    name, duration = clean(name, 80), clean(duration, 30)
-    if not name or not duration:
-        return web.json_response({"ok": False, "error": "Give it a name and a duration."}, status=400, headers=headers)
-    if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0 or price > 10000:
-        return web.json_response({"ok": False, "error": "Enter a price above 0."}, status=400, headers=headers)
-    if cost is not None and (isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost)
-                             or cost < 0 or cost > 10000):
-        return web.json_response({"ok": False, "error": "Enter a cost of 0 or more."}, status=400, headers=headers)
-    price = round(float(price), 2)
-    full_name = f"{name} - {duration}"
-    item_id = generate_item_id(full_name)
-    db_add_custom_item(item_id, full_name, price)
-    MENU[item_id] = (full_name, price)
-    BASE_PRICES[item_id] = price
-    if item_id not in SINGLE_MAIN_ITEMS:
-        SINGLE_MAIN_ITEMS.append(item_id)
-    if cost is not None:
-        db_set_item_cost(item_id, round(float(cost), 2))
-    return web.json_response({"ok": True, "item": [item_id, full_name, price],
-                              "cost": None if cost is None else round(float(cost), 2)}, headers=headers)
+    item, cost, error = shop_add_item_core(name, duration, price, cost)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
+    return web.json_response({"ok": True, "item": item, "cost": cost}, headers=headers)
 
 
 async def http_set_item_cost(request):
@@ -21188,11 +21457,9 @@ async def http_set_item_cost(request):
         cost = data["cost"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(item_id, str) or item_id not in MENU:
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0 or cost > 10000:
-        return web.json_response({"ok": False, "error": "Enter a cost of 0 or more."}, status=400, headers=headers)
-    cost = round(float(cost), 2)
+    cost, error = shop_cost_clean(item_id, cost)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     db_set_item_cost(item_id, cost)
     return web.json_response({"ok": True, "item_id": item_id, "cost": cost}, headers=headers)
 
@@ -21324,7 +21591,7 @@ async def http_announcements(request):
     items = [{"id": i, "body": body, "date": (created or "")[:10], "new": i not in seen}
              for i, body, created in db_list_announcements(50)]
     unseen = sum(1 for it in items if it["new"])
-    if request.query.get("mark") == "1":
+    if request.query.get("mark") == "1" and _PREVIEW.get() is None:   # 👁 G11: a preview never marks anything read
         for it in items:
             if it["new"]:
                 db_mark_announcement_seen(user_id, it["id"])
@@ -24219,14 +24486,9 @@ async def http_set_item_title(request):
         title = data.get("title")
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if not isinstance(key, str) or not (key in MENU or key in PANEL_GROUP_KEYS):
-        return web.json_response({"ok": False, "error": "Unknown subscription."}, status=400, headers=headers)
-    if title is not None:
-        if not isinstance(title, str):
-            return web.json_response({"ok": False, "error": "Invalid title."}, status=400, headers=headers)
-        title = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f<>]", " ", title)).strip()
-        if not title or len(title) > 80:
-            return web.json_response({"ok": False, "error": "Enter a title of 1 to 80 characters."}, status=400, headers=headers)
+    title, error = shop_title_clean(key, title)
+    if error:
+        return web.json_response({"ok": False, "error": error}, status=400, headers=headers)
     apply_shop_title(key, title)
     return web.json_response({"ok": True, "item_id": key, "title": title}, headers=headers)
 
@@ -24243,7 +24505,12 @@ async def http_my_prices(request):
     is_admin = user_id == ADMIN_CHAT_ID and not _is_web_session_request(request)
     cid = None
     preview = request.query.get("previewcw", "")
-    if preview and is_admin:
+    pv = _PREVIEW.get()
+    if pv is not None:   # 👁 G11: the panel's preview sees what that coworker / customer sees (no percentage)
+        is_admin, preview = False, ""
+    if pv is not None and pv["mode"] == "coworker":
+        cid = pv["subject"]
+    elif preview and is_admin:
         cid = int(preview) if preview.isdigit() else None
         if cid is None or not db_get_coworker(cid):
             return web.json_response({"ok": False, "error": "That coworker no longer exists."}, status=404, headers=headers)
@@ -24810,6 +25077,8 @@ def build_api_app(application):
     api_app.router.add_route("*", "/robots.txt", http_site_robots)      # web audit C: the website's host only
     api_app.router.add_route("*", "/sitemap.xml", http_site_sitemap)
     admin_panel.install(api_app, sys.modules[__name__])   # /admin* (admin host only) and /api/panel/* (bots' keys)
+    import panel_shop   # 🛍 the panel's Shop tab (G11): editor, customer preview, bot views
+    panel_shop.install(api_app)
     return api_app
 
 

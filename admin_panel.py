@@ -75,7 +75,7 @@ PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which p
                                     "/api/panel/commands", "/api/panel/chatbot_state")),
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
-           "mark.svg": "image/svg+xml"}
+           "mark.svg": "image/svg+xml", "shop.js": "text/javascript; charset=utf-8"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L
@@ -85,6 +85,29 @@ _TASKS: set = set()
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; "
        "font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+def _url_origin(url: str) -> str:
+    """scheme://host[:port] of a URL, or "" when it isn't an http(s) URL."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if u.scheme not in ("https", "http") or not u.netloc or any(c in u.netloc for c in " ;'\"\\"):
+        return ""
+    return f"{u.scheme}://{u.netloc}".lower()
+
+
+def toolkit_frame_url() -> str:
+    return _env("ADMIN_PANEL_TOOLKIT_URL", "https://medicaltoolkit.app")
+
+
+def _csp() -> str:
+    """CSP plus frame-src: the Shop tab's preview frames the website (S._web_site_url) and the Medical Toolkit (G11)."""
+    frames = [o for o in dict.fromkeys((_url_origin(S._web_site_url() if S is not None else ""),
+                                        _url_origin(toolkit_frame_url()))) if o]
+    return CSP + ("; frame-src " + " ".join(frames) if frames else "")
 
 
 class PanelError(Exception):
@@ -246,11 +269,25 @@ CREATE TABLE IF NOT EXISTS panel_commands (
     audit TEXT                        -- JSON [event, detail] written to admin_audit once the command is over
 );
 CREATE UNIQUE INDEX IF NOT EXISTS panel_commands_idem ON panel_commands (session_id, idem) WHERE idem IS NOT NULL;
+CREATE TABLE IF NOT EXISTS panel_previews (   -- G11: the Shop tab's previews (one-use ticket → read-only pv_ token)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_hash TEXT UNIQUE NOT NULL,  -- SHA-256 of the one-use ticket (60 s, in the frame's #fragment only)
+    token_hash TEXT UNIQUE,            -- SHA-256 of the pv_ token (customer / coworker previews), set when opened
+    mode TEXT NOT NULL,                -- visitor / customer / coworker
+    flavour TEXT NOT NULL,             -- site / app
+    subject INTEGER,                   -- the customer's user id or the coworker id
+    session_id INTEGER NOT NULL,       -- the panel sign-in that made it: the token dies with it
+    pending_json TEXT,                 -- S5 (later): a change to preview
+    ticket_expires REAL NOT NULL,
+    expires_at REAL NOT NULL,          -- the token's end (15 minutes after it was made)
+    opened_at REAL,
+    created_at REAL NOT NULL
+);
 """
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands")
+                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -651,7 +688,7 @@ def _harden(resp):
         del h[k]
     h["Cache-Control"] = "no-store"
     h["Pragma"] = "no-cache"
-    h["Content-Security-Policy"] = CSP
+    h["Content-Security-Policy"] = _csp()
     h["X-Content-Type-Options"] = "nosniff"
     h["Referrer-Policy"] = "no-referrer"
     h["X-Frame-Options"] = "DENY"
@@ -1948,6 +1985,7 @@ def _image_response(data: bytes):
 SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
 CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
 UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
+SHOPTAB_ACTIONS = ("shopedit", "preview")   # G11: the Shop tab's editor writes and the customer preview
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
 MAX_TEXT = 3500
@@ -1958,9 +1996,9 @@ HIDDEN = "•••••• (hidden)"
 
 
 def shop_actions_on() -> set:
-    """The actions switched on: the shop's (part A), the support chatbot's (CHAT_ACTIONS, part B) and @Utdreg_bot's
-    (UTD_ACTIONS, part C), one setting."""
-    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS)
+    """The actions switched on: the shop's (part A), the support chatbot's (CHAT_ACTIONS, part B), @Utdreg_bot's
+    (UTD_ACTIONS, part C) and the Shop tab's (SHOPTAB_ACTIONS, G11), one setting."""
+    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS) | set(SHOPTAB_ACTIONS)
     raw = _env("ADMIN_PANEL_ACTIONS").lower()
     if not raw or raw == "all":
         return every
@@ -2303,8 +2341,12 @@ async def api_shop_customer_chat(request, sess):
         limit = min(max(int(request.query.get("limit", "60")), 1), 200)
     except ValueError:
         limit = 60
-    return _j({"ok": True, "chat": [{"direction": d, "body": (b or "")[:2000], "at": (a or "")[:16].replace("T", " ")}
-                                    for d, b, a in S.db_customer_chat(uid, limit)]})
+    before = _q_id(request, "before") if request.query.get("before") else None   # G11: older lines (paging)
+    audit("chat_view", request, sess, {"channel": "shop", "chat": uid})
+    rows = S.db_customer_chat(uid, limit, before=before, with_ids=True)
+    return _j({"ok": True, "chat": [{"id": i, "direction": d, "body": (b or "")[:2000],
+                                     "at": (a or "")[:16].replace("T", " ")} for i, d, b, a in rows],
+               "more": len(rows) == limit})
 
 
 # S2: tickets and customers' messages on an order (no fresh check: nothing irreversible about money or accounts) -----
