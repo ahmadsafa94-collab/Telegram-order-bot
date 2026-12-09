@@ -29226,8 +29226,9 @@ async def _render_serials_remove_page(query, offset: int):
 
     offset = min(offset, max(0, len(all_codes) - 1))
     page = all_codes[offset:offset + SERIALS_REMOVE_PAGE_SIZE]
+    # The button carries the serial's id, not its code (G12 F2): a long code no longer breaks Telegram's 64-byte limit.
     buttons = [
-        [InlineKeyboardButton(f"{flag} {code}"[:60], callback_data=f"serials_remove_one:{code}:{offset}")]
+        [InlineKeyboardButton(f"{flag} {code}"[:60], callback_data=f"serials_rm:{_serial_id(code)}:{offset}")]
         for dur, code, flag in page
     ]
     nav = []
@@ -29261,15 +29262,52 @@ async def serials_remove_one(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.answer("Not authorized.", show_alert=True)
         return
 
-    _, code, offset_str = query.data.split(":", 2)
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.execute("DELETE FROM serials WHERE code = ?", (code,))
-    conn.commit()
-    conn.close()
-    await query.answer(f"Removed {code}" if cur.rowcount else "Not found")
+    # serials_rm:<id>:<offset> (G12 F2); serials_remove_one:<code>:<offset> on buttons sent before 9 Dec 2026.
+    # Only an available or not-working serial is removed (G12 F1): a used one keeps the code's memory, a pending or
+    # set-aside one belongs to an order.
+    kind, key, offset_str = query.data.split(":", 2)
+    if kind == "serials_rm":
+        serial_id = int(key) if key.isdigit() else 0
+        code = _serial_code(serial_id) or "?"
+        removed = serial_delete_core(serial_id=serial_id)
+    else:
+        code = key
+        removed = serial_delete_core(code=code)
+    if removed:
+        await query.answer(f"Removed {code}")
+    else:
+        status = serial_status_of(code) if code != "?" else None
+        await query.answer(_SERIAL_KEPT_SHORT.get(status, "Not found"))
 
     # Refresh the same page in place
     await _render_serials_remove_page(query, int(offset_str))
+
+
+def _serial_code(serial_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT code FROM serials WHERE id = ?", (serial_id,)).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+# Why a Telegram delete left a serial in place (G12 F1): short (a button's answer) and long (a reply).
+_SERIAL_KEPT_SHORT = {"used": "Not removed: it's already used.", "pending": "Not removed: an order is using it right now.",
+                      "held": "Not removed: it's set aside for an order."}
+_SERIAL_KEPT_LONG = {
+    "used": "it's already used for an order",
+    "pending": "an order is using it right now",
+    "held": "it's set aside for an order (iMD may have used it; ♻️ put it back in 🔑 Serials if it wasn't)",
+}
+
+
+def _serial_remove_text(code: str, removed: bool) -> str:
+    """The reply of /removeserial and of 🗑 Remove → type a code."""
+    if removed:
+        return f"Removed serial {code} from the pool."
+    status = serial_status_of(code)
+    if status in _SERIAL_KEPT_LONG:
+        return f"Serial {code} wasn't removed: {_SERIAL_KEPT_LONG[status]}. Only available or not-working serials can be removed."
+    return f"No serial matching {code} found."
 
 
 async def serials_remove_all_notworking(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -29383,15 +29421,8 @@ async def admin_input_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Added {result['added']} new {label} code(s) (duplicates skipped).\nTotal available now: {result['total']}"
         )
 
-    elif mode == "remove_serial":
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.execute("DELETE FROM serials WHERE code = ?", (text,))
-        conn.commit()
-        removed = cur.rowcount
-        conn.close()
-        await update.message.reply_text(
-            f"Removed serial {text} from the pool." if removed else f"No serial matching {text} found."
-        )
+    elif mode == "remove_serial":   # only an available or not-working serial (G12 F1)
+        await update.message.reply_text(_serial_remove_text(text, serial_delete_core(code=text)))
 
     elif mode == "find_order":
         context.args = [text]
@@ -33021,16 +33052,9 @@ async def remove_serial_command(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     code = context.args[0]
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.execute("DELETE FROM serials WHERE code = ?", (code,))
-    conn.commit()
-    removed = cur.rowcount
-    conn.close()
-
-    if removed:
-        await update.message.reply_text(f"Removed serial {code} from the pool.")
-    else:
-        await update.message.reply_text(f"No serial matching {code} found.")
+    # Only an available or not-working serial (G12 F1): a used one keeps the code's memory (so it can't be added and
+    # given twice), a pending or set-aside one belongs to an order's run.
+    await update.message.reply_text(_serial_remove_text(code, serial_delete_core(code=code)))
 
 
 async def serials_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -35765,7 +35789,7 @@ def main():
     app.add_handler(CallbackQueryHandler(serials_add_menu, pattern=r"^serials_add_menu$"))
     app.add_handler(CallbackQueryHandler(serials_remove_menu, pattern=r"^serials_remove_menu$"))
     app.add_handler(CallbackQueryHandler(serials_remove_list, pattern=r"^serials_remove_list:"))
-    app.add_handler(CallbackQueryHandler(serials_remove_one, pattern=r"^serials_remove_one:"))
+    app.add_handler(CallbackQueryHandler(serials_remove_one, pattern=r"^(?:serials_remove_one|serials_rm):"))
     app.add_handler(CallbackQueryHandler(serials_remove_all_notworking, pattern=r"^serials_remove_allnw$"))
     app.add_handler(CallbackQueryHandler(orders_menu_route, pattern=r"^orders_(recent|pending|find|delivered)$"))
     app.add_handler(CallbackQueryHandler(imd_menu_start, pattern=r"^imd_menu$"))
