@@ -76,7 +76,7 @@ PANEL_KEYS = {   # bot-to-bot keys of the panel (never CATALOG_API_KEY): which p
 }
 _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css; charset=utf-8",
            "mark.svg": "image/svg+xml", "shop.js": "text/javascript; charset=utf-8",
-           "stock.js": "text/javascript; charset=utf-8"}
+           "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L
@@ -1987,6 +1987,7 @@ SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
 CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
 UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
 SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync")   # G11 editor + preview; G12 Stock: serials, reseller sync
+ORDER_ACTIONS = ("orders", "delivered", "sheet")   # G13–G15 Orders tab: Pending, Delivered, 📑 Excel (panel_orders.can())
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
 MAX_TEXT = 3500
@@ -1999,7 +2000,7 @@ HIDDEN = "•••••• (hidden)"
 def shop_actions_on() -> set:
     """The actions switched on: the shop's (part A), the support chatbot's (CHAT_ACTIONS, part B), @Utdreg_bot's
     (UTD_ACTIONS, part C) and the Shop tab's (SHOPTAB_ACTIONS, G11), one setting."""
-    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS) | set(SHOPTAB_ACTIONS)
+    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS) | set(SHOPTAB_ACTIONS) | set(ORDER_ACTIONS)
     raw = _env("ADMIN_PANEL_ACTIONS").lower()
     if not raw or raw == "all":
         return every

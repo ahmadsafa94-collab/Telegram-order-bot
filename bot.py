@@ -25711,6 +25711,7 @@ def build_api_app(application):
     import panel_shop   # 🛍 the panel's Shop tab (G11): editor, customer preview, bot views
     panel_shop.install(api_app)
     import panel_stock  # noqa: F401  📦 the Shop tab's Stock segment (G12): its routes register on import
+    import panel_orders  # noqa: F401  🧾 the Orders tab (G13 Pending): its routes register on import
     return api_app
 
 

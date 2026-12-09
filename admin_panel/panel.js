@@ -1057,7 +1057,9 @@
   var SEGS = [["receipts", "Receipts"], ["pending", "To deliver"], ["tickets", "Tickets"], ["messages", "Messages"], ["chat", "Chatbot"], ["utd", "Utdreg"], ["customers", "Customers"]];
   function setWorkBadge(c) {
     var b = document.getElementById("workBadge"), n = c ? (c.receipts || 0) + (c.pending || 0) + (c.tickets || 0) + (c.messages || 0) + (c.chat || 0) + (c.utd || 0) : 0;
-    if (!b) return; b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
+    if (b) { b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || ""); }
+    var o = document.getElementById("ordersBadge"), p = c ? c.pending || 0 : 0;   // G13: units to deliver
+    if (o) { o.hidden = !p; o.textContent = p > 99 ? "99+" : String(p || ""); }
   }
   function setShopBadge(n) {   // G12: serial pools that are low or empty
     var b = document.getElementById("shopBadge");
@@ -1113,9 +1115,13 @@
     var seg = h("div", { class: "seg wseg", role: "tablist" });
     SEGS.forEach(function (p) {
       var b = h("button", { type: "button", class: w.seg === p[0] ? "on" : "", text: p[1], "data-seg": p[0] });
-      b.addEventListener("click", function () { w.seg = p[0]; w.focus = null; screenWork(); });
+      b.addEventListener("click", function () {
+        if (p[0] === "pending" && MAPanel.tabs.orders) { st.tab = "orders"; screenReady(); return; }   // G13: one pending screen, Orders → Pending
+        w.seg = p[0]; w.focus = null; screenWork();
+      });
       seg.appendChild(b);
     });
+    if (w.seg === "pending" && MAPanel.tabs.orders) w.seg = "receipts";
     var list = h("div", { class: "inbox", id: "workList" }, [h("p", { class: "muted", text: "Loading…" })]);
     show([h("div", { class: "bar" }, [h("h1", { text: "Work" })]), h("div", { class: "ifilters" }, [seg]), box, list]);
     var r = await refreshWorkBadge();
