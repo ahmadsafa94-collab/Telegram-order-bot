@@ -4955,6 +4955,7 @@ def db_add_serials(duration: str, codes: list) -> int:
             pass  # duplicate code, skip
     conn.commit()
     conn.close()
+    _serial_low_kick(duration, refill=added > 0)
     return added
 
 
@@ -4998,6 +4999,7 @@ def db_bulk_insert_serials(duration: str, codes: list) -> int:
     conn.commit()
     after = conn.execute("SELECT COUNT(*) FROM serials").fetchone()[0]
     conn.close()
+    _serial_low_kick(duration, refill=after > before)
     return after - before
 
 
@@ -5061,10 +5063,12 @@ def db_hold_serial(serial_id: int, order_id: int, note: dict = None):
     with it ({kind: register|renew|2y, email, username, fid}), kept until the serial is used or released."""
     conn = sqlite3.connect(DB_PATH)
     conn.execute("UPDATE serials SET status = 'held', used_for_order = ? WHERE id = ?", (order_id, serial_id))
+    row = conn.execute("SELECT duration FROM serials WHERE id = ?", (serial_id,)).fetchone()
     conn.commit()
     conn.close()
     if note:
         db_set_meta(f"imd_hold:{serial_id}", json.dumps(note))
+    _serial_low_kick(row[0] if row else None)
 
 
 def imd_email_locked(order_id) -> list:
@@ -5091,8 +5095,10 @@ def db_release_held_serial(serial_id: int) -> bool:
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute("UPDATE serials SET status = 'available', used_for_order = NULL WHERE id = ? AND status = 'held'",
                        (serial_id,))
+    row = conn.execute("SELECT duration FROM serials WHERE id = ?", (serial_id,)).fetchone()
     conn.commit()
     conn.close()
+    _serial_low_kick(row[0] if row else None)
     return cur.rowcount > 0
 
 
@@ -5125,8 +5131,10 @@ def db_finalize_serial(serial_id: int, order_id: int, success: bool, mark_not_wo
         )
     else:
         conn.execute("UPDATE serials SET status = 'available', used_for_order = NULL WHERE id = ?", (serial_id,))
+    row = conn.execute("SELECT duration FROM serials WHERE id = ?", (serial_id,)).fetchone()
     conn.commit()
     conn.close()
+    _serial_low_kick(row[0] if row else None)   # 📦 the low-stock alert (G12); never breaks a delivery
 
 
 # ------------------------------------------------------------------
@@ -5248,10 +5256,13 @@ def serial_delete_core(serial_id: int = None, code: str = None) -> bool:
     where, arg = ("id = ?", serial_id) if serial_id is not None else ("code = ?", code)
     conn = sqlite3.connect(DB_PATH)
     try:
+        row = conn.execute(f"SELECT duration FROM serials WHERE {where}", (arg,)).fetchone()
         cur = conn.execute(f"DELETE FROM serials WHERE {where} AND status IN ('available', 'not_working')", (arg,))
         conn.commit()
     finally:
         conn.close()
+    if cur.rowcount and row:
+        _serial_low_kick(row[0])
     return cur.rowcount > 0
 
 
@@ -5266,6 +5277,8 @@ def serial_clear_not_working_core(pool: str = None) -> int:
         conn.commit()
     finally:
         conn.close()
+    for p in ([pool] if pool else list(SERIAL_POOL_LABELS)):
+        _serial_low_kick(p)
     return cur.rowcount
 
 
@@ -5275,9 +5288,12 @@ def serial_restore_core(serial_id: int) -> bool:
     try:
         cur = conn.execute("UPDATE serials SET status = 'available', used_for_order = NULL "
                            "WHERE id = ? AND status = 'not_working'", (serial_id,))
+        row = conn.execute("SELECT duration FROM serials WHERE id = ?", (serial_id,)).fetchone()
         conn.commit()
     finally:
         conn.close()
+    if cur.rowcount and row:
+        _serial_low_kick(row[0])
     return cur.rowcount > 0
 
 
@@ -5322,6 +5338,107 @@ def serial_level(left: int, threshold: int) -> str:
     if threshold > 0 and left <= threshold:
         return "low"
     return "ok"
+
+
+# 📦 Low-stock alerts (G12): when a pool's level worsens (ok → low → empty) the owner gets one Telegram message, at most
+# one per level every 6 hours (adding serials re-arms it). Sent from a task of its own, so it is an Inbox item even when
+# the owner's own tap caused the delivery. The state lives in app_meta serial_low_state:<pool>.
+SERIAL_LOW_REPEAT = 6 * 3600
+_SERIAL_LOW_RANK = {"ok": 0, "low": 1, "empty": 2}
+_SERIAL_LOW_BOT: dict = {}      # {"bot": the shop's bot}, set in post_init
+_SERIAL_LOW_QUEUE: list = []    # texts checked with no event loop running: sent on the next kick
+_SERIAL_LOW_TASKS: set = set()
+
+
+def serial_low_set_threshold(pool: str, n: int) -> None:
+    db_set_meta(f"serial_low_at:{pool}", str(int(n)))
+
+
+def _serial_low_state(pool: str) -> dict:
+    try:
+        st = json.loads(db_get_meta(f"serial_low_state:{pool}") or "{}")
+    except (TypeError, ValueError):
+        st = {}
+    st = st if isinstance(st, dict) else {}
+    if st.get("level") not in _SERIAL_LOW_RANK:
+        st["level"] = "ok"
+    if not isinstance(st.get("alerted"), dict):
+        st["alerted"] = {}
+    return st
+
+
+def serial_low_check(pool: str, refill: bool = False):
+    """Records the pool's level; returns the alert text when it just got worse, there is a threshold (> 0) and that level
+    wasn't alerted in the last SERIAL_LOW_REPEAT seconds; None otherwise. refill: serials were just added (re-arms)."""
+    if pool not in SERIAL_POOL_LABELS:
+        return None
+    left, t = db_count_serials(pool), serial_low_threshold(pool)
+    level = serial_level(left, t)
+    st = _serial_low_state(pool)
+    if refill:
+        st["alerted"] = {}
+    text, now = None, time.time()
+    if _SERIAL_LOW_RANK[level] > _SERIAL_LOW_RANK[st["level"]] and t > 0:
+        try:
+            last = float(st["alerted"].get(level) or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if now - last >= SERIAL_LOW_REPEAT:
+            st["alerted"][level] = now
+            label = SERIAL_POOL_LABELS[pool]
+            head = f"📦 Stock low: {label} has {left} left" if level == "low" else f"📦 Stock empty: {label} has none left"
+            text = (f"{head} (alert at {t}). Add serials in 🔑 Serials → ➕ Add Serials, or in the panel: Shop → Stock.")
+    st["level"] = level
+    db_set_meta(f"serial_low_state:{pool}", json.dumps(st))
+    return text
+
+
+def serial_low_summary() -> list:
+    """The pools that are low or empty now: [{pool, label, left, level}] (the panel's badge and dashboard line)."""
+    out = []
+    for pool, label in SERIAL_POOL_LABELS.items():
+        left = db_count_serials(pool)
+        level = serial_level(left, serial_low_threshold(pool))
+        if level != "ok":
+            out.append({"pool": pool, "label": label, "left": left, "level": level})
+    return out
+
+
+async def _serial_low_send(text: str) -> None:
+    bot = _SERIAL_LOW_BOT.get("bot") or _WEB_BOT.get("bot")
+    if bot is None or not ADMIN_CHAT_ID:
+        logger.warning("Stock alert not sent: no bot yet")
+        return
+    try:
+        await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text)
+    except Exception as e:
+        logger.warning("Stock alert not sent (%s)", type(e).__name__)
+
+
+def _serial_low_kick(pool, refill: bool = False) -> None:
+    """After a pool changed: check its level and send the alert in a new task. Never raises (a delivery goes on)."""
+    try:
+        text = serial_low_check(pool, refill=refill) if pool in SERIAL_POOL_LABELS else None
+        if text:
+            _SERIAL_LOW_QUEUE.append(text)
+        if not _SERIAL_LOW_QUEUE:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return   # no loop (a script, a test): queued for the next kick
+        while _SERIAL_LOW_QUEUE:
+            task = loop.create_task(_serial_low_send(_SERIAL_LOW_QUEUE.pop(0)))
+            _SERIAL_LOW_TASKS.add(task)
+            task.add_done_callback(_SERIAL_LOW_TASKS.discard)
+    except Exception:
+        logger.exception("Stock alert check failed")
+
+
+def serial_low_check_all() -> None:
+    """At start (post_init): every pool checked once (a level that got worse while the bot was down is alerted)."""
+    for pool in SERIAL_POOL_LABELS:
+        _serial_low_kick(pool)
 
 
 def serial_pool_items() -> dict:
@@ -35652,6 +35769,8 @@ def main():
         """The Shop opens from the menu button configured in BotFather, so the bot
         must not touch the menu button here (it used to reset it)."""
         await hold_interrupted_serials(application)
+        _SERIAL_LOW_BOT["bot"] = application.bot   # 📦 low-stock alerts (G12)
+        serial_low_check_all()
         await start_api_server(application)
         await send_repo_avatar(application)
 

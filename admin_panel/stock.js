@@ -227,6 +227,23 @@
       function () { code.textContent = row.tail; }, box));
   };
 
+  // --- S4: the low-stock alert threshold ------------------------------------------------------------------------------
+  P.stockThreshold = function (line, p, d, box) {
+    if (!d.can.stock) return;
+    var inp = h("input", { type: "text", inputmode: "numeric", value: String(p.threshold), maxlength: "3", autocomplete: "off", "aria-label": "Alert at" });
+    var b = h("button", { class: "btn line small", type: "button", text: "Change" });
+    b.addEventListener("click", function () {
+      var t = inp.value.trim();
+      if (!/^\d{1,3}$/.test(t) || Number(t) > 500) { setMsg(box, "err", "Enter a whole number from 0 to 500 (0 = no alert)."); inp.focus(); return; }
+      var n = Number(t);
+      if (n === p.threshold) { setMsg(box, "warn", "That's the alert already."); return; }
+      ui().review({ title: "Low-stock alert", what: p.label, before: p.threshold ? "at ≤ " + p.threshold : "off", after: n ? "at ≤ " + n : "off",
+        route: "shop/stock/threshold", body: { pool: p.pool, n: n, expect: p.threshold },
+        notes: ["You get one Telegram message when it gets low, and one when it's empty (at most once every 6 hours each; adding serials re-arms it)."] });
+    });
+    line.appendChild(inp); line.appendChild(b);
+  };
+
   P.shopStock = stock;
   P.stockState = T;
 })();

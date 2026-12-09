@@ -276,3 +276,33 @@ async def api_stock_reveal(request, sess):
     ap.audit("stock_reveal", request, sess, {"id": sid, "pool": info["pool"], "status": info["status"],
                                              "order": info["order"]})
     return _j({"ok": True, "code": code})
+
+
+# --- S4: the low-stock alert threshold --------------------------------------------------------------------------------
+
+@route("shop/stock/threshold", "POST")
+async def api_stock_threshold(request, sess):
+    """{pool, n, expect, idem}: alert when n or fewer are left (0 = no low alert); expect = the threshold the page showed.
+    The answer's undo is the inverse change."""
+    data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    pool, n, expect = data.get("pool"), data.get("n"), data.get("expect")
+    if not isinstance(pool, str) or pool not in s.SERIAL_POOL_LABELS:
+        _ps()._bad(data, "Unknown pool.")
+    if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 500:
+        _ps()._bad(data, "Enter a whole number from 0 to 500 (0 = no alert).")
+    if isinstance(expect, bool) or not isinstance(expect, int):
+        _ps()._bad(data, "Invalid request.")
+    async with _ps()._EDIT_LOCK:
+        cur = s.serial_low_threshold(pool)
+        if cur != expect:
+            return _changed(data)
+        s.serial_low_set_threshold(pool, n)
+        s._serial_low_kick(pool)
+    ap.audit("stock_threshold", request, sess, {"pool": pool, "from": cur, "to": n})
+    _ps()._note(request, f"🖥 From the panel: low-stock alert of {_label(pool)}: {cur or 'off'} → {n or 'off'}")
+    undo = {"route": "shop/stock/threshold", "body": {"pool": pool, "n": cur, "expect": n}}
+    return ap._done(data, {"ok": True, "pools": pools_payload(), "undo": undo,
+                           "note": f"{_label(pool)}: " + (f"alert at {n} or fewer left." if n else "no low-stock alert.")})
