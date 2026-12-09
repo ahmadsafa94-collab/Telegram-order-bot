@@ -3,7 +3,10 @@ delivery, grouped per order, with the Mini App's Pending Orders buttons: 📤 De
 in chat, 🔁 Retry automatic registration (iMD), 🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription,
 🤖 Send to @Utdreg_bot, 📝 Note and 🗑 Delete order. Delivered (G14) — every delivered subscription with the Mini App's
 Delivered buttons: 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer, 🔁 Register again and the 🔒 iMD
-serial (admin_panel's shop/delivery/imd_serial). 📑 Excel (G15) comes later.
+serial (admin_panel's shop/delivery/imd_serial). 📑 Excel (G15) — the delivered-subscriptions Google Sheet: rows (search,
+deleted rows red), ✏️ edit / ➕ add a row, ➕ add to delivered subscriptions + ↩️ undo, 🔁 register again from a row, 📌 write
+🔁 order #X here, 📥 the .xlsx to the Telegram chat (the only thing that asks for the sheet password: the panel's fresh
+check stands in for it everywhere else).
 
 Routes are panel routes (admin_panel.route: the admin host, a full sign-in, Origin + CSRF on POSTs). Every write calls the
 same bot.py function the Mini App calls ("Orders cores", MAP B7), in-process: it works while 🔒 Telegram admin is locked
@@ -11,7 +14,8 @@ same bot.py function the Mini App calls ("Orders cores", MAP B7), in-process: it
 👁 Show keep `deliver` (admin_panel's shop/unit/deliver, shop/unit/reveal).
 
 Secrecy: the lists mask passwords, serials and codes (ap._mask_fields, ap._masked_info); the full details / delivered
-text leave the server only through a logged reveal (shop/unit/reveal, shop/orders/unit/details, shop/delivery/reveal). Audit rows, logs and the idem cache never carry customers'
+text leave the server only through a logged reveal (shop/unit/reveal, shop/orders/unit/details, shop/delivery/reveal,
+shop/sheet/rows, shop/sheet/import/preview, shop/sheet/rereg/form). Audit rows, logs and the idem cache never carry customers'
 details, delivery texts, serials, notes or reasons (lengths only): each answer that is cached is built from a whitelist.
 """
 
@@ -38,7 +42,7 @@ def S():
 
 
 def can() -> dict:
-    """What Orders may do now (ADMIN_PANEL_ACTIONS): orders = Pending's buttons, delivered / sheet = G14 / G15 (later),
+    """What Orders may do now (ADMIN_PANEL_ACTIONS): orders = Pending's buttons, delivered / sheet = G14 / G15,
     deliver = 📤 Deliver, 👁 Show (as in Work). Not part of ap._can()."""
     on = ap.shop_actions_on()
     return {"orders": "orders" in on, "delivered": "delivered" in on, "sheet": "sheet" in on, "deliver": "deliver" in on}
@@ -607,3 +611,379 @@ async def api_delivered_rereg(request, sess):
         payload = {**payload, "note": f"🔁 Registering again · {payload.get('name')} · Order #{payload.get('order_id')}"
                                       + (" · delivered" if payload.get("state") == "delivered" else " · in Pending")}
     return _finish(request, sess, data, "rereg_create", detail, status, payload, keep=("note", "order_id", "state"))
+
+
+# === 📑 Excel (G15) =======================================================================================================
+# The delivered-subscriptions Google Sheet (delivered_sheet.py) as the Mini App's 📑 Excel shows it, through the same core
+# (bot.admin_sheet_core, admin_replacement_core / admin_replacement_retarget_core with sheet_authed=True). Switch `sheet`.
+# The panel's fresh check (≤ 15 min) replaces the sheet password for reading and editing; the rows come in full (the
+# forms send the row "as shown" back for the cores' compare), so every answer carrying cells is a logged reveal and none
+# is cached. Only 📥 .xlsx asks the sheet password (the file is locked with it); it is never logged, audited, cached or
+# echoed. Audit details: tab, row number, counts, column letters, ids — never a cell, a username, a password, an email.
+
+TAB_KEYS = ("main", "imd")
+SHEET_FAILED = "Something went wrong with the sheet — check it (and the customer's subscriptions) before trying again."
+
+
+def _tab(data: dict) -> str:
+    t = data.get("tab")
+    if t not in TAB_KEYS:
+        _bad(data)
+    return t
+
+
+def _cells(data: dict, v, exact: bool = False) -> list:
+    """A row's cells from the page: a list of at most 13 strings (13 exactly for an edit / `expect`)."""
+    s = S()
+    if not isinstance(v, list) or len(v) > len(s.dsheet.HEADER) or (exact and len(v) != len(s.dsheet.HEADER)) \
+            or not all(isinstance(c, str) and len(c) <= 2000 for c in v):
+        _bad(data)
+    return v
+
+
+def _row_n(data: dict) -> int:
+    n = data.get("n")
+    if isinstance(n, bool) or not isinstance(n, int) or not 2 <= n < 10 ** 6:
+        _bad(data)
+    return n
+
+
+def _sheet_on() -> None:
+    _switch("sheet")
+
+
+def _scrub_names(text) -> str:
+    """A core's refusal for the idem cache / audit: no @username, no customer label in brackets."""
+    t = str(text or "")
+    if t.startswith("Already added for this customer"):
+        return "Already added for this customer."
+    return re.sub(r"@[A-Za-z0-9_]{2,40}", "@…", t)[:500]
+
+
+def _sheet_finish(request, sess, data: dict, event: str, detail: dict, status: int, payload: dict, ok_out: dict):
+    """The answer of a 📑 write. 200 → audited, `ok_out` (whitelisted) cached; 404 / 409 → refused and cached (names
+    scrubbed); 400 / 503 (nothing done) → the idem is freed; another 5xx may come after something was written → cached
+    with a fixed text, never the exception."""
+    if status == 200:
+        ap.audit(event, request, sess, detail)
+        return ap._done(data, {"ok": True, **ok_out})
+    if status >= 500 and status != 503:
+        ap.audit(event, request, sess, {**detail, "result": status}, "refused")
+        return ap._done(data, {"ok": False, "error": SHEET_FAILED, "code": "failed"}, 502)
+    return _finish(request, sess, data, event, detail, status, {"error": _scrub_names(payload.get("error"))})
+
+
+async def _deleted_now(data: dict, key: str, n: int):
+    """Column N of row n as the sheet has it now ('' = not deleted; None = no such row). A Google failure here means
+    nothing was written yet: 502, the idem freed."""
+    s = S()
+    if not s.dsheet.configured():
+        ap._idem_drop(data)
+        raise PanelError(503, s.dsheet.not_configured_reason(), "failed")
+    try:
+        rows = await s.dsheet.read_tab(s.dsheet.IMD_TAB if key == "imd" else s.dsheet.MAIN_TAB, wide=True)
+    except Exception:
+        logger.exception("panel: the sheet couldn't be read")
+        ap._idem_drop(data)
+        raise PanelError(502, "Couldn't reach the Google Sheet. Try again in a minute.", "failed")
+    if n > len(rows):
+        return None
+    return s.dsheet.deleted_text(rows[n - 1])
+
+
+def _frozen(request, sess, data, event, detail, n):
+    """🗑 A row marked DELETED in column N is frozen: not added to anyone's subscriptions, not registered again, not
+    written over by 📌 (restore the subscription first). Refused 409 changed, cached."""
+    return _finish(request, sess, data, event, detail, 409, {"error": (
+        f"Row {n} is marked 🗑 DELETED in the sheet (column N): restore that subscription first. Search again.")})
+
+
+@route("shop/sheet/state", "GET")
+async def api_sheet_state(request, sess):
+    """📑 Whether the sheet is connected (why not), rows waiting in the outbox, whether a sheet password is set (only the
+    .xlsx needs it), can, locked. No rows."""
+    s = S()
+    on = s.dsheet.configured()
+    try:
+        waiting = s.dsheet.pending_count(s.DB_PATH)
+    except Exception:
+        waiting = 0
+    return _j({"ok": True, "connected": on, "why": "" if on else s.dsheet.not_configured_reason(), "waiting": waiting,
+               "password_set": bool(s.db_get_meta("delivered_sheet_password")), "can": can(), "locked": ap.tg_admin_locked()})
+
+
+def _sheet_read(request, sess, bucket: str) -> None:
+    """A read that returns cells: switch `sheet`, a fresh check, 60 a minute (searches are typed); audited by the caller
+    as a reveal; never cached."""
+    _sheet_on()
+    ap._need_stepup(sess, ap.SHOP_STEPUP_SECONDS)
+    if not S()._web_rate(f"apanel:{bucket}:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+
+
+@route("shop/sheet/rows", "POST")
+async def api_sheet_rows(request, sess):
+    """{tab: main|imd, q}: the tab's rows, newest 300 first, in full (bot.admin_sheet_core "rows": cells A–M, `deleted`
+    = column N, what was added to customers' subscriptions from each row, the orphaned imports, the 🔁 registrations
+    waiting for their row). A logged reveal (`shop_reveal {what: sheet_rows, tab, rows, q_len}`: never the search text):
+    every search is audited, so no unaudited call can probe what the cells hold. POST so the search is never in a URL."""
+    _sheet_read(request, sess, "sheetrows")
+    data = await ap._body(request)
+    tab, q = data.get("tab"), data.get("q", "")
+    if tab not in TAB_KEYS or not isinstance(q, str) or len(q) > 100:
+        raise PanelError(400, "Invalid request.", "bad_request")
+    status, payload = await S().admin_sheet_core(_app(request), "rows", {"tab": tab, "q": q})
+    if status != 200:
+        if status == 503:
+            return _refused(503, payload)
+        return _j({"ok": False, "error": "Couldn't reach the Google Sheet. Try again in a minute.", "code": "failed"}, 502)
+    users = {x["delivery_id"]: x["user_id"] for lst in S().db_sheet_imports().values() for x in lst}
+    for r in payload["rows"]:
+        for x in r["imported"]:
+            x["user_id"] = users.get(x["delivery_id"])
+    for x in payload["orphans"]:
+        x["user_id"] = users.get(x["delivery_id"])
+    ap.audit("shop_reveal", request, sess, {"what": "sheet_rows", "tab": tab, "rows": len(payload["rows"]),
+                                            "q_len": len(q.strip())})
+    return _j({**payload, "tab_key": tab, "can": can()})
+
+
+@route("shop/sheet/add", "POST")
+async def api_sheet_add(request, sess):
+    """{tab, cells: [A…M], idem}: ➕ a row at the bottom of the tab (bot.admin_sheet_core "add"; E worked out from B + D
+    when empty). Audit `sheet_add {tab, n}`; the cells are never cached or audited."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    tab = _tab(data)
+    cells = _cells(data, data.get("cells"))
+    status, payload = await S().admin_sheet_core(_app(request), "add", {"tab": tab, "cells": cells})
+    n = payload.get("n") if status == 200 else None
+    return _sheet_finish(request, sess, data, "sheet_add", {"tab": tab, "n": n}, status, payload,
+                         {"n": n, "note": f"✅ Added as row {n}." if n else "✅ Added to the sheet."})
+
+
+@route("shop/sheet/edit", "POST")
+async def api_sheet_edit(request, sess):
+    """{tab, n, cells: [A…M], expect: the row as shown, deleted: whether it was shown 🗑 DELETED, idem}: ✏️ only the
+    changed cells are written (bot.admin_sheet_core "edit": 409 when the row in the sheet isn't `expect` any more;
+    the imports' sheet_ref follow). Also 409 when column N changed since (deleted ↔ not). Audit `sheet_edit {tab, n,
+    cols: [letters]}`."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    tab, n = _tab(data), _row_n(data)
+    cells, expect = _cells(data, data.get("cells"), exact=True), _cells(data, data.get("expect"))
+    shown = data.get("deleted")
+    if not isinstance(shown, bool):
+        _bad(data)
+    detail = {"tab": tab, "n": n, "cols": []}
+    now = await _deleted_now(data, tab, n)
+    if now is not None and bool(now) != shown:
+        return _finish(request, sess, data, "sheet_edit", detail, 409, {"error": (
+            f"Not saved: row {n} was {'marked 🗑 DELETED' if now else 'restored'} in the sheet since you opened it. Search again.")})
+    status, payload = await S().admin_sheet_core(_app(request), "edit", {"tab": tab, "n": n, "cells": cells, "expect": expect})
+    changed = [c for c in payload.get("changed") or [] if isinstance(c, str) and len(c) == 1] if status == 200 else []
+    detail["cols"] = changed
+    return _sheet_finish(request, sess, data, "sheet_edit", detail, status, payload, {
+        "n": n, "changed": changed, "note": (f"✅ Row {n} saved (column{'s' if len(changed) > 1 else ''} {', '.join(changed)})."
+                                             if changed else "Nothing changed.")})
+
+
+@route("shop/sheet/import/preview", "POST")
+async def api_sheet_import_preview(request, sess):
+    """{tab, n, expect, customer?, item_id?}: ➕ Add to delivered subscriptions' form (bot.admin_sheet_core
+    "import_preview": the customer resolved, the product, the message prefilled from the row). A logged reveal
+    (`shop_reveal {what: sheet_import, tab, n}`); never cached."""
+    _sheet_read(request, sess, "sheetprev")
+    data = await ap._body(request)
+    tab, n = data.get("tab"), data.get("n")
+    if tab not in TAB_KEYS or isinstance(n, bool) or not isinstance(n, int) or not 2 <= n < 10 ** 6 \
+            or not isinstance(data.get("expect"), list) or len(data["expect"]) > 13 \
+            or not all(isinstance(c, str) and len(c) <= 2000 for c in data["expect"]) \
+            or not (data.get("customer") is None or (isinstance(data["customer"], str) and len(data["customer"]) <= 100)) \
+            or not (data.get("item_id") is None or (isinstance(data["item_id"], str) and len(data["item_id"]) <= 300)):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    body = {"tab": tab, "n": n, "expect": data["expect"]}
+    for k in ("customer", "item_id"):
+        if data.get(k) is not None:
+            body[k] = data[k]
+    try:
+        status, payload = await S().admin_sheet_core(_app(request), "import_preview", body)
+    except Exception:
+        logger.exception("panel: sheet import preview failed")
+        status, payload = 502, {}
+    if status != 200:
+        if status >= 500 and status != 503:
+            return _j({"ok": False, "error": "Couldn't reach the Google Sheet. Try again in a minute.", "code": "failed"}, 502)
+        return _refused(status, payload)
+    ap.audit("shop_reveal", request, sess, {"what": "sheet_import", "tab": tab, "n": n})
+    return _j(payload)
+
+
+@route("shop/sheet/import", "POST")
+async def api_sheet_import(request, sess):
+    """{tab, n, expect, customer, item_id, text, notify, idem}: ➕ the row as a delivered subscription of that customer
+    (bot.admin_sheet_core "import": only a deliveries row; 409 when the row changed or was already added for them;
+    notify must be true / false). Refused (409) on a 🗑 DELETED row. Audit `sheet_import {tab, n, delivery, user, item,
+    notify, text_len}`; the answer names no one (cached)."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    tab, n = _tab(data), _row_n(data)
+    expect = _cells(data, data.get("expect"))
+    who, item, text, notify = data.get("customer"), data.get("item_id"), data.get("text"), data.get("notify")
+    if not isinstance(who, str) or len(who) > 100 or not isinstance(item, str) or len(item) > 300 \
+            or not isinstance(text, str) or len(text) > 3500 or not isinstance(notify, bool):
+        _bad(data)
+    detail = {"tab": tab, "n": n, "delivery": None, "user": None, "item": item[:120], "notify": notify,
+              "text_len": len(text.strip())}
+    if await _deleted_now(data, tab, n):
+        return _frozen(request, sess, data, "sheet_import", detail, n)
+    status, payload = await S().admin_sheet_core(_app(request), "import", {
+        "tab": tab, "n": n, "expect": expect, "customer": who, "item_id": item, "text": text, "notify": notify})
+    note = ""
+    if status == 200:
+        did = payload.get("delivery_id")
+        d = _delivery(did) if isinstance(did, int) else None
+        detail.update(delivery=did, user=d[1] if d else None)
+        label = str(payload.get("customer") or "")
+        note = str(payload.get("note") or "")
+        note = note.replace(f"{label}'s", "the customer's") if label else note
+        note = _scrub_names(note)
+    return _sheet_finish(request, sess, data, "sheet_import", detail, status, payload,
+                         {"delivery_id": payload.get("delivery_id"), "note": "✅ " + note})
+
+
+@route("shop/sheet/unimport", "POST")
+async def api_sheet_unimport(request, sess):
+    """{delivery_id, idem}: ↩️ Undo an add (bot.admin_sheet_core "unimport": only a subscription added from the sheet;
+    404 when it isn't one or is gone already). The sheet row stays. Audit `sheet_unimport {delivery}`."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    did = _did(data)
+    status, payload = await S().admin_sheet_core(_app(request), "unimport", {"delivery_id": did})
+    return _sheet_finish(request, sess, data, "sheet_unimport", {"delivery": did}, status, payload,
+                         {"note": "↩️ Removed from their subscriptions. The sheet row stays as it is."})
+
+
+def _sheet_target(data: dict) -> dict:
+    return {"sheet": {"tab": data["tab"], "n": data["n"], "expect": data["expect"]}}
+
+
+@route("shop/sheet/rereg/form", "POST")
+async def api_sheet_rereg_form(request, sess):
+    """{tab, n, expect}: 🔁 Register again's form for a row (bot.admin_replacement_core, action form, sheet_authed: the
+    fresh check stands in for the sheet password). A reveal (`shop_reveal {what: rereg_form, tab, n}`; fresh check,
+    30 per 5 minutes); never cached."""
+    _sheet_on()
+    ap._reveal_allowed(request, sess)
+    data = await ap._body(request)
+    tab, n = data.get("tab"), data.get("n")
+    if tab not in TAB_KEYS or isinstance(n, bool) or not isinstance(n, int) or not 2 <= n < 10 ** 6 \
+            or not isinstance(data.get("expect"), list) or len(data["expect"]) > 13 \
+            or not all(isinstance(c, str) and len(c) <= 2000 for c in data["expect"]):
+        raise PanelError(400, "Invalid request.", "bad_request")
+    status, payload = await S().admin_replacement_core(_app(request), {"action": "form", "replaces": _sheet_target(data)},
+                                                       sheet_authed=True)
+    if status != 200:
+        if status >= 500 and status != 503:
+            return _j({"ok": False, "error": "Couldn't reach the Google Sheet. Try again in a minute.", "code": "failed"}, 502)
+        return _refused(status, payload)
+    ap.audit("shop_reveal", request, sess, {"what": "rereg_form", "tab": tab, "n": n})
+    products = [{**{k: p.get(k) for k in ("id", "name", "details", "addon")}, "kind": _kind(p.get("id"))}
+                for p in payload.get("products") or []]
+    return _j({"ok": True, "replace": payload.get("replace"), "products": products, "forms": _forms()})
+
+
+@route("shop/sheet/rereg", "POST")
+async def api_sheet_rereg(request, sess):
+    """{tab, n, expect, item_id, details, dates: keep|fresh, notify, idem}: 🔁 Register again from a row — the carrier
+    order that overwrites the row once delivered (bot.admin_replacement_core, sheet_authed). Refused (409) on a 🗑
+    DELETED row. Audit `rereg_create {tab, n, carrier, item, dates, notify}`; the details never cached or audited."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    tab, n = _tab(data), _row_n(data)
+    _cells(data, data.get("expect"))
+    item, dates, notify, details = data.get("item_id"), data.get("dates", "keep"), data.get("notify"), data.get("details")
+    if not isinstance(item, str) or len(item) > 120 or dates not in ("keep", "fresh") or not isinstance(notify, bool) \
+            or not (details is None or isinstance(details, dict)) or len(json.dumps(details)) > 4000:
+        _bad(data)
+    detail = {"tab": tab, "n": n, "carrier": None, "item": item, "dates": dates, "notify": notify}
+    if await _deleted_now(data, tab, n):
+        return _frozen(request, sess, data, "rereg_create", detail, n)
+    status, payload = await S().admin_replacement_core(_app(request), {
+        "replaces": _sheet_target(data), "item_id": item, "details": details, "dates": dates, "notify": notify},
+        sheet_authed=True)
+    if status == 200:
+        detail["carrier"] = payload.get("order_id")
+    note = (f"🔁 Registering again · {payload.get('name')} · Order #{payload.get('order_id')}"
+            + (" · delivered" if payload.get("state") == "delivered" else " · in Pending")) if status == 200 else ""
+    return _sheet_finish(request, sess, data, "rereg_create", detail, status, payload,
+                         {"note": note, "order_id": payload.get("order_id"), "state": payload.get("state")})
+
+
+@route("shop/sheet/retarget", "POST")
+async def api_sheet_retarget(request, sess):
+    """{rep, tab, n, expect, idem}: 📌 Write 🔁 order #X here — a registration again whose row changed is written into the
+    row picked now (bot.admin_replacement_retarget_core, sheet_authed; taken once: a second ⇒ 404). Refused (409) on a
+    🗑 DELETED row. Audit `rereg_retarget {rep, tab, n}`."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        return replay
+    rep = data.get("rep")
+    if isinstance(rep, bool) or not isinstance(rep, int) or not 0 < rep < 2 ** 62:
+        _bad(data)
+    tab, n = _tab(data), _row_n(data)
+    _cells(data, data.get("expect"))
+    detail = {"rep": rep, "tab": tab, "n": n}
+    if await _deleted_now(data, tab, n):
+        return _frozen(request, sess, data, "rereg_retarget", detail, n)
+    try:
+        status, payload = await S().admin_replacement_retarget_core({"rep": rep, **_sheet_target(data)}, sheet_authed=True)
+    except Exception:
+        logger.exception("panel: 📌 retarget failed")
+        status, payload = 502, {}
+    return _sheet_finish(request, sess, data, "rereg_retarget", detail, status, payload,
+                         {"note": f"📌 Queued for row {n}: the new account is written there."})
+
+
+@route("shop/sheet/file", "POST")
+async def api_sheet_file(request, sess):
+    """{password, idem}: 📥 the sheet as an .xlsx locked with the sheet password, sent to the owner's Telegram chat
+    (bot.admin_sheet_core "file"; never downloaded here). The one 📑 action that asks the sheet password: checked with
+    bot._sheet_password_ok (the Mini App's 5 wrong per 10 minutes, shared); 3 files per 10 minutes. A wrong password ⇒
+    403 and the idem freed. The password is never logged, audited, cached or echoed. Audit `sheet_file {result}`."""
+    data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
+    if replay is not None:
+        data.pop("password", None)
+        return replay
+    s = S()
+    password = data.pop("password", None)
+    if not isinstance(password, str) or not password or len(password) > 200:
+        _bad(data, "Type the sheet password.")
+    if not s.db_get_meta("delivered_sheet_password"):
+        ap._idem_drop(data)
+        raise PanelError(409, "Set the sheet password in the Mini App first (📑 Excel sheet).", "nopassword")
+    if not s._web_rate(f"apanel:sheetfile:{sess['id']}", 3, 600):
+        ap._idem_drop(data)
+        raise PanelError(429, "At most 3 files in 10 minutes. Wait a few minutes.", "rate")
+    ok, why = s._sheet_password_ok(password)
+    if not ok:
+        ap.audit("sheet_file", request, sess, {"result": "locked" if why.startswith("Too many") else "wrong_password"}, "refused")
+        ap._idem_drop(data)
+        raise PanelError(403, why if why.startswith("Too many") else "Wrong sheet password.", "password")
+    status, payload = await s.admin_sheet_core(_app(request), "file", {}, password=password)
+    password = None
+    result = "sent" if status == 200 else "failed"
+    if status == 200:
+        ap.audit("sheet_file", request, sess, {"result": result})
+        return ap._done(data, {"ok": True, "note": "📥 Sent to your Telegram chat. It opens with the sheet password."})
+    ap.audit("sheet_file", request, sess, {"result": result, "status": status}, "refused")
+    if status == 503:
+        ap._idem_drop(data)
+        return _j({"ok": False, "error": str(payload.get("error") or "The sheet isn't connected."), "code": "failed"}, 503)
+    return ap._done(data, {"ok": False, "error": "Couldn't send the file — check your Telegram chat before trying again.",
+                           "code": "failed"}, 502)

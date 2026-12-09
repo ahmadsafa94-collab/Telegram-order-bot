@@ -23022,7 +23022,7 @@ async def create_replacement_order(app, target: dict, item_id: str, details, dat
         db_set_unit_addons(fid, [{"id": a, "sent": True} for a in target["addons"] if a in MENU])
     db_update_status(order_id, "paid")
     logger.info("🔁 Register again: carrier #%s for %s (%s, dates %s, notify %s)", order_id,
-                f"order #{orig}" if orig else target["customer"], item_id, dates, bool(notify))
+                f"order #{orig}" if orig else f"sheet row {target.get('sheet_row')}", item_id, dates, bool(notify))
     await start_order_fulfilment(_HttpContext(app, ADMIN_CHAT_ID), order_id, ADMIN_ORDER_USER_ID, {item_id: 1})
     state = (db_get_fulfilment(fid) or (None,) * 6)[5]
     return {"order_id": order_id, "fulfilment_id": fid, "state": state, "name": fid_title(fid, item_id),

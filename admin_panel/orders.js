@@ -3,7 +3,8 @@
    🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription, 🤖 Send to @Utdreg_bot, 📝 Note, 🗑 Delete order).
    Delivered (G14): every delivered subscription (text masked; opening a card loads it through the logged
    shop/delivery/reveal, dropped after 60 s) with 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer,
-   🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox). 📑 Excel (G15) comes later.
+   🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox). 📑 Excel (G15): sheet.js (MAPanel.ordersSheet), which
+   uses this file's helpers through MAPanel.ordersUi.
    Uses panel.js's helpers (window.MAPanel) and shop.js's sheet
    (MAPanel.shopUi.overlay). Everything from the server goes in with textContent / .value / DOM nodes, never as HTML. */
 (function () {
@@ -12,7 +13,7 @@
   if (!P) return;
   var h = P.h, api = P.api, msg = P.msg, setMsg = P.setMsg, busy = P.busy, kv = P.kv;
   var O = { seg: "pending", flash: null, d: null, dq: "", dl: [], dseq: 0 };
-  var SEGS = [["pending", "Pending"], ["delivered", "Delivered"]];   // 📑 Excel (G15) joins here
+  var SEGS = [["pending", "Pending"], ["delivered", "Delivered"], ["sheet", "📑 Excel"]];
   P.tabs.orders = screenOrders;
 
   function live() { return P.st.tab === "orders"; }
@@ -32,6 +33,7 @@
     var box = h("div", { id: "ordersMsg" }), body = h("div", { id: "ordersBody", class: "inbox" }, [h("p", { class: "muted", text: "Loading…" })]);
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Orders" }), seg]), box, body]);
     if (O.flash) { setMsg(box, O.flash[0], O.flash[1]); O.flash = null; }
+    if (O.seg === "sheet") return P.ordersSheet ? P.ordersSheet(body, box) : null;   // sheet.js (G15)
     return O.seg === "delivered" ? delivered(body, box) : pending(body, box);
   }
 
@@ -561,7 +563,7 @@
     var nOld = h("input", { type: "checkbox", "aria-label": "Tell the old customer" });
     var err = h("div"), send = h("button", { class: "btn gold wide", type: "button", text: "🔁 Transfer", disabled: true });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
-    var close = overlay([h("h2", { text: "🔁 Transfer · " + i.name + " · #" + i.order_id }),
+    var close = overlay([h("h2", { text: "🔁 Transfer · " + i.name + (i.order_id ? " · #" + i.order_id : "") }),
       h("p", { class: "muted small", text: "Now with " + i.customer + ". It moves out of their subscriptions into the new customer's." }), who, out,
       h("label", { class: "check" }, [nNew, h("span", { text: "Send the account details to the new customer" })]),
       h("label", { class: "check" }, [nOld, h("span", { text: "Tell the old customer" })]), err, send, cancel]);
@@ -591,7 +593,9 @@
   }
 
   // 🔁 Register again: a new account that overwrites the old one once delivered (not a sale), the Mini App's replacement form
-  async function openRereg(i, box) {
+  // via (📑 Excel, G15): {form: [route, body], save: [route, body]} for a sheet row; default = this delivery
+  async function openRereg(i, box, via) {
+    via = via || { form: ["shop/delivered/rereg/form", { delivery_id: i.delivery_id }], save: ["shop/delivered/rereg", { delivery_id: i.delivery_id }] };
     var what = h("p", { class: "muted small pre", text: "Loading…" }), sel = h("select", { class: "osel", "aria-label": "Registered again as" });
     var form = h("div", { class: "stack" }), dates = h("div"), err = h("div");
     var tell = h("input", { type: "checkbox", "aria-label": "Send the new details to the customer" }); tell.checked = true;
@@ -602,7 +606,7 @@
     var stop = function () {};
     function done() { stop(); form.textContent = ""; close(); }
     cancel.addEventListener("click", done);
-    var d = await P.withStepUp(function () { return api("POST", "shop/delivered/rereg/form", { delivery_id: i.delivery_id }); });
+    var d = await P.withStepUp(function () { return api("POST", via.form[0], via.form[1]); });
     if (!d || !d.ok) { what.textContent = ""; if (!d || d.code !== "stepup") setMsg(err, "err", (d && d.error) || "Couldn't load the form."); else done(); return; }
     stop = idleClose([form, sel, dates], done, box, "🔁 Register again");
     var rp = d.replace || {}, R = { dates: "keep", vals: {}, key: P.idem() };
@@ -634,7 +638,7 @@
       if (!p) { setMsg(err, "err", "Pick the subscription."); return; }
       var details = null;
       if (p.details) { details = { account_type: "new" }; fields().forEach(function (f) { details[f[0]] = String(R.vals[f[0]] || "").trim(); }); }
-      var r = await run(save, "shop/delivered/rereg", { delivery_id: i.delivery_id, item_id: p.id, details: details, dates: R.dates, notify: tell.checked, idem: R.key }, err, true);
+      var r = await run(save, via.save[0], Object.assign({}, via.save[1], { item_id: p.id, details: details, dates: R.dates, notify: tell.checked, idem: R.key }), err, true);
       if (closer(r)) { done(); redrawAfter(r); return; }   // a cached 404 / 409 closes the sheet; a 502 keeps its idem
     });
   }
@@ -686,5 +690,7 @@
     return lines.join("\n");
   }
   P.ordersTemplate = deliveryTemplate;
+  P.ordersUi = { run: run, overlay: overlay, redrawAfter: redrawAfter, idleClose: idleClose, closer: closer, options: options,
+    openTransfer: openTransfer, openRereg: openRereg, live: live };
   P.ordersState = O;
 })();
