@@ -257,3 +257,22 @@ async def api_stock_restore(request, sess):
                          f"{_label(info['pool'])} (now {now} left)")
     return ap._done(data, {"ok": True, "id": sid, "pools": pools_payload(),
                            "note": f"Put back in {_label(info['pool'])}: {now} left."})
+
+
+# --- S3: 👁 Show one code (a fresh check, 30 per 5 minutes, audited; never through the idem cache) -------------------
+
+@route("shop/stock/reveal", "POST")
+async def api_stock_reveal(request, sess):
+    """{id}: the full code of one serial; the page drops it after 60 seconds."""
+    if "stock" not in ap.shop_actions_on():
+        raise PanelError(404, "This action is switched off.", "off")
+    ap._reveal_allowed(request, sess)
+    data = await ap._body(request)
+    sid = ap._int_id(data.get("id"))
+    s = S()
+    info, code = s.serial_info(sid), s._serial_code(sid)
+    if info is None or code is None:
+        raise PanelError(404, "That serial no longer exists.", "missing")
+    ap.audit("stock_reveal", request, sess, {"id": sid, "pool": info["pool"], "status": info["status"],
+                                             "order": info["order"]})
+    return _j({"ok": True, "code": code})

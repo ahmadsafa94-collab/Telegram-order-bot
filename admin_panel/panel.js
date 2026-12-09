@@ -1887,7 +1887,7 @@
   }
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
-    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {},
+    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, revealButton: revealButton,
     screenReady: function () { screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });
   document.querySelectorAll("#tabs button").forEach(function (b) {

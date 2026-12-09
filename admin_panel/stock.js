@@ -221,6 +221,12 @@
     return b;
   };
 
+  // --- S3: 👁 Show: the full code for 60 seconds (passkey, logged) ------------------------------------------------------
+  P.stockReveal = function (acts, row, code, box) {
+    acts.appendChild(P.revealButton("👁 Show", "shop/stock/reveal", { id: row.id }, function (r) { code.textContent = r.code; },
+      function () { code.textContent = row.tail; }, box));
+  };
+
   P.shopStock = stock;
   P.stockState = T;
 })();
