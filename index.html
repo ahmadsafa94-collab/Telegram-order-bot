@@ -2451,8 +2451,8 @@ async function loadAdminDelivered(reset){
 function renderAdmSerial(d){
   const n=+d.dataset.n, i=adminDel.items[n]; if(!i||!i.serial) return; const s=i.serial;
   d.innerHTML='<div style="font-weight:600;color:#7c3aed">🔒 Admin only · not shown to the customer</div>'+
-    '<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="sv" style="flex:1;word-break:break-all;font-family:monospace"></span>'+
-    '<button class="tk-btn" style="flex:0 0 auto" onclick="editAdmSerial('+n+')">✏️</button></div><div class="sn t-meta" style="margin-top:3px"></div>';
+    '<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="sv" style="flex:1;min-width:0;word-break:break-all;font-family:monospace"></span>'+
+    '<button class="tk-btn" style="flex:0 0 auto;width:auto" onclick="editAdmSerial('+n+')">✏️</button></div><div class="sn t-meta" style="margin-top:3px"></div>';
   d.querySelector('.sv').textContent='Serial: '+((s.codes&&s.codes.length)?s.codes.join(' + '):'none on file');
   d.querySelector('.sn').textContent=s.source==='order'?(s.ambiguous?'The order\'s serials: it has several iMD units, so not all may be this one.':'From the order\'s used serials.'):(s.edited?'Edited by the admin.':'');
 }
