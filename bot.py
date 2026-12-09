@@ -942,7 +942,10 @@ IMD_REG_EMAIL_ERROR_RE = re.compile(
     r"e-?mail[^\n]{0,60}?\b(not valid|invalid|already|taken|exists|in use|been used|registered|incorrect|wrong)\b"
     r"|\b(invalid|wrong|incorrect)\b[^\n]{0,20}\be-?mail", re.I)
 IMD_EMAIL_SENT_RE = re.compile(
-    r"\b(e-?mail|link|invitation)\b[^.\n]{0,80}\b(sent|emailed)\b"
+    # iMD's exact success text (confirmed 9 Dec 2026): "Mail sent to a***@gmail.com. The link is valid for 7 days.
+    # Ask the customer to check the spam folder too."
+    r"\bmail sent to\b"
+    r"|\b(e-?mail|mail|link|invitation)\b[^.\n]{0,80}\b(sent|emailed)\b"
     r"|\b(sent|emailed)\b[^.\n]{0,80}\b(e-?mail|link|inbox)\b"
     r"|\b(has been|was|were)\s+(sent|emailed)\b", re.I)
 # "has not been sent", "wasn't sent", "No email was sent", "will be sent shortly", "has already been sent": a negated,
@@ -32530,6 +32533,15 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
             if not button:
                 await browser.close()
                 return "not_submitted", "The form's submit button wasn't found; nothing was submitted.", "", None
+            if register:
+                # The form posts to "/register/", which Cloudflare answers with a "Just a moment..." challenge that never
+                # clears (orders #862/#863, 9 Dec 2026); the same POST to /register/index.php reaches iMD. So the form
+                # is sent to the page's own address.
+                try:
+                    await page.eval_on_selector('input[name="serial"]',
+                                                "e => { if (e.form) e.form.action = location.href.split('#')[0]; }")
+                except Exception:
+                    logger.warning("iMD register: couldn't point the form at %s; submitting as it is", url)
             submitted = True     # from here on iMD may have the request: an error no longer means "not used"
             await button.click()
             await page.wait_for_load_state("networkidle", timeout=30000)
