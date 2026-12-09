@@ -2512,6 +2512,15 @@ async function adminChat(action,id){
   }catch(e){ showToast('Network error — please try again.'); }
 }
 
+async function imdRetry(fid,btn){
+  if(btn) btn.disabled=true;
+  try{
+    const resp=await fetch(withAuth('/api/admin_chat_action'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'imdretry',id:fid})});
+    const data=await resp.json().catch(()=>({ok:false}));
+    showToast(data.ok?(data.message||'Started.'):(data.error||'Could not start it.'));
+  }catch(e){ showToast('Network error — please try again.'); }
+  if(btn) setTimeout(()=>{ btn.disabled=false; },4000);
+}
 let adminPendTab='deliver', adminBooks=[];
 function drawAdminPendTabs(){
   const seg=document.getElementById('apSeg'); seg.style.display='block';
@@ -2549,6 +2558,8 @@ function drawAdminPending(){
           (i.imd?'':'<button class="btn" style="margin:0;padding:10px;width:auto;flex:1.4" onclick="openDeliver('+i.fid+')">📤 Deliver</button>')+
           '<button class="tk-btn" style="flex:1;width:auto;white-space:nowrap" onclick="adminChat(\'deliver\','+i.fid+')">'+(i.imd?'🤖 Renew / deliver in chat':'💬 Open in chat')+'</button>'+
         '</div>'+
+        // iMD (owner, 9 Dec 2026): send it through the automatic registration again, whatever stopped it
+        (i.imd&&i.state!=='needs_info'?'<button class="tk-btn" style="margin-top:8px" onclick="imdRetry('+i.fid+',this)">🔁 Retry automatic registration</button>':'')+
         prevHtml(i)+
         (i.can_reask?'<button class="tk-btn" style="margin-top:8px" onclick="openReask('+i.fid+')">🔁 Ask again'+(i.can_switch?' · new / renewal':'')+'</button>':'')+
         (i.asked_again?'<button class="tk-btn" style="margin-top:8px" onclick="cancelReask('+i.fid+')">↩️ Cancel re-ask</button>':'')+

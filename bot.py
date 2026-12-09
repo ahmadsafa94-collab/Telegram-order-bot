@@ -23999,13 +23999,58 @@ async def http_admin_chat_action(request):
         action, ident = data["action"], data["id"]
     except Exception:
         return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
-    if isinstance(ident, bool) or not isinstance(ident, int) or action not in ("deliver", "editdeliv"):
+    if isinstance(ident, bool) or not isinstance(ident, int) or action not in ("deliver", "editdeliv", "imdretry"):
         return web.json_response({"ok": False, "error": "Unknown action"}, status=400, headers=headers)
     application = request.app["application"]
     context = _HttpContext(application, ADMIN_CHAT_ID)
+    if action == "imdretry":
+        why = await _admin_imd_retry(context, ident)
+        if why:
+            return web.json_response({"ok": False, "error": why}, status=409, headers=headers)
+        return web.json_response({"ok": True, "message": "Automatic registration started; the result comes in the chat."},
+                                 headers=headers)
     update = _HttpCbUpdate(ADMIN_CHAT_ID, f"{action}:{ident}")
     await (deliver_start if action == "deliver" else edit_delivery_start)(update, context)
     return web.json_response({"ok": True}, headers=headers)
+
+
+async def _admin_imd_retry(context, fid: int):
+    """🔁 Retry automatic registration (Pending Orders, owner 9 Dec 2026): an iMD unit waiting for delivery goes through
+    the automatic iMD run again with the details it has (a new account by its email, a renewal by its previous
+    username), whatever stopped it before. Returns why not, or None once started."""
+    row = db_get_fulfilment(fid)
+    if not row:
+        return "That item no longer exists."
+    _, order_id, user_id, item_id, _unit, state, info_json = row
+    if item_id not in IMD_TRIGGER_ITEMS:
+        return "Only iMD items are registered automatically."
+    if state == "delivered":
+        return "This item is already delivered."
+    try:
+        info = json.loads(info_json) if info_json else {}
+    except (TypeError, ValueError):
+        info = {}
+    if not isinstance(info, dict):
+        info = {}
+    order = db_get_order(order_id)
+    if not order:
+        return "That order no longer exists."
+    if order[5] in ORDER_CLOSED_STATUSES:
+        return f"Order #{order_id} is {order[5]}."
+    if order_id in _IMD_RUNS_IN_PROGRESS:
+        return f"The iMD registration for order #{order_id} is running right now; wait for its result."
+    if (info.get("account_type") or "new") == "renew":
+        if not info.get("prev_username"):
+            return "There's no previous username yet: the customer hasn't sent the details."
+        clean = {"account_type": "renew", "prev_username": info["prev_username"]}
+    else:
+        email = clean_email(info.get("email") or "")
+        if not email or not _EMAIL_RE.match(email):
+            return "There's no valid email yet: the customer hasn't sent the details."
+        clean = {"account_type": "new", "email": email}
+    logger.info("Admin: retry automatic iMD registration for order #%s (unit %s)", order_id, fid)
+    await _start_imd_manual_automation(context, order_id, user_id, item_id, fid, clean)
+    return None
 
 
 # ── Admin Shop: Support tab tools (tickets, book requests, serials, coworkers) ───────────

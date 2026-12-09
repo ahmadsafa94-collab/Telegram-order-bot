@@ -672,6 +672,10 @@ html.web .wt-rem-ic{flex:none;min-width:20px;font-size:14px;line-height:1.55;whi
 html.web .wt-rem-t{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-line}
 html.web .wt-rem-link{display:inline;padding:0;border:0;background:none;font:inherit;font-weight:700;color:var(--d-em);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 html.web .wt-remarks-after{margin-top:10px}
+html.web .wt-field-plain{display:flex;align-items:baseline;gap:8px;padding:2px 2px}
+html.web .wt-field-plain .wt-field-l{margin:0;font-size:14px}
+html.web .wt-field-pv{font-size:15px;color:var(--d-ink)}
+html.web .wt-remarks-top{margin-top:12px}
 html.web .wt-card-sec.wt-cred-h{text-transform:none;letter-spacing:0;font-size:14.5px;font-weight:800;color:var(--d-ink)}
 html.web .wt-links{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
 html.web .wt-links-first{margin:14px 0 0}

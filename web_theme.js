@@ -580,9 +580,10 @@ function wtField(label,value,what){
   return f;
 }
 // a field with nothing to copy (iMD by email link: "Username — set by you", owner 9 Dec 2026)
+// shown as plain text, without a box (owner, 9 Dec 2026)
 function wtFieldPlain(label,value){
-  const f=wtEl('<div class="wt-field"><span class="wt-field-l"></span><div class="wt-field-row"><span class="wt-field-v"></span></div></div>');
-  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-v').textContent=value;
+  const f=wtEl('<div class="wt-field-plain"><span class="wt-field-l"></span><span class="wt-field-pv"></span></div>');
+  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-pv').textContent=value;
   return f;
 }
 function wtBuildDelSheet(){
@@ -640,9 +641,13 @@ function wtDrawCard(body,c){
     raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
     const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
   }
+  // iMD by email link (owner, 9 Dec 2026): the red notes ("You received an email by iMD …") above Forgot / Change password
+  let remarks=c.remarks||[];
+  const top=c.set_by_you?remarks.filter(r=>r.warn):[];
+  if(top.length) remarks=remarks.filter(r=>!r.warn);
   // iMD (owner, 7 Dec 2026): "Forgot / Change your iMD password" in their own group right under the login
   const pw=(c.pw_links||[]).filter(l=>okUrl(l.url));
-  if(pw.length) linkList(pw,'wt-links-pw');
+  const drawPw=()=>{ if(pw.length) linkList(pw,'wt-links-pw'); };
   // the notes (✏️ WEB_DELIVERY_NOTES in bot.py): the emoji marker, the text, and its link words as a link — an https
   // address in a new tab, or "utd_problem": the "My UpToDate is not working" form (web_help.js) for this subscription
   const did=wtDelCur;
@@ -663,9 +668,11 @@ function wtDrawCard(body,c){
       li.appendChild(t); ul.appendChild(li); });
     body.appendChild(ul);
   };
+  if(top.length) notes(top,'wt-remarks-top');
+  drawPw();
   const btns=links.filter(l=>l.style!=='site');
   if(btns.length&&c.links_first) linkList(btns,'wt-links-first');
-  if((c.remarks||[]).length){ sec('Remarks'); notes(c.remarks); }
+  if(remarks.length){ sec('Remarks'); notes(remarks); }
   if(btns.length&&!c.links_first){ if(c.links_title) sec(c.links_title,'wt-cred-h'); linkList(btns); }
   if((c.remarks_after||[]).length) notes(c.remarks_after,'wt-remarks-after');
   // no "full delivery message" under a structured card (owner, 7 Dec 2026); codes/serials keep their raw box above
