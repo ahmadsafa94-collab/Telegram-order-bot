@@ -62,7 +62,7 @@
     if (P.shopEditorExtras) P.shopEditorExtras(body, box, d, tools);
     function draw() {
       list.textContent = "";
-      var rows = d.rows.filter(rowMatches), shown = 0, lastGroup = null;
+      var rows = d.rows.filter(function (r) { return rowMatches(r); }), shown = 0, lastGroup = null;
       rows.forEach(function (r) {
         if (shown >= 400) return;
         var g = r.group || ("p:" + r.product);
@@ -118,6 +118,219 @@
     if (S.open === r.id) fill();
     return card;
   }
+
+  // --- Editor: the writes (S2). Every change: a review sheet (before → after, who is affected) → Save (a fresh check) →
+  // live at once, with Undo for 10 minutes and History → Revert.
+  function overlay(parts) {
+    var ov = h("div", { class: "overlay review", role: "dialog", "aria-modal": "true" }, [h("div", { class: "card stack" }, parts)]);
+    document.body.appendChild(ov);
+    return function () { if (ov.parentNode) ov.parentNode.removeChild(ov); };
+  }
+  // the review sheet: title, before → after, notes; Save sends `route` with `body` (one idem for every retry)
+  function review(o) {
+    var box = h("div"), save = h("button", { class: "btn gold wide", type: "button", text: o.save || "Save: live now" });
+    var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var notes = h("ul", { class: "notes" }, (o.notes || []).map(function (n) { return h("li", { text: n }); }));
+    var parts = [h("h2", { text: o.title }), o.what ? h("p", { class: "muted small", text: o.what }) : null,
+      h("div", { class: "change" }, [h("s", { text: o.before }), h("span", { text: "→" }), h("b", { text: o.after })]),
+      notes, box, save, cancel];
+    var close = overlay(parts.filter(Boolean)), key = P.idem();
+    if (o.more) o.more(notes);
+    cancel.addEventListener("click", close);
+    save.addEventListener("click", async function () {
+      busy(save, true);
+      var r = await P.withStepUp(function () { return api("POST", o.route, Object.assign({}, o.body, { idem: key })); });
+      busy(save, false);
+      if (r && r.code === "stepup") return;
+      if (!r || !r.ok) {
+        setMsg(box, "err", (r && r.error) || "That didn't work.");
+        if (r && r.status === 409) { save.disabled = true; cancel.textContent = "Close and reload"; cancel.addEventListener("click", function () { screenShop(); }); }
+        return;
+      }
+      close();
+      if (r.undo) S.undo = { route: r.undo.route, body: r.undo.body, until: Date.now() + 10 * 60 * 1000, label: r.note };
+      S.flash = ["ok", r.note || "Saved."];
+      if (r.row) S.open = r.row.id;
+      screenShop();
+    });
+    save.focus();
+  }
+  function numIn(v, label) {
+    return h("input", { type: "text", inputmode: "decimal", value: v === null || v === undefined ? "" : String(v), "aria-label": label, maxlength: "9", autocomplete: "off" });
+  }
+  function readNum(input) { var t = input.value.trim().replace(/^\$/, "").replace(",", "."); return /^\d{1,5}(\.\d{1,2})?$/.test(t) ? Number(t) : null; }
+  var PRICE_NOTES = ["Customers pay the new price from their next checkout. A Shop page or link opened before shows the old price until it is reopened; an order made from it is charged the new price.",
+    "Unpaid orders keep the total they were made with.", "The support chatbot may quote the old price for up to 15 minutes.", "The website's cached page isn't affected: prices come with each visit."];
+  function impactNotes(r, price) {
+    return async function (ul) {
+      var d = await api("GET", "shop/edit/impact?item_id=" + encodeURIComponent(r.id) + (price === null ? "" : "&price=" + price));
+      if (!d || !d.ok) return;
+      ul.appendChild(h("li", { text: d.unpaid_orders ? d.unpaid_orders + " unpaid order(s) with this item: their totals stay as they are." : "No unpaid order has this item." }));
+      if (d.promo_price !== null && d.promo_price !== undefined) ul.appendChild(h("li", { text: "A promo runs: customers pay " + money(d.promo_price) + " (never above the regular price) until it ends." }));
+      d.coworkers.forEach(function (c) {
+        ul.appendChild(h("li", { text: "Coworker " + c.name + ": " + (c.fixed ? "own price " + money(c.now) + " (unchanged)" : money(c.now) + " → " + money(c.after)) }));
+      });
+      if (d.toolkit) ul.appendChild(h("li", { class: "warnli", text: "Medical Toolkit plan: also change it in the Toolkit's own config." }));
+    };
+  }
+  function itemActions(el, r, d, box) {
+    if (!d.can.edit) return;
+    var wrap = h("div", { class: "sedit" });
+    // price
+    var pin = numIn(r.price, "New price"), pbtn = h("button", { class: "btn em small", type: "button", text: "Change price…" });
+    pbtn.addEventListener("click", function () {
+      var v = readNum(pin);
+      if (v === null || v <= 0 || v > 10000) { setMsg(box, "err", "Enter a price above 0 (at most 10000, cents allowed)."); pin.focus(); return; }
+      if (v === r.price) { setMsg(box, "warn", "That's the price already."); return; }
+      review({ title: "Change the price", what: r.name, before: money(r.price), after: money(v), route: "shop/edit/price",
+        body: { item_id: r.id, price: v, expect: r.price }, notes: PRICE_NOTES.slice(), more: impactNotes(r, v) });
+    });
+    wrap.appendChild(h("label", { text: "Regular price ($)" }));
+    var prow = h("div", { class: "row" }, [pin, pbtn]);
+    if (r.edited) {
+      var orig = h("button", { class: "btn line small", type: "button", text: "Back to " + money(r.base) });
+      orig.addEventListener("click", function () {
+        review({ title: "Back to the original price", what: r.name, before: money(r.price), after: money(r.base), route: "shop/edit/price",
+          body: { item_id: r.id, price: null, expect: r.price }, notes: PRICE_NOTES.slice(), more: impactNotes(r, null) });
+      });
+      prow.appendChild(orig);
+    }
+    wrap.appendChild(prow);
+    // Shop title (display only)
+    var key = r.title_key || r.id, tin = h("input", { type: "text", value: r.title || "", placeholder: r.kind === "panel" ? r.product : r.name, "aria-label": "Shop title", maxlength: "80" });
+    var tbtn = h("button", { class: "btn line small", type: "button", text: "Rename…" });
+    tbtn.addEventListener("click", function () {
+      var t = tin.value.trim();
+      if (!t) { setMsg(box, "err", "Type the title first (or use “Original title”)."); tin.focus(); return; }
+      review({ title: "Rename in the Shop", what: r.kind === "panel" ? "Every duration of " + r.product : r.name, before: r.title || "(original) " + (r.kind === "panel" ? r.product : r.name), after: t,
+        route: "shop/edit/title", body: { key: key, title: t, expect: r.title || null },
+        notes: ["Display only: orders, invoices and the bot's own menus keep “" + r.name + "”.", "Shop links made from now on show it; open pages after they are reopened."] });
+    });
+    wrap.appendChild(h("label", { text: "Shown in the Shop as" }));
+    var trow = h("div", { class: "row" }, [tin, tbtn]);
+    if (r.title) {
+      var tor = h("button", { class: "btn line small", type: "button", text: "Original title" });
+      tor.addEventListener("click", function () {
+        review({ title: "Original title back", what: r.name, before: r.title, after: "(original)", route: "shop/edit/title", body: { key: key, title: null, expect: r.title },
+          notes: ["Display only: orders and the bot keep their names."] });
+      });
+      trow.appendChild(tor);
+    }
+    wrap.appendChild(trow);
+    // cost
+    var cin = numIn(r.cost, "Cost"), cbtn = h("button", { class: "btn line small", type: "button", text: "Save cost…" });
+    cbtn.addEventListener("click", function () {
+      var v = readNum(cin);
+      if (v === null || v > 10000) { setMsg(box, "err", "Enter a cost of 0 or more."); cin.focus(); return; }
+      if (v === r.cost) { setMsg(box, "warn", "That's the cost already."); return; }
+      review({ title: "Change the cost", what: r.name, before: r.cost === null || r.cost === undefined ? "no cost" : money(r.cost), after: money(v), route: "shop/edit/cost",
+        body: { item_id: r.id, cost: v, expect: r.cost === undefined ? null : r.cost },
+        notes: ["What one account costs you: daily sales, profit and the Google Sheet from now on (orders already paid keep theirs).",
+          r.kind === "panel" ? "Coworkers priced “% off after cost” pay a price that follows it." : "Customers' prices don't change."] });
+    });
+    wrap.appendChild(h("label", { text: "Cost to you ($)" }));
+    wrap.appendChild(h("div", { class: "row" }, [cin, cbtn]));
+    // stock, remove
+    var sbtn = h("button", { class: "btn line small", type: "button", text: r.oos ? "✅ Mark available" : "🚫 Mark out of stock" });
+    sbtn.addEventListener("click", function () {
+      review({ title: r.oos ? "Available again" : "Out of stock", what: r.name, before: r.oos ? "Out of stock" : "Available", after: r.oos ? "Available" : "Out of stock",
+        route: "shop/edit/stock", body: { item_id: r.id, out: !r.oos, expect: r.oos },
+        notes: [r.oos ? "Customers can order it again." : "Shown as out of stock; customers can't add it. Orders already made are unaffected."] });
+    });
+    var rbtn = h("button", { class: r.removed ? "btn em small" : "btn red small", type: "button", text: r.removed ? "↩️ Put back in the Shop" : "🗑 Remove from the Shop" });
+    rbtn.addEventListener("click", function () {
+      var o = {}; o[r.id] = r.removed;
+      review({ title: r.removed ? "Put back in the Shop" : "Remove from the Shop", what: r.name, before: r.removed ? "Removed" : "On sale", after: r.removed ? "On sale" : "Removed",
+        route: "shop/edit/removed", body: { item_ids: [r.id], removed: !r.removed, expect: o },
+        notes: [r.removed ? "Offered again in the Shop, the website and the bot's menus." : "Taken out of the Shop, the website and the bot's menus (like 📦 Manage Stock → Remove). Past orders are unaffected."] });
+    });
+    wrap.appendChild(h("div", { class: "wacts" }, [sbtn, rbtn]));
+    el.appendChild(wrap);
+  }
+  function groupActions(head, gkey, g, d, box) {
+    if (!d.can.edit) return;
+    var b = h("button", { class: "btn line small", type: "button", text: "Rename group…" });
+    b.addEventListener("click", function () {
+      var tin = h("input", { type: "text", value: g.title || "", placeholder: g.name, "aria-label": "Group title", maxlength: "80" });
+      var box2 = h("div"), go = h("button", { class: "btn em wide", type: "button", text: "Next" }), orig = h("button", { class: "btn line wide", type: "button", text: "Original name" });
+      var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+      var close = overlay([h("h2", { text: "Rename the group" }), h("p", { class: "muted small", text: g.name }), tin, box2, go, g.title ? orig : null, cancel].filter(Boolean));
+      cancel.addEventListener("click", close);
+      go.addEventListener("click", function () {
+        var t = tin.value.trim(); if (!t) { setMsg(box2, "err", "Type the name first."); return; }
+        close();
+        review({ title: "Rename the group", what: g.name, before: g.title || g.name, after: t, route: "shop/edit/title", body: { key: gkey, title: t, expect: g.title || null },
+          notes: ["Display only: the group's heading in the Shop's All Subscriptions tab."] });
+      });
+      orig.addEventListener("click", function () {
+        close();
+        review({ title: "Original group name", what: g.name, before: g.title, after: g.name, route: "shop/edit/title", body: { key: gkey, title: null, expect: g.title }, notes: [] });
+      });
+      tin.focus();
+    });
+    head.appendChild(b);
+  }
+  function editorExtras(body, box, d, tools) {
+    if (S.undo && Date.now() < S.undo.until) {
+      var u = S.undo, ub = h("button", { class: "btn line small", type: "button", text: "↩️ Undo" });
+      ub.addEventListener("click", async function () {
+        busy(ub, true);
+        var key = P.idem(), r = await P.withStepUp(function () { return api("POST", u.route, Object.assign({}, u.body, { idem: key })); });
+        busy(ub, false);
+        if (r && r.code === "stepup") return;
+        if (r && r.ok) { S.undo = null; S.flash = ["ok", "Undone. " + (r.note || "")]; screenShop(); }
+        else setMsg(box, "err", (r && r.error) || "That didn't work.");
+      });
+      body.insertBefore(h("div", { class: "card undobar" }, [h("span", { class: "small", text: "Last change: " + (u.label || "") }), ub]), body.firstChild);
+    }
+    if (!d.can.edit) return;
+    var add = h("button", { class: "btn line small", type: "button", text: "➕ Add" }), hist = h("button", { class: "btn line small", type: "button", text: "History" });
+    tools.appendChild(add); tools.appendChild(hist);
+    add.addEventListener("click", function () { addForm(); });
+    hist.addEventListener("click", function () { history(box); });
+  }
+  function addForm() {
+    var nm = h("input", { type: "text", placeholder: "Name, e.g. Medscape", "aria-label": "Name", maxlength: "80" });
+    var du = h("input", { type: "text", placeholder: "Duration, e.g. 1 Year", "aria-label": "Duration", maxlength: "30" });
+    var pr = numIn(null, "Price"), co = numIn(null, "Cost (optional)");
+    pr.placeholder = "Price ($)"; co.placeholder = "Cost to you ($, optional)";
+    var box2 = h("div"), go = h("button", { class: "btn em wide", type: "button", text: "Next" }), cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
+    var close = overlay([h("h2", { text: "Add a subscription" }), nm, du, pr, co, box2, go, cancel]);
+    cancel.addEventListener("click", close);
+    go.addEventListener("click", function () {
+      var p = readNum(pr), c = co.value.trim() ? readNum(co) : null;
+      if (!nm.value.trim() || !du.value.trim()) { setMsg(box2, "err", "Give it a name and a duration."); return; }
+      if (p === null || p <= 0) { setMsg(box2, "err", "Enter a price above 0."); return; }
+      if (co.value.trim() && c === null) { setMsg(box2, "err", "Enter a cost of 0 or more."); return; }
+      close();
+      review({ title: "Add a subscription", before: "(new)", after: nm.value.trim() + " - " + du.value.trim() + " · " + money(p), route: "shop/edit/add",
+        body: { name: nm.value, duration: du.value, price: p, cost: c },
+        notes: ["Offered to customers as soon as their Shop link is refreshed (More Subscriptions).", "Undo takes it out of the Shop again."] });
+    });
+    nm.focus();
+  }
+  async function history(box) {
+    var r = await api("GET", "shop/edit/history");
+    if (!r || !r.ok) { setMsg(box, "err", (r && r.error) || "Couldn't load the history."); return; }
+    var list = h("ul", { class: "list" }), close;
+    r.items.forEach(function (it) {
+      var kids = [h("span", { class: "t" }, [h("b", { text: it.text }), h("span", { text: P.when(it.at) })])];
+      if (it.revert) {
+        var b = h("button", { class: "btn line small", type: "button", text: "Revert" });
+        b.addEventListener("click", function () { close(); review({ title: "Revert this change", what: it.text, before: "now", after: "as before", route: it.revert.route, body: it.revert.body,
+          save: "Revert: live now", notes: ["A normal edit: live at once, and it can be undone."] }); });
+        kids.push(b);
+      }
+      list.appendChild(h("li", null, kids));
+    });
+    if (!r.items.length) list.appendChild(h("li", null, [h("span", { class: "muted", text: "No edits from the panel yet." })]));
+    var done = h("button", { class: "btn line wide", type: "button", text: "Close" });
+    close = overlay([h("h2", { text: "Edits from the panel" }), list, done]);
+    done.addEventListener("click", close);
+  }
+  P.shopItemActions = itemActions;
+  P.shopGroupActions = groupActions;
+  P.shopEditorExtras = editorExtras;
 
   // --- Preview (S3/S4 fill this in) ----------------------------------------------------------------------------------
   function shopPreview(body, box) {

@@ -4539,6 +4539,14 @@ def shop_cost_clean(item_id, cost) -> tuple:
     return round(float(cost), 2), None
 
 
+def db_clear_item_cost(item_id: str):
+    """No cost for this subscription any more (the admin panel's Undo of a first cost, G11)."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("DELETE FROM item_costs WHERE item_id = ?", (item_id,))
+    conn.commit()
+    conn.close()
+
+
 def shop_set_stock(item_id: str, out: bool) -> None:
     """Marks one subscription out of stock (or available again), like 📦 Manage Stock → Stock."""
     db_set_stock_status(item_id, out_of_stock=out)
