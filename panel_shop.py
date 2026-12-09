@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -146,11 +147,12 @@ def _m(v) -> str:
     return "none" if v is None else f"${float(v):,.2f}"
 
 
-def _num_or_none(v, field: str):
+def _num_or_none(v, data: dict):
+    """A JSON number rounded to cents, or None; anything else is a 400 that frees the idem (review L4)."""
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
-        raise PanelError(400, "Invalid request.", "bad_request")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        _bad(data, "Invalid request.")
     return round(float(v), 2)
 
 
@@ -209,7 +211,7 @@ async def api_edit_price(request, sess):
         _bad(data, error)
     if price is not None and price <= 0:   # 0.004 passes the core's "above 0" and rounds to $0.00: never from the panel
         _bad(data, "Enter a price above 0.")
-    expect = _num_or_none(data.get("expect"), "expect")
+    expect = _num_or_none(data.get("expect"), data)
     async with _EDIT_LOCK:
         name, cur = s.MENU[item_id]
         was_edited = s.ITEM_OVERRIDES.get(item_id, (None, None, None, False))[1] is not None
@@ -268,7 +270,7 @@ async def api_edit_cost(request, sess):
         cost, error = s.shop_cost_clean(item_id, data.get("cost"))
         if error:
             _bad(data, error)
-    expect = _num_or_none(data.get("expect"), "expect")
+    expect = _num_or_none(data.get("expect"), data)
     async with _EDIT_LOCK:
         cur = s.db_get_item_costs().get(item_id)
         if (None if cur is None else round(cur, 2)) != expect:
@@ -361,10 +363,14 @@ async def api_edit_impact(request, sess):
     item_id = request.query.get("item_id", "")
     if item_id not in s.MENU:
         raise PanelError(404, "Unknown subscription.", "not_found")
-    try:
-        new = float(request.query["price"]) if request.query.get("price") else None
-    except ValueError:
-        raise PanelError(400, "Invalid request.", "bad_request")
+    new = None
+    if request.query.get("price"):   # review L5: the core's rules (no NaN / inf / 0 in the answer)
+        try:
+            new, error = s.shop_price_clean(item_id, float(request.query["price"]))
+        except ValueError:
+            error = "Invalid request."
+        if error:
+            raise PanelError(400, error, "bad_request")
     retail_now = s.MENU[item_id][1]
     retail_new = s.BASE_PRICES.get(item_id, retail_now) if new is None else new
     unpaid = 0
@@ -470,6 +476,7 @@ async def api_edit_history(request, sess):
 # same origin) for what to show. A visitor preview needs only the panel sign-in; a customer / coworker preview (S4)
 # needs the fresh check and gets a read-only pv_ token (15 minutes, page memory only, dies with the panel sign-in).
 
+PV_TOKEN_RE = re.compile(r"pv_[A-Za-z0-9_-]{43}")   # PV_PREFIX + secrets.token_urlsafe(32)
 TICKET_SECONDS = 60
 TOKEN_SECONDS = 15 * 60
 MAX_LIVE = 5
@@ -637,7 +644,7 @@ async def http_preview_open(request):
     """POST /api/preview/open {ticket} (the preview page itself, same origin): the one-use ticket → what to show."""
     from aiohttp import web
     s = S()
-    if not ap.enabled() or not s._web_on_site_host(request):
+    if not ap.enabled() or not s._web_on_site_host(request) or "preview" not in ap.shop_actions_on():
         raise web.HTTPNotFound()
     if request.method != "POST":
         raise web.HTTPMethodNotAllowed(request.method, ["POST"])
@@ -712,8 +719,20 @@ PREVIEW_READS = {
     "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/web/orders", "/api/web/order",
                            "/api/web/delivery", "/api/web/inbox", "/api/web/pulse")),
 }
+_BLANK_KEYS = frozenset(("username", "web_username"))   # review L3: the delivery card's login names
 _MASK_KEYS = frozenset(("credentials", "message", "text", "body", "info", "details", "answer", "resolution",
                         "resolution_message", "raw", "note", "access", "last"))
+
+
+_LOGIN_LABEL_RE = re.compile(r"(?i)user|login|e-?mail|account|\bid\b")   # review L3: usernames hidden too
+
+
+def _hide_logins(text: str) -> str:
+    out = []
+    for line in ap._masked_info(text).split("\n"):
+        label, sep, _ = line.partition(":")
+        out.append(f"{label}: {ap.HIDDEN}" if sep and _LOGIN_LABEL_RE.search(label) else line)
+    return "\n".join(out)
 
 
 def preview_reads(mode: str) -> frozenset:
@@ -726,10 +745,11 @@ def mask(obj, key: str = ""):
         out = {}
         for k, v in obj.items():
             if k == "fields" and isinstance(v, dict):
-                out[k] = {fk: ap.HIDDEN if ap._SECRET_LABEL_RE.search(str(fk)) else mask(fv, "text") for fk, fv in v.items()}
+                out[k] = {fk: ap.HIDDEN if ap._SECRET_LABEL_RE.search(str(fk)) or _LOGIN_LABEL_RE.search(str(fk))
+                          else mask(fv, "text") for fk, fv in v.items()}
             elif k == "fields" and isinstance(v, list):
                 out[k] = ap._mask_fields([f for f in v if isinstance(f, dict)])
-            elif isinstance(v, str) and ap._SECRET_LABEL_RE.search(str(k)):
+            elif isinstance(v, str) and (ap._SECRET_LABEL_RE.search(str(k)) or k in _BLANK_KEYS):
                 out[k] = ap.HIDDEN if v else v
             else:
                 out[k] = mask(v, k)
@@ -737,7 +757,7 @@ def mask(obj, key: str = ""):
     if isinstance(obj, list):
         return [mask(x, key) for x in obj]
     if isinstance(obj, str) and key in _MASK_KEYS:
-        return ap._masked_info(obj)
+        return _hide_logins(obj)
     return obj
 
 
@@ -748,7 +768,7 @@ def _pv_refuse(status: int, error: str):
 
 
 def _pv_row(token: str):
-    if not isinstance(token, str) or not token.startswith(PV_PREFIX) or not 20 <= len(token) <= 120:
+    if not isinstance(token, str) or not PV_TOKEN_RE.fullmatch(token) or "preview" not in ap.shop_actions_on():
         return None
     row = ap._q("SELECT * FROM panel_previews WHERE token_hash = ?", (_h(token),), one=True)
     if row is None or row["opened_at"] is None or row["expires_at"] <= time.time() or row["mode"] == "visitor" \
@@ -769,7 +789,7 @@ def preview_middleware():
     async def preview_mw(request, handler):
         auth = request.headers.get("Authorization", "") or ""
         tok = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
-        in_query = any(str(v).startswith(PV_PREFIX) for v in request.query.values())
+        in_query = any(PV_TOKEN_RE.fullmatch(str(v)) for v in request.query.values())   # a token, not an item id (L1)
         if not tok.startswith(PV_PREFIX) and not in_query:
             return await handler(request)
         if in_query:

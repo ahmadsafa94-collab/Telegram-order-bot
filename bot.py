@@ -4496,6 +4496,8 @@ def shop_price_clean(item_id, price) -> tuple:
         if not _shop_number_ok(price):
             return None, "Enter a price above 0."
         price = round(float(price), 2)
+        if price <= 0:   # review M1 (9 Dec 2026): 0.004 passed "above 0" and became a $0.00 price
+            return None, "Enter a price above 0."
     return price, None
 
 
@@ -4570,6 +4572,8 @@ def shop_add_item_core(name, duration, price, cost) -> tuple:
     if cost is not None and not _shop_number_ok(cost, low_ok=True):
         return None, None, "Enter a cost of 0 or more."
     price = round(float(price), 2)
+    if price <= 0:   # review M1: a price that rounds to $0.00
+        return None, None, "Enter a price above 0."
     full_name = f"{name} - {duration}"
     item_id = generate_item_id(full_name)
     db_add_custom_item(item_id, full_name, price)
@@ -19208,31 +19212,33 @@ _PREVIEW_SHIM = (
     "d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length},"
     "__pv:1}}try{['localStorage','sessionStorage'].forEach(function(n){Object.defineProperty(window,n,{value:mk(),"
     "configurable:false,writable:false})});if(!window.localStorage.__pv||!window.sessionStorage.__pv)throw 0}catch(e){"
-    "window.__PREVIEW__=null;try{window.stop()}catch(x){}document.open();document.write('<p style=\"font:16px sans-serif;"
+    "window.__PREVIEW__={dead:1,pv:null};try{window.stop()}catch(x){}document.open();document.write('<p style=\"font:16px sans-serif;"
     "padding:24px\">Preview can\\'t run in this browser.</p>');document.close();throw new Error('preview: storage')}})();")
 # Then the one-use ticket in the frame's #fragment is swapped once for what to show (window.__PREVIEW__.pv: a visitor's
 # catalogue, or a customer's / coworker's with a read-only pv_ token kept only in this page's memory) and the address
 # loses it; from then on every fetch / XMLHttpRequest that isn't a GET to this site is answered here (403 "view only"),
 # the token goes only in an Authorization header (never in an address), and a strip says "👁 Preview · … · view only".
-_PREVIEW_BOOT = r"""(function(){var P=window.__PREVIEW__,t='',d=null,V='Preview: view only. Nothing was changed.';
+_PREVIEW_GUARD = r"""(function(){var P=window.__PREVIEW__,V='Preview: view only. Nothing was changed.',S='/api/preview/open';
+function own(u){try{u=new URL(String(u),location.href);return u.origin===location.origin?u:null}catch(e){return null}}
+var F=window.fetch&&window.fetch.bind(window);
+if(F)window.fetch=function(i,o){var m=String((o&&o.method)||(i&&typeof i==='object'&&i.method)||'GET').toUpperCase(),
+u=own(i&&typeof i==='object'&&'url' in i?i.url:String(i));
+if((m!=='GET'&&m!=='HEAD')||!u)return Promise.resolve(new Response(JSON.stringify({ok:false,error:V}),{status:403,headers:{'Content-Type':'application/json'}}));
+o=Object.assign({},o||{},{credentials:'omit'});var h=new Headers(o.headers||(i&&typeof i==='object'&&i.headers)||{});
+h.delete('Authorization');var d=P&&P.pv;if(d&&d.tok&&u.pathname.indexOf('/api/')===0)h.set('Authorization','Bearer '+d.tok);o.headers=h;return F(u.href,o)};
+var X=XMLHttpRequest.prototype,xo=X.open,xs=X.send,xh=X.setRequestHeader;
+X.open=function(m,u){var g=own(u);this.__pvok=!!g&&(/^(GET|HEAD)$/i.test(String(m))||(String(m).toUpperCase()==='POST'&&g.pathname===S&&!P.__swapped));
+return xo.apply(this,arguments)};
+X.setRequestHeader=function(k){if(String(k).toLowerCase()==='authorization')return;return xh.apply(this,arguments)};
+X.send=function(b){if(!this.__pvok)throw new Error(V);return xs.call(this,b)};
+try{navigator.sendBeacon=function(){return false}}catch(e){}})();"""
+_PREVIEW_BOOT = r"""(function(){var P=window.__PREVIEW__,t='',d=null;if(!P||P.dead)return;
 try{var m=/(?:^#|&)t=([A-Za-z0-9_-]{20,100})/.exec(location.hash||'');t=m?m[1]:'';history.replaceState(null,'',location.pathname)}catch(e){}
 if(t)try{var x=new XMLHttpRequest();x.open('POST','/api/preview/open',false);x.setRequestHeader('Content-Type','application/json');
 x.send(JSON.stringify({ticket:t}));var j=JSON.parse(x.responseText||'{}');if(x.status===200&&j&&j.ok)d=j}catch(e){}
-t='';P.pv=d;
-function own(u){try{u=new URL(u,location.href);return u.origin===location.origin?u:null}catch(e){return null}}
-var F=window.fetch&&window.fetch.bind(window);
-if(F)window.fetch=function(i,o){var m=String((o&&o.method)||(typeof i!=='string'&&i&&i.method)||'GET').toUpperCase(),
-u=own(typeof i==='string'?i:(i&&i.url)||'');
-if((m!=='GET'&&m!=='HEAD')||!u)return Promise.resolve(new Response(JSON.stringify({ok:false,error:V}),{status:403,headers:{'Content-Type':'application/json'}}));
-o=Object.assign({},o||{},{credentials:'omit'});var h=new Headers(o.headers||(typeof i!=='string'&&i&&i.headers)||{});
-h.delete('Authorization');if(d&&d.tok&&u.pathname.indexOf('/api/')===0)h.set('Authorization','Bearer '+d.tok);o.headers=h;return F(u.href,o)};
-var X=XMLHttpRequest.prototype,xo=X.open,xs=X.send,xh=X.setRequestHeader;
-X.open=function(m,u){this.__pvok=/^(GET|HEAD)$/i.test(String(m))&&!!own(String(u));return xo.apply(this,arguments)};
-X.setRequestHeader=function(k){if(String(k).toLowerCase()==='authorization')return;return xh.apply(this,arguments)};
-X.send=function(){if(!this.__pvok)throw new Error(V);return xs.call(this)};
-try{navigator.sendBeacon=function(){return false}}catch(e){}
+t='';P.__swapped=1;P.pv=d;
 document.addEventListener('DOMContentLoaded',function(){var b=document.createElement('div');b.id='pvStrip';
-b.textContent=d?'👁 Preview · '+(d.label||'')+' · view only':'👁 This preview has expired: press Reload in the panel.';
+b.textContent=d?'\ud83d\udc41 Preview \u00b7 '+(d.label||'')+' \u00b7 view only':'\ud83d\udc41 This preview has expired: press Reload in the panel.';
 b.setAttribute('style','position:fixed;top:4px;left:50%;transform:translateX(-50%);z-index:2147483000;max-width:92%;white-space:nowrap;'
 +'overflow:hidden;text-overflow:ellipsis;background:rgba(5,36,29,.92);color:#fff;border:1px solid #E8C46A;border-radius:999px;'
 +'padding:4px 12px;font:600 12px/1.3 -apple-system,Segoe UI,Roboto,sans-serif;pointer-events:none');document.body.appendChild(b)})})();"""
@@ -19249,8 +19255,8 @@ def _preview_page_html(flavour: str) -> str:
     if hit and hit[0] == key:
         return hit[1]
     page = _page_build(flavour, config)
-    block = ("<script>window.__PREVIEW__=" + json.dumps({"v": 1, "flavour": flavour}) + ";" + _PREVIEW_SHIM + "\n"
-             + _PREVIEW_BOOT + "</script>\n")
+    block = ("<script>window.__PREVIEW__=" + json.dumps({"v": 1, "flavour": flavour}) + ";" + _PREVIEW_GUARD + "\n"
+             + _PREVIEW_SHIM + "\n" + _PREVIEW_BOOT + "</script>\n")
     page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
     _PREVIEW_PAGE_CACHE[flavour] = (key, page)
     return page

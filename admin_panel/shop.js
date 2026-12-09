@@ -375,7 +375,7 @@
     holder.appendChild(phone(r.url));
   }
   function phone(url) {
-    var f = h("iframe", { title: "Preview", sandbox: "allow-scripts allow-same-origin allow-forms", referrerpolicy: "no-referrer", src: url, id: "pvFrame" });
+    var f = h("iframe", { title: "Preview", sandbox: "allow-scripts allow-same-origin", referrerpolicy: "no-referrer", src: url, id: "pvFrame" });
     return h("div", { class: "phone" }, [f]);
   }
   P.shopPreview = previewSegment;
