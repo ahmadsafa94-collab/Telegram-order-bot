@@ -59,13 +59,25 @@
     return load(box);
   };
 
-  // the rows hold every login and password: they leave the page after 3 minutes without a tap or a key
+  // the rows hold every login and password: they leave the page (and this file's memory) after 3 minutes without a tap
+  // or a key, and as soon as the 📑 segment or the Orders tab is left
+  function purge() {
+    clearTimeout(X.idle); X.idle = null;
+    X.seq++;   // a load still on its way is dropped
+    X.shown = {}; X.d = null; X.header = [];
+  }
+  P.sheetPurge = purge;
+  document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest("#tabs button") : null;
+    if (t && t.getAttribute("data-tab") !== "orders") purge();
+  }, true);
   function arm() {
     clearTimeout(X.idle);
     X.idle = setTimeout(function () {
+      purge();
       var rows = document.getElementById("sheetRows");
-      if (!rows) return;
-      X.shown = {}; X.d = null; rows.textContent = "";
+      if (!rows || !live()) return;
+      rows.textContent = "";
       var again = h("button", { class: "btn line wide", type: "button", text: "📑 Show the rows again" });
       again.addEventListener("click", function () { load(document.getElementById("ordersMsg")); });
       rows.appendChild(h("p", { class: "muted small", text: "The rows were removed from the page after 3 minutes without activity." }));
@@ -283,7 +295,8 @@
     var close = U().overlay([h("h2", { text: "📥 Send me the .xlsx" }),
       h("p", { class: "muted small", text: "The file is locked with the sheet password and sent to your chat with the bot (not downloaded here). Type the sheet password:" }),
       pw, err, send, cancel]);
-    function done() { pw.value = ""; close(); }
+    var stop = U().idleClose([pw], done, box, "📥 .xlsx");   // the typed password doesn't wait on the page
+    function done() { stop(); pw.value = ""; close(); }
     cancel.addEventListener("click", done);
     pw.addEventListener("keydown", function (e) { if (e.key === "Enter") send.click(); });
     send.addEventListener("click", async function () {

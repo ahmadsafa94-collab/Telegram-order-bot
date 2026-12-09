@@ -34,6 +34,7 @@
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Orders" }), seg]), box, body]);
     if (O.flash) { setMsg(box, O.flash[0], O.flash[1]); O.flash = null; }
     if (O.seg === "sheet") return P.ordersSheet ? P.ordersSheet(body, box) : null;   // sheet.js (G15)
+    if (P.sheetPurge) P.sheetPurge();   // the 📑 rows (logins, passwords) leave memory with the segment
     return O.seg === "delivered" ? delivered(body, box) : pending(body, box);
   }
 

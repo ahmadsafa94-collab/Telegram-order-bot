@@ -622,7 +622,13 @@ async def api_delivered_rereg(request, sess):
 # echoed. Audit details: tab, row number, counts, column letters, ids — never a cell, a username, a password, an email.
 
 TAB_KEYS = ("main", "imd")
-SHEET_FAILED = "Something went wrong with the sheet — check it (and the customer's subscriptions) before trying again."
+SHEET_FAILED = ("Something went wrong with the sheet — check it (and the customer's subscriptions), then close and "
+                "reopen this form before trying again.")
+
+
+def _item_label(item: str) -> str:
+    """A product for the audit: a MENU id, else "(sheet name)" (an import can keep the sheet's own A · B as its name)."""
+    return item if item in S().MENU else "(sheet name)"
 
 
 def _tab(data: dict) -> str:
@@ -670,7 +676,8 @@ def _sheet_finish(request, sess, data: dict, event: str, detail: dict, status: i
     if status >= 500 and status != 503:
         ap.audit(event, request, sess, {**detail, "result": status}, "refused")
         return ap._done(data, {"ok": False, "error": SHEET_FAILED, "code": "failed"}, 502)
-    return _finish(request, sess, data, event, detail, status, {"error": _scrub_names(payload.get("error"))})
+    err = _scrub_names(payload.get("error")) if status in (404, 409) else payload.get("error")   # only what is cached
+    return _finish(request, sess, data, event, detail, status, {"error": err})
 
 
 async def _deleted_now(data: dict, key: str, n: int):
@@ -836,7 +843,7 @@ async def api_sheet_import(request, sess):
     if not isinstance(who, str) or len(who) > 100 or not isinstance(item, str) or len(item) > 300 \
             or not isinstance(text, str) or len(text) > 3500 or not isinstance(notify, bool):
         _bad(data)
-    detail = {"tab": tab, "n": n, "delivery": None, "user": None, "item": item[:120], "notify": notify,
+    detail = {"tab": tab, "n": n, "delivery": None, "user": None, "item": _item_label(item), "notify": notify,
               "text_len": len(text.strip())}
     if await _deleted_now(data, tab, n):
         return _frozen(request, sess, data, "sheet_import", detail, n)
@@ -911,7 +918,7 @@ async def api_sheet_rereg(request, sess):
     if not isinstance(item, str) or len(item) > 120 or dates not in ("keep", "fresh") or not isinstance(notify, bool) \
             or not (details is None or isinstance(details, dict)) or len(json.dumps(details)) > 4000:
         _bad(data)
-    detail = {"tab": tab, "n": n, "carrier": None, "item": item, "dates": dates, "notify": notify}
+    detail = {"tab": tab, "n": n, "carrier": None, "item": _item_label(item), "dates": dates, "notify": notify}
     if await _deleted_now(data, tab, n):
         return _frozen(request, sess, data, "rereg_create", detail, n)
     status, payload = await S().admin_replacement_core(_app(request), {
@@ -954,7 +961,8 @@ async def api_sheet_retarget(request, sess):
 async def api_sheet_file(request, sess):
     """{password, idem}: 📥 the sheet as an .xlsx locked with the sheet password, sent to the owner's Telegram chat
     (bot.admin_sheet_core "file"; never downloaded here). The one 📑 action that asks the sheet password: checked with
-    bot._sheet_password_ok (the Mini App's 5 wrong per 10 minutes, shared); 3 files per 10 minutes. A wrong password ⇒
+    bot._sheet_password_ok first (the Mini App's 5 wrong per 10 minutes, shared), then 3 files per 10 minutes (only
+    right passwords count). A wrong password ⇒
     403 and the idem freed. The password is never logged, audited, cached or echoed. Audit `sheet_file {result}`."""
     data, replay = await ap._shop_action(request, sess, "sheet", stepup=True)
     if replay is not None:
@@ -967,14 +975,14 @@ async def api_sheet_file(request, sess):
     if not s.db_get_meta("delivered_sheet_password"):
         ap._idem_drop(data)
         raise PanelError(409, "Set the sheet password in the Mini App first (📑 Excel sheet).", "nopassword")
-    if not s._web_rate(f"apanel:sheetfile:{sess['id']}", 3, 600):
-        ap._idem_drop(data)
-        raise PanelError(429, "At most 3 files in 10 minutes. Wait a few minutes.", "rate")
-    ok, why = s._sheet_password_ok(password)
+    ok, why = s._sheet_password_ok(password)   # first: a typo counts in the password's own lockout, not the file quota
     if not ok:
         ap.audit("sheet_file", request, sess, {"result": "locked" if why.startswith("Too many") else "wrong_password"}, "refused")
         ap._idem_drop(data)
         raise PanelError(403, why if why.startswith("Too many") else "Wrong sheet password.", "password")
+    if not s._web_rate(f"apanel:sheetfile:{sess['id']}", 3, 600):
+        ap._idem_drop(data)
+        raise PanelError(429, "At most 3 files in 10 minutes. Wait a few minutes.", "rate")
     status, payload = await s.admin_sheet_core(_app(request), "file", {}, password=password)
     password = None
     result = "sent" if status == 200 else "failed"
