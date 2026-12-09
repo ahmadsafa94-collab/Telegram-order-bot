@@ -2336,13 +2336,32 @@ async def api_shop_customer(request, sess):
               for o, j, t, st, a in S.db_user_orders(uid, 20)]
     conn = _shop_db()
     try:
-        deliveries = [{"id": d, "order_id": o, "name": S.MENU.get(i, (i,))[0] if i else "",
+        deliveries = [{"id": d, "order_id": o, "item_id": i, "name": S.MENU.get(i, (i,))[0] if i else "",
                        "text": _masked_info(m)[:300], "at": (a or "")[:16].replace("T", " ")}
                       for d, o, i, m, a in conn.execute("SELECT id, order_id, item_id, message, delivered_at FROM "
                                                         "deliveries WHERE user_id = ? ORDER BY id DESC LIMIT 50", (uid,))]
     finally:
         conn.close()
+    for d in deliveries:   # 🔒 the iMD serial(s) the unit used: this panel is the owner's only (9 Dec 2026)
+        iid = d.pop("item_id")
+        fid = S._fulfilment_for_delivery(d["id"]) if iid in S.IMD_TRIGGER_ITEMS else None
+        if fid:
+            d["fid"] = fid
+            d["serial"] = S.imd_unit_serials(fid, d["order_id"], iid)
     return _j({"ok": True, "customer": c, "orders": orders, "deliveries": deliveries})
+
+
+@route("shop/delivery/imd_serial", "POST")
+async def api_shop_delivery_imd_serial(request, sess):
+    """{fid, serial}: ✏️ the serial a delivered iMD unit used (admin only; never shown to the customer). Logged."""
+    data = await _body(request)
+    fid = _int_id(data.get("fid"))
+    problem = S.imd_set_unit_serial(fid, data.get("serial"))
+    if problem:
+        raise PanelError(400, problem, "bad_request")
+    row = S.db_get_fulfilment(fid)
+    audit("shop_imd_serial", request, sess, {"fid": fid, "order": row[1], "serial": str(data.get("serial"))[:81]})
+    return _j({"ok": True, "serial": S.imd_unit_serials(fid, row[1], row[3])})
 
 
 @route("shop/customer/chat", "GET")

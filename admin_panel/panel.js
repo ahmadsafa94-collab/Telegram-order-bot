@@ -1844,7 +1844,8 @@
       list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Deliveries" })].concat(r.deliveries.map(function (d) {
         var pre = h("pre", { class: "itext", text: d.text }), acts = h("div", { class: "row" });
         deliveryReveal(d, pre, acts, box);
-        return h("div", { class: "unit" }, [h("b", { text: (d.name || "Delivery") + " · #" + d.order_id + " · " + d.at }), pre, acts]);
+        return h("div", { class: "unit" }, [h("b", { text: (d.name || "Delivery") + " · #" + d.order_id + " · " + d.at }), pre,
+          d.serial ? imdSerialBox(d, box) : null, acts]);
       }))));
     }
     var chat = h("div", { class: "thread" }), cb = h("button", { class: "btn line small", type: "button", text: "Show the chat" });
@@ -1859,6 +1860,41 @@
       cb.hidden = true;
     });
     list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Chat with the bot" }), cb, chat]));
+  }
+  // 🔒 The iMD serial(s) a delivered unit used (9 Dec 2026): admin only, never in anything the customer gets. ✏️ corrects it.
+  function imdSerialBox(d, box) {
+    var wrap = h("div", { class: "adminonly" });
+    function show() {
+      var s = d.serial || {}, codes = s.codes || [];
+      var edit = h("button", { class: "btn line small", type: "button", text: "✏️ Edit" });
+      edit.addEventListener("click", form);
+      wrap.textContent = "";
+      wrap.appendChild(h("b", { text: "🔒 Admin only · not shown to the customer" }));
+      wrap.appendChild(h("div", { class: "row" }, [h("code", { text: "Serial: " + (codes.length ? codes.join(" + ") : "none on file") }), edit]));
+      var note = s.source === "order" ? (s.ambiguous ? "The order's serials: it has several iMD units, so not all may be this one." : "From the order's used serials.") : (s.edited ? "Edited by the admin." : "");
+      if (note) wrap.appendChild(h("span", { class: "muted small", text: note }));
+    }
+    function form() {
+      var inp = h("input", { type: "text", maxlength: "81", "aria-label": "Serial", value: ((d.serial || {}).codes || []).join(",") });
+      var save = h("button", { class: "btn gold small", type: "button", text: "Save" }), cancel = h("button", { class: "btn line small", type: "button", text: "Cancel" });
+      var err = h("div");
+      cancel.addEventListener("click", show);
+      save.addEventListener("click", async function () {
+        var v = inp.value.trim(), parts = v.split(",").map(function (x) { return x.trim(); });
+        if (!v || parts.length > 2 || parts.some(function (x) { return !x || /\s/.test(x) || x.length > 40; })) { setMsg(err, "err", "One word of at most 40 characters (two, comma-separated, for a 2-Year unit)."); return; }
+        busy(save, true);
+        var r = await api("POST", "shop/delivery/imd_serial", { fid: d.fid, serial: parts.join(",") });
+        busy(save, false);
+        if (!r || !r.ok) { setMsg(err, "err", (r && r.error) || "Could not save."); return; }
+        d.serial = r.serial; show();
+      });
+      wrap.textContent = "";
+      wrap.appendChild(h("b", { text: "🔒 Admin only · ✏️ Serial" }));
+      wrap.appendChild(inp); wrap.appendChild(err);
+      wrap.appendChild(h("div", { class: "row" }, [save, cancel]));
+    }
+    show();
+    return wrap;
   }
   function deliveryReveal(d, pre, acts, box) {   // 👁 the full delivered text (phase 1c, S3)
     var masked = pre.textContent;

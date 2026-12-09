@@ -5083,14 +5083,116 @@ def imd_email_locked(order_id) -> list:
     return [n.get("email") or "?" for n in db_held_notes(order_id) if n.get("kind") in ("register", None)]
 
 
-def db_use_held_serials(order_id: int) -> int:
-    """The order's iMD unit was delivered by hand: the serial held for it counts as used."""
+def db_use_held_serials(order_id: int, fulfilment_id: int = None) -> int:
+    """The order's iMD unit was delivered by hand: the serial held for it counts as used (and is recorded as that
+    unit's serial, shown to the admin only)."""
+    conn = sqlite3.connect(DB_PATH)
+    held = [c for (c,) in conn.execute("SELECT code FROM serials WHERE status = 'held' AND used_for_order = ?",
+                                       (order_id,)).fetchall()]
+    conn.close()
+    if fulfilment_id and held:
+        for code in held:
+            imd_record_unit_serial(fulfilment_id, code)
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute("UPDATE serials SET status = 'used', used_at = ? WHERE status = 'held' AND used_for_order = ?",
                        (datetime.utcnow().isoformat(), order_id))
     conn.commit()
     conn.close()
     return cur.rowcount
+
+
+# ── The serial each delivered iMD unit used: shown to the admin only (owner, 9 Dec 2026) ──
+# meta imd_serial:<fulfilment id> = {"codes": [...], "edited": "<utc>"?}; recorded at success from now on. Older units
+# fall back to the order's used serials (labelled when the order has several iMD units). Never in anything a customer
+# gets: the Mini App's admin Delivered tab (/api/admin_delivered, admin-checked) and the admin panel only.
+IMD_SERIAL_MAX = 40
+
+
+def imd_record_unit_serial(fid, code: str):
+    if not fid or not code:
+        return
+    try:
+        rec = json.loads(db_get_meta(f"imd_serial:{fid}") or "{}")
+    except (TypeError, ValueError):
+        rec = {}
+    codes = [c for c in (rec.get("codes") or []) if c != code] + [code]
+    rec["codes"] = codes
+    db_set_meta(f"imd_serial:{fid}", json.dumps(rec))
+
+
+def imd_unit_serials(fid, order_id, item_id) -> dict:
+    """{codes, source: unit|order|none, ambiguous} for the admin's view of one delivered iMD unit."""
+    if item_id not in IMD_TRIGGER_ITEMS:
+        return {}
+    try:
+        rec = json.loads(db_get_meta(f"imd_serial:{fid}") or "{}") if fid else {}
+    except (TypeError, ValueError):
+        rec = {}
+    if rec.get("codes"):
+        return {"codes": list(rec["codes"]), "source": "unit", "ambiguous": False, "edited": bool(rec.get("edited"))}
+    conn = sqlite3.connect(DB_PATH)
+    codes = [c for (c,) in conn.execute("SELECT code FROM serials WHERE used_for_order = ? AND status = 'used' ORDER BY "
+                                        "used_at, id", (order_id,)).fetchall()]
+    units = conn.execute(f"SELECT COUNT(*) FROM fulfilment WHERE order_id = ? AND item_id IN "
+                         f"({','.join('?' for _ in IMD_TRIGGER_ITEMS)})", (order_id, *IMD_TRIGGER_ITEMS)).fetchone()[0]
+    conn.close()
+    return {"codes": codes, "source": "order" if codes else "none", "ambiguous": bool(codes) and units > 1,
+            "edited": False}
+
+
+def imd_set_unit_serial(fid: int, code: str) -> str:
+    """✏️ The admin corrects a unit's serial. Returns "" or why not. A code in the serials table is marked used for
+    the unit's order. Customer-facing text is never touched."""
+    codes = [c.strip() for c in str(code or "").split(",")]
+    if (not codes or len(codes) > 2 or any(not c or re.search(r"\s", c) or len(c) > IMD_SERIAL_MAX for c in codes)
+            or len(set(codes)) != len(codes)):
+        return (f"The serial must be one word of at most {IMD_SERIAL_MAX} characters (a 2-Year unit may have two, "
+                "separated by a comma).")
+    row = db_get_fulfilment(fid)
+    if not row or row[3] not in IMD_TRIGGER_ITEMS:
+        return "That isn't an iMD unit."
+    order_id = row[1]
+    conn = sqlite3.connect(DB_PATH)
+    busy = conn.execute(f"SELECT code, used_for_order FROM serials WHERE code IN ({','.join('?' for _ in codes)}) AND "
+                        "status IN ('pending', 'held') AND used_for_order IS NOT NULL AND used_for_order != ?",
+                        (*codes, order_id)).fetchone()
+    conn.close()
+    if busy:   # never take a serial another order's registration is using or holding
+        return f"{busy[0]} is held for order #{busy[1]}. Release it there first."
+    before = imd_unit_serials(fid, order_id, row[3]).get("codes") or []
+    if len(codes) > 1 and row[3] != "imd_2y":
+        return "Only a 2-Year unit uses two serials."
+    db_set_meta(f"imd_serial:{fid}", json.dumps({"codes": codes, "edited": datetime.utcnow().isoformat()}))
+    conn = sqlite3.connect(DB_PATH)
+    for c in codes:
+        # a code in the pool (or one used for this order) counts as used for this order; one used for another order
+        # stays as it is: only this unit's record says otherwise
+        conn.execute("UPDATE serials SET status = 'used', used_for_order = ?, used_at = COALESCE(used_at, ?) "
+                     "WHERE code = ? AND (status IN ('available', 'not_working') OR used_for_order IS NULL OR "
+                     "used_for_order = ?)", (order_id, datetime.utcnow().isoformat(), c, order_id))
+    conn.commit()
+    conn.close()
+    logger.info("iMD serial of unit %s (order #%s) edited by the admin: %s -> %s", fid, order_id,
+                ", ".join(before) or "-", ", ".join(codes))
+    return ""
+
+
+async def http_admin_imd_serial(request):
+    """POST {fid, serial} (admin only): ✏️ the serial an iMD unit used."""
+    from aiohttp import web
+    _, err = _admin_shop_request(request)
+    if err is not None:
+        return err
+    try:
+        body = await request.json()
+        fid = int(body.get("fid"))
+    except Exception:
+        return web.json_response({"ok": False, "error": "Send fid and serial."}, status=400, headers=_post_cors_headers())
+    problem = imd_set_unit_serial(fid, body.get("serial"))
+    if problem:
+        return web.json_response({"ok": False, "error": problem}, status=400, headers=_post_cors_headers())
+    row = db_get_fulfilment(fid)
+    return web.json_response({"ok": True, "serial": imd_unit_serials(fid, row[1], row[3])}, headers=_post_cors_headers())
 
 
 def db_release_held_serial(serial_id: int) -> bool:
@@ -22123,6 +22225,8 @@ def db_admin_delivered(query: str = "", offset: int = 0, limit: int = ADMIN_PAGE
             if by_admin else None,
             # 🗑 deleted (owner, 5 Dec 2026): stays listed, marked
             "deleted": {"date": dla[:10], "reason": dlr or ""} if dla else None,
+            # 🔒 the iMD serial(s) used: admin only (owner, 9 Dec 2026)
+            "serial": imd_unit_serials(fid, oid, iid) if iid in IMD_TRIGGER_ITEMS else None,
         })
     items.reverse()
     q = (query or "").strip().lower()
@@ -25422,6 +25526,8 @@ def build_api_app(application):
     api_app.router.add_post("/api/clear_unpaid", http_clear_unpaid)
     api_app.router.add_options("/api/clear_unpaid", http_set_coworker_price_options)
     api_app.router.add_get("/api/admin_delivered", http_admin_delivered)
+    api_app.router.add_post("/api/admin_imd_serial", http_admin_imd_serial)
+    api_app.router.add_options("/api/admin_imd_serial", http_set_coworker_price_options)
     api_app.router.add_get("/api/admin_pending", http_admin_pending)
     api_app.router.add_post("/api/admin_deliver", http_admin_deliver)
     api_app.router.add_post("/api/admin_create_order", http_admin_create_order)
@@ -28901,7 +29007,7 @@ async def pending_clear_delivered(update: Update, context: ContextTypes.DEFAULT_
         return
     db_set_fulfilment_state(fulfilment_id, "delivered")
     if row[3] in IMD_TRIGGER_ITEMS:
-        db_use_held_serials(row[1])
+        db_use_held_serials(row[1], fulfilment_id)
     _end_customer_steps_for_unit(context, row[2], fulfilment_id)
     await query.edit_message_text(f"✅ Order #{row[1]} cleared from Pending Orders. The delivery stays as it was.", reply_markup=back)
 
@@ -29018,7 +29124,7 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
         db_save_delivery(order_id, message)
         db_add_delivery(order_id, user_id, item_id, message)
         await post_subscription_to_channel(context, order_id, item_id, message)
-        db_use_held_serials(order_id)
+        db_use_held_serials(order_id, fulfilment_id)
         _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
@@ -29267,7 +29373,7 @@ async def _finish_imd_manual_delivery(context: ContextTypes.DEFAULT_TYPE, order_
         db_save_delivery(order_id, message)
         db_add_delivery(order_id, user_id, item_id, message)
         await post_subscription_to_channel(context, order_id, item_id, message)
-        db_use_held_serials(order_id)
+        db_use_held_serials(order_id, fulfilment_id)
         _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
@@ -31653,6 +31759,7 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
         note = {"kind": "2y", "fid": fid, "username": username}
         if status == "success":
             db_finalize_serial(serial_id, order_id, success=True)
+            imd_record_unit_serial(fid, serial_code)
             meta["done"] = datetime.utcnow().isoformat()
             _imd2y_save(fid, meta)
             until = extract_valid_until(page_text)
@@ -31817,6 +31924,7 @@ async def imd2y_done_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for n in db_held_notes(order_id, "1y"):
         if n.get("kind") in ("2y", None) and n.get("fid") in (None, fid):
             db_finalize_serial(n["serial_id"], order_id, success=True)
+            imd_record_unit_serial(fid, n.get("code"))
             used.append(n["code"])
     meta["done"] = datetime.utcnow().isoformat()
     meta["done_by"] = "admin"
@@ -32066,6 +32174,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
             # First year confirmed — don't deliver yet. Move to step 2
             # with a second 1-Year serial against the same account.
             db_finalize_serial(serial_id, order_id, success=True)
+            imd_record_unit_serial(data.get("fulfilment_id"), serial_code)
             username_for_step2 = data.get("username") if not is_renew else data.get("prev_username")
             data["imd2y_step"] = 2
             data["imd2y_username"] = username_for_step2
@@ -32086,6 +32195,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         # Final success — either a plain 6m/1y order, or step 2 of a 2y one.
         pending.pop(order_id, None)
         db_finalize_serial(serial_id, order_id, success=True)
+        imd_record_unit_serial(data.get("fulfilment_id"), serial_code)
 
         if is_renew:
             # iMD's extension confirmation includes the new expiry date —
@@ -32887,7 +32997,7 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
                                       sheet_row=sheet_row, sheet_below=sheet_below, addons=addons)
         await post_subscription_to_channel(context, order_id, item_id, credentials_text, title=name)
         if item_id in IMD_TRIGGER_ITEMS:
-            db_use_held_serials(order_id)
+            db_use_held_serials(order_id, fulfilment_id)
         _kick_replacement_notify(context, order_id)   # 🔁 a registration again: the customer is told now
         for a in no_code:   # the pool was empty: delivered anyway, the admin sends the code (24 Nov 2026)
             await _tell_admin_addon_pool_empty(context, order_id, user_id, a)
