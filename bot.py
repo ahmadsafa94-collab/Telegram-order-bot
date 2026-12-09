@@ -914,6 +914,7 @@ IMD_SUCCESS_KEYWORDS = [
 ]
 IMD_SERIAL_ERROR_KEYWORDS = [
     # Exact phrases iMD uses (confirmed):
+    "this serial is not valid or has already been used",   # register page (9 Dec 2026)
     "there is no such serial",
     "this serial has been used before",
     # Looser variants, in case the wording shifts slightly:
@@ -32137,9 +32138,11 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
             reply_markup=retry_button)
         return
 
-    if was_held and (status == "serial_error" or (status == "email_error" and not step_is_renew)):
+    if was_held and ((status == "serial_error" and step_is_renew) or (status == "email_error" and not step_is_renew)):
         # The earlier unclear try most likely went through (review, 9 Dec 2026): keep the serial for this order, use
-        # no other, don't ask the customer; the admin checks.
+        # no other, don't ask the customer; the admin checks. Not for a registration's serial error: when iMD's register
+        # page says "This serial is not valid or has already been used", the serial is set aside as not working and the
+        # next one is tried, as before (owner, 9 Dec 2026; orders #862/#863 stopped here after a Cloudflare-blocked try).
         db_hold_serial(serial_id, order_id, hold_note)
         buttons = ([[InlineKeyboardButton("📤 Send iMD Details Now", callback_data=f"imddeliver:{fid}")]] if fid else [])
         buttons.append([InlineKeyboardButton(f"🔁 Retry {action_label}", callback_data=f"reg_go:{order_id}")])
