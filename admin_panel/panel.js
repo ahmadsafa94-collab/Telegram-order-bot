@@ -1806,10 +1806,14 @@
     if (st.tab !== "work" || w.customer !== uid) return;
     list.textContent = ""; list.appendChild(h("div", { class: "row" }, [back]));
     if (!r.ok) { list.appendChild(msg("err", r.error)); return; }
-    var c = r.customer;
+    var c = r.customer, pvb = null;
+    if (MAPanel.previewCustomer) {   // 👁 the Shop tab's preview as this customer (G11)
+      pvb = h("button", { class: "btn line small", type: "button", text: "👁 Preview as this customer" });
+      pvb.addEventListener("click", function () { MAPanel.previewCustomer(c.user_id, c.username ? "@" + c.username : "ID " + c.user_id); });
+    }
     list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: (c.username ? "@" + c.username : "Customer") + " · ID " + c.user_id }),
       kv([["Paid orders", num(c.orders)], ["Spent", money(c.spent)], ["Credits", num(c.credits) + " (" + money(c.credits_usd) + ")"],
-        ["First seen · last seen", c.seen ? c.seen.first + " · " + c.seen.last : "–"]])]));
+        ["First seen · last seen", c.seen ? c.seen.first + " · " + c.seen.last : "–"]]), pvb]));
     if (r.orders.length) {
       var ol = h("ul", { class: "mini" });
       r.orders.forEach(function (o) {

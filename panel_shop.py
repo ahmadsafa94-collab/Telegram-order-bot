@@ -570,7 +570,27 @@ async def api_preview_open(request, sess):
 
 
 def _preview_subject(sess, mode, subject, flavour):
-    raise PanelError(404, "Previewing a customer or a coworker comes in a later step.", "off")
+    """S4: (subject id, flavour) for a customer / coworker preview, after a fresh check. A customer: one the shop knows,
+    never the owner; the website's page for a website customer, else the Telegram Shop. A coworker: the Telegram Shop."""
+    ap._need_stepup(sess, ap.SHOP_STEPUP_SECONDS)
+    sid = ap._int_id(subject)
+    s = S()
+    if mode == "customer":
+        if sid == ap._admin_id() or sid == getattr(s, "ADMIN_ORDER_USER_ID", None):
+            raise PanelError(400, "That's you: preview a customer.", "bad_request")
+        web = bool(s.is_web_user(sid))
+        if not (s.db_admin_customer(sid) or (web and s.db_web_account(user_id=sid))):
+            raise PanelError(404, "No record of that customer.", "not_found")
+        return sid, ("site" if web else "app")
+    if not s.db_get_coworker(sid):
+        raise PanelError(404, "That coworker no longer exists.", "not_found")
+    return sid, "app"
+
+
+@route("shop/preview/coworkers", "GET")
+async def api_preview_coworkers(request, sess):
+    """The coworker picker of the preview (ids and names only)."""
+    return _j({"ok": True, "coworkers": [{"id": c[0], "name": c[1]} for c in S().db_list_coworkers()[:200]]})
 
 
 @route("shop/preview/state", "GET")
@@ -652,8 +672,140 @@ async def http_preview_open(request):
     return _pv_json(payload)
 
 
+def _clean_blob(data: dict) -> dict:
+    data = dict(data or {})
+    for k in _NEVER_IN_PREVIEW:
+        data.pop(k, None)
+    return data
+
+
+def _mask_email(email: str) -> str:
+    name, at, domain = (email or "").partition("@")
+    return (name[:1] + "•••" + at + domain) if at else ""
+
+
 def _subject_payload(row, token) -> dict:
-    return {"subs": _visitor_subs(row["flavour"])}
+    """What a customer's / coworker's preview shows: their Shop link's data (never its uid/tok/api), the read-only token."""
+    s = S()
+    subj = row["subject"]
+    if row["mode"] == "coworker":
+        url = s._shop_url(s.ADMIN_CHAT_ID, preview_coworker_id=subj)
+        return {"uid": str(s.ADMIN_CHAT_ID), "tok": token, "subs": _clean_blob(_url_blob(url) if url else {})}
+    url = s._shop_url(subj)
+    blob = _clean_blob(_url_blob(url) if url else s._web_public_shop_data())
+    out = {"uid": str(subj), "tok": token, "subs": blob}
+    if row["flavour"] == "site":
+        acct = s.db_web_account(user_id=subj) or {}
+        out["subs"] = s._web_shop_data(blob)
+        out["web"] = {"ok": True, "uid": subj, "email": _mask_email(s._web_account_email(acct) if acct else ""),
+                      "verified": True, "name": (acct.get("name") or "")[:60], "methods": {}, "unread": 0,
+                      "preview": True}
+    return out
+
+
+# --- S4: what a pv_ token may do: GETs on this list, answered with passwords, serials and codes hidden ------------
+PREVIEW_READS = {
+    "both": frozenset(("/api/my_orders", "/api/my_order_detail", "/api/my_purchase_history", "/api/my_prices",
+                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements")),
+    # a coworker's preview runs as the admin id with the coworker set: the routes that would let the admin id read any
+    # customer's unit or delivery are not on its list
+    "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/web/orders", "/api/web/order",
+                           "/api/web/delivery", "/api/web/inbox", "/api/web/pulse")),
+}
+_MASK_KEYS = frozenset(("credentials", "message", "text", "body", "info", "details", "answer", "resolution",
+                        "resolution_message", "raw", "note", "access", "last"))
+
+
+def preview_reads(mode: str) -> frozenset:
+    return PREVIEW_READS["both"] | (PREVIEW_READS["customer"] if mode == "customer" else frozenset())
+
+
+def mask(obj, key: str = ""):
+    """Passwords, serials and codes hidden in a preview's answer (admin_panel._masked_info on texts)."""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k == "fields" and isinstance(v, dict):
+                out[k] = {fk: ap.HIDDEN if ap._SECRET_LABEL_RE.search(str(fk)) else mask(fv, "text") for fk, fv in v.items()}
+            elif k == "fields" and isinstance(v, list):
+                out[k] = ap._mask_fields([f for f in v if isinstance(f, dict)])
+            elif isinstance(v, str) and ap._SECRET_LABEL_RE.search(str(k)):
+                out[k] = ap.HIDDEN if v else v
+            else:
+                out[k] = mask(v, k)
+        return out
+    if isinstance(obj, list):
+        return [mask(x, key) for x in obj]
+    if isinstance(obj, str) and key in _MASK_KEYS:
+        return ap._masked_info(obj)
+    return obj
+
+
+def _pv_refuse(status: int, error: str):
+    from aiohttp import web
+    return web.json_response({"ok": False, "error": error, "preview": True}, status=status,
+                             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def _pv_row(token: str):
+    if not isinstance(token, str) or not token.startswith(PV_PREFIX) or not 20 <= len(token) <= 120:
+        return None
+    row = ap._q("SELECT * FROM panel_previews WHERE token_hash = ?", (_h(token),), one=True)
+    if row is None or row["opened_at"] is None or row["expires_at"] <= time.time() or row["mode"] == "visitor" \
+            or not _session_alive(row["session_id"]):
+        return None
+    return row
+
+
+def preview_middleware():
+    """Innermost (G11 S4): a request carrying a pv_ token (only ever in the Authorization header) is allowed only as a
+    GET on preview_reads(mode), with its uid set to the preview's and ?q= / ?previewcw= dropped; the shop's choke points
+    see bot._PREVIEW for exactly that request; the answer is masked, never cached, never CORS. Anything else with a pv_
+    token: 401 (dead) or 403 (not allowed). A pv_ token in an address is refused outright."""
+    from aiohttp import web
+    from multidict import MultiDict
+
+    @web.middleware
+    async def preview_mw(request, handler):
+        auth = request.headers.get("Authorization", "") or ""
+        tok = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        in_query = any(str(v).startswith(PV_PREFIX) for v in request.query.values())
+        if not tok.startswith(PV_PREFIX) and not in_query:
+            return await handler(request)
+        if in_query:
+            return _pv_refuse(403, "Preview: view only.")
+        try:
+            row = _pv_row(tok)
+        except Exception:
+            logger.exception("panel: preview token check failed")
+            row = None
+        if row is None:
+            return _pv_refuse(401, "This preview has expired: press Reload in the panel.")
+        if request.method != "GET" or request.path not in preview_reads(row["mode"]):
+            return _pv_refuse(403, "Preview: view only. Nothing was changed.")
+        s = S()
+        who = row["subject"] if row["mode"] == "customer" else s.ADMIN_CHAT_ID
+        query = MultiDict(request.rel_url.query)
+        for k in ("previewcw", "uid", "tok", "mark") + (("q",) if request.path == "/api/my_orders" else ()):
+            query.popall(k, None)   # my_orders' ?q= searches delivered passwords server-side: never in a preview
+        query["uid"] = str(who)
+        request = request.clone(rel_url=request.rel_url.with_query(query))
+        ctx = s._PREVIEW.set({"token": tok, "mode": row["mode"], "subject": row["subject"]})
+        try:
+            resp = await handler(request)
+        finally:
+            s._PREVIEW.reset(ctx)
+        if isinstance(resp, web.Response) and resp.content_type == "application/json" and resp.body is not None:
+            try:
+                data = mask(json.loads(resp.body))
+                resp = web.json_response(data, status=resp.status)
+            except (ValueError, TypeError):
+                return _pv_refuse(500, "Something went wrong.")
+        for k in [k for k in resp.headers.keys() if k.lower().startswith("access-control-")]:
+            del resp.headers[k]
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+    return preview_mw
 
 
 def can() -> dict:
@@ -665,6 +817,7 @@ def can() -> dict:
 def install(api_app) -> None:
     """Called by bot.build_api_app after admin_panel.install: the panel routes are registered on import (route); the
     preview's pages and its ticket swap live on the website's host."""
+    api_app.middlewares.append(preview_middleware())   # innermost: after the panel's, the website's and the API's
     api_app.router.add_route("*", "/preview-site", http_preview_page)
     api_app.router.add_route("*", "/preview-app", http_preview_page)
     api_app.router.add_route("*", "/api/preview/open", http_preview_open)

@@ -366,6 +366,7 @@
     var bar = h("div", { class: "pvbar" }, [h("span", { class: "small muted", id: "pvLabel", text: "Opening…" }), reload]);
     holder.appendChild(bar);
     holder.appendChild(h("p", { class: "muted small", text: "View only: nothing you tap in it can order, pay, send or change anything. Prices and edits are as they are now." }));
+    if (pv.mode !== "visitor" && !pv.subject) { bar.firstChild.textContent = "Choose who to preview as."; return; }
     var open = function () { return api("POST", "shop/preview/open", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject }); };
     var r = pv.mode === "visitor" ? await open() : await P.withStepUp(open);
     if (!live() || S.seg !== "preview") return;
@@ -379,7 +380,70 @@
   }
   P.shopPreview = previewSegment;
 
-  // --- Preview (S4 adds the customer / coworker choice) -----------------------------------------------------------
+  // --- Preview as a customer / a coworker (S4): a fresh check, then their own Shop, view only, passwords hidden ------
+  var WHO = [["visitor", "A visitor"], ["customer", "A customer"], ["coworker", "A coworker"]];
+  function previewWho(body, box, pv) {
+    var chips = h("div", { class: "chips" });
+    WHO.forEach(function (w) {
+      var b = h("button", { type: "button", class: pv.mode === w[0] ? "on" : "", text: w[1], "data-who": w[0] });
+      b.addEventListener("click", function () { if (pv.mode !== w[0]) { pv.mode = w[0]; pv.subject = null; pv.subjectLabel = ""; } screenShop(); });
+      chips.appendChild(b);
+    });
+    body.appendChild(chips);
+    if (pv.mode === "visitor" || pv.flavour === "toolkit") return;
+    var row = h("div", { class: "stack" });
+    body.appendChild(row);
+    if (pv.subject) {
+      var change = h("button", { class: "btn line small", type: "button", text: "Change" });
+      change.addEventListener("click", function () { pv.subject = null; screenShop(); });
+      row.appendChild(h("div", { class: "row" }, [h("b", { text: pv.subjectLabel }), change]));
+      row.appendChild(h("p", { class: "muted small", text: pv.mode === "customer" ? "Their Shop as they see it: the website's page for a website customer, else the Telegram Shop. Passwords, serials and codes stay hidden." : "The Shop with this coworker's prices and orders, view only." }));
+      return;
+    }
+    if (pv.mode === "coworker") {
+      api("GET", "shop/preview/coworkers").then(function (r) {
+        if (!r.ok) { row.appendChild(msg("err", r.error)); return; }
+        if (!r.coworkers.length) { row.appendChild(h("p", { class: "muted", text: "No coworkers." })); return; }
+        r.coworkers.forEach(function (c) {
+          var b = h("button", { type: "button", class: "ihead card", "data-cw": String(c.id) }, [h("span", { class: "imain" }, [h("b", { text: c.name }), h("span", { class: "muted small", text: "Coworker #" + c.id })])]);
+          b.addEventListener("click", function () { pv.subject = c.id; pv.subjectLabel = "Coworker " + c.name; screenShop(); });
+          row.appendChild(b);
+        });
+      });
+      return;
+    }
+    var search = h("input", { type: "text", placeholder: "Customer: Telegram ID or @username", "aria-label": "Find a customer to preview", maxlength: "64" });
+    var res = h("div", { class: "inbox" }), timer;
+    row.appendChild(search); row.appendChild(res);
+    search.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(async function () {
+        var q = search.value.trim(); res.textContent = "";
+        if (!q) return;
+        var r = await api("GET", "shop/customers?q=" + encodeURIComponent(q));
+        if (q !== search.value.trim()) return;
+        if (!r.ok) { res.appendChild(msg("err", r.error)); return; }
+        if (!r.customers.length) { res.appendChild(h("p", { class: "muted", text: "No customer found." })); return; }
+        r.customers.forEach(function (u) {
+          var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: u.username ? "@" + u.username : "ID " + u.user_id }), h("span", { class: "muted small", text: "ID " + u.user_id })])]);
+          b.addEventListener("click", function () { previewCustomer(u.user_id, u.username ? "@" + u.username : "ID " + u.user_id); });
+          res.appendChild(b);
+        });
+      }, 350);
+    });
+  }
+  function previewCustomer(uid, label) {
+    S.pv.mode = "customer"; S.pv.subject = uid; S.pv.subjectLabel = "Customer " + (label || uid);
+    if (S.pv.flavour === "toolkit") S.pv.flavour = "app";
+    S.seg = "preview"; P.st.tab = "shop"; P.screenReady();
+  }
+  P.shopPreviewWho = previewWho;
+  P.previewCustomer = previewCustomer;
+  P.shopConvActions = function (uid) {
+    var b = h("button", { class: "btn line small", type: "button", text: "👁 Preview as them" });
+    b.addEventListener("click", function () { previewCustomer(uid, S.conv.name); });
+    return b;
+  };
   function shopPreview(body, box) {
     body.textContent = "";
     if (P.shopPreview) return P.shopPreview(body, box);

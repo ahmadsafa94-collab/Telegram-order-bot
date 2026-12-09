@@ -15028,6 +15028,16 @@ def _web_session_user_id(uid_str, token):
 
 
 def _web_session(request, required: bool = True):
+    token = _web_request_token(request)
+    if isinstance(token, str) and token.startswith("pv_"):   # 👁 G11: the panel's preview of this website customer
+        pv = _PREVIEW.get()
+        account = None
+        if pv and pv["mode"] == "customer" and hmac.compare_digest(pv["token"].encode(), token.encode()):
+            row = db_web_account(user_id=pv["subject"])
+            account = dict(row, session_hash=None, session_via="preview") if row else None
+        if account is None and required:
+            raise _WebError(401, "Please log in again.")
+        return account
     account = db_web_session(_web_request_token(request))
     if account is None and required:
         raise _WebError(401, "Please log in again.")
@@ -17215,7 +17225,7 @@ def _web_verified_account(request) -> dict:
     account = _web_session(request)
     if not _web_account_trusted(account):
         raise _WebError(403, "Confirm your email address first: open the link we emailed you.")
-    if _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
+    if _PREVIEW.get() is None and _web_session_user_id(account["user_id"], _web_request_token(request)) is None:
         raise _WebError(401, "Please log in again.")
     return account
 
@@ -20993,6 +21003,22 @@ def _mini_app_token(user_id: int) -> str:
     return hmac.new(BOT_TOKEN.encode(), str(user_id).encode(), hashlib.sha256).hexdigest()
 
 
+# 👁 The admin panel's customer / coworker preview (G11 S4): panel_shop's middleware sets this, for one allowed GET at a
+# time, to {"token", "mode", "subject"} when the request carries a live pv_ token; outside it a pv_ token is nobody.
+import contextvars as _contextvars  # noqa: E402
+_PREVIEW = _contextvars.ContextVar("shop_preview", default=None)
+
+
+def _preview_user(uid_str: str, token: str):
+    """The user a pv_ token stands for inside its own preview request: the customer, or (a coworker's preview) the
+    admin id with the coworker taken from the preview (_effective_preview_coworker_id); else None."""
+    pv = _PREVIEW.get()
+    if not pv or not isinstance(token, str) or not hmac.compare_digest(pv["token"].encode(), token.encode()):
+        return None
+    who = pv["subject"] if pv["mode"] == "customer" else ADMIN_CHAT_ID
+    return who if str(uid_str) == str(who) else None
+
+
 def _verify_mini_app_token(uid_str: str, token: str):
     """Returns the verified user_id (int) if token matches uid_str, else
     None. The only safe way to know which customer a Mini App API request
@@ -21001,6 +21027,8 @@ def _verify_mini_app_token(uid_str: str, token: str):
     would let anyone read anyone else's data just by changing the number."""
     if not uid_str or not token:
         return None
+    if isinstance(token, str) and token.startswith("pv_"):
+        return _preview_user(uid_str, token)   # 👁 G11: only inside its own preview request, read only
     if isinstance(token, str) and token.startswith("ws_"):
         # 🌐 a web shop session (1 Dec 2026): refused unless WEB_SHOP_ENABLED; never the admin or a coworker
         return _web_session_user_id(uid_str, token)
@@ -21180,6 +21208,8 @@ def _verify_request_user(request):
     G1 (7 Dec 2026): while 🔒 Lock Telegram admin is on, the admin's Mini App token is refused (an admin surface opened
     from Telegram); the admin panel itself never comes through here."""
     user_id = _verify_mini_app_token(request.query.get("uid", ""), _request_token(request))
+    if _PREVIEW.get() is not None:
+        return user_id   # 👁 G11: a panel preview (read only) is not a Telegram admin surface: no lock, no inbox mark
     if user_id and user_id == ADMIN_CHAT_ID and _tg_admin_locked():
         return None
     if user_id and user_id == ADMIN_CHAT_ID:
@@ -21212,6 +21242,12 @@ def _effective_preview_coworker_id(request, user_id: int):
     correctly. Trusted only when user_id itself was token-verified as
     ADMIN_CHAT_ID, so no other caller can spoof another coworker's data by
     adding the same query param."""
+    pv = _PREVIEW.get()
+    if pv is not None:   # 👁 G11: the panel's preview: its coworker, never a query parameter
+        if pv["mode"] == "coworker":
+            return pv["subject"]
+        login = db_get_user_coworker(user_id) if user_id and user_id != ADMIN_CHAT_ID else None
+        return login[0] if login else None
     if _is_web_session_request(request):
         return None   # 🌐 a web session is never a coworker nor the admin's preview
     if user_id == ADMIN_CHAT_ID:
@@ -21489,7 +21525,7 @@ async def http_announcements(request):
     items = [{"id": i, "body": body, "date": (created or "")[:10], "new": i not in seen}
              for i, body, created in db_list_announcements(50)]
     unseen = sum(1 for it in items if it["new"])
-    if request.query.get("mark") == "1":
+    if request.query.get("mark") == "1" and _PREVIEW.get() is None:   # 👁 G11: a preview never marks anything read
         for it in items:
             if it["new"]:
                 db_mark_announcement_seen(user_id, it["id"])
@@ -24388,7 +24424,12 @@ async def http_my_prices(request):
     is_admin = user_id == ADMIN_CHAT_ID and not _is_web_session_request(request)
     cid = None
     preview = request.query.get("previewcw", "")
-    if preview and is_admin:
+    pv = _PREVIEW.get()
+    if pv is not None:   # 👁 G11: the panel's preview sees what that coworker / customer sees (no percentage)
+        is_admin, preview = False, ""
+    if pv is not None and pv["mode"] == "coworker":
+        cid = pv["subject"]
+    elif preview and is_admin:
         cid = int(preview) if preview.isdigit() else None
         if cid is None or not db_get_coworker(cid):
             return web.json_response({"ok": False, "error": "That coworker no longer exists."}, status=404, headers=headers)
