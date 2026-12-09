@@ -12974,6 +12974,32 @@ async def imd_catalog_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
 
 
+SYNC_SERIALS_TIMEOUT = 180     # G12 F4: a reseller sync that hangs stops after 3 minutes
+_SYNC_SERIALS_LOCK = asyncio.Lock()   # one sync at a time (Telegram's /syncserials and the panel's Shop → Stock)
+
+
+def sync_serials_running() -> bool:
+    return _SYNC_SERIALS_LOCK.locked()
+
+
+async def sync_serials_core(username: str, password: str, status_cb, bot=None, admin_id=None) -> dict:
+    """The reseller sync, shared by /syncserials and the panel (G12): fetch the unused 6-month and 1-year serials (never
+    stores or logs the credentials), add the new ones → {found: {6m, 1y}, added: {6m, 1y}, now: {6m, 1y}}. One at a time
+    (ValueError "already running"), at most SYNC_SERIALS_TIMEOUT seconds (ValueError); the fetch's own errors pass on."""
+    if _SYNC_SERIALS_LOCK.locked():
+        raise ValueError("A reseller sync is already running. Try again when it has finished.")
+    async with _SYNC_SERIALS_LOCK:
+        try:
+            results = await asyncio.wait_for(
+                sync_imd_reseller_serials(username, password, status_cb, bot=bot, admin_id=admin_id), SYNC_SERIALS_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise ValueError("The reseller portal took too long (over 3 minutes), so the sync stopped. Nothing was added; "
+                             "try again later.") from None
+        added = {"6m": db_bulk_insert_serials("6m", results["6m"]), "1y": db_bulk_insert_serials("1y", results["1y"])}
+    return {"found": {"6m": len(results["6m"]), "1y": len(results["1y"])}, "added": added,
+            "now": {"6m": db_count_serials("6m"), "1y": db_count_serials("1y")}}
+
+
 async def sync_serials_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Admin-only /syncserials: logs into the iMD reseller portal, pulls
     the unused 6-month and 1-year serial lists, and adds any new ones to
@@ -13020,17 +13046,13 @@ async def sync_serials_password_reply(update: Update, context: ContextTypes.DEFA
             pass
 
     try:
-        results = await sync_imd_reseller_serials(
-            username, password, update_status, bot=context.bot, admin_id=ADMIN_CHAT_ID,
-        )
-        added_6m = db_bulk_insert_serials("6m", results["6m"])
-        added_1y = db_bulk_insert_serials("1y", results["1y"])
+        r = await sync_serials_core(username, password, update_status, bot=context.bot, admin_id=ADMIN_CHAT_ID)
         await update_status(
             f"✅ Sync complete.\n\n"
-            f"6 Months: {len(results['6m'])} found on the portal, {added_6m} new added\n"
-            f"1 Year: {len(results['1y'])} found on the portal, {added_1y} new added\n\n"
-            f"Pool now has {db_count_serials('6m')} available 6-month and "
-            f"{db_count_serials('1y')} available 1-year serials."
+            f"6 Months: {r['found']['6m']} found on the portal, {r['added']['6m']} new added\n"
+            f"1 Year: {r['found']['1y']} found on the portal, {r['added']['1y']} new added\n\n"
+            f"Pool now has {r['now']['6m']} available 6-month and "
+            f"{r['now']['1y']} available 1-year serials."
         )
     except ValueError as e:
         await update_status(f"❌ {e}")

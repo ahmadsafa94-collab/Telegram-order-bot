@@ -246,6 +246,50 @@
     line.appendChild(inp); line.appendChild(b);
   };
 
+  // --- S6: 🔄 the iMD reseller sync (username and password typed each time, never kept) -------------------------------
+  P.stockExtras = function (body, box, d) {
+    if (!d.can.sync) return;
+    var sy = d.sync || {}, out = h("div", { class: "stack" });
+    var user = h("input", { type: "text", autocomplete: "off", spellcheck: "false", autocapitalize: "off", "aria-label": "Reseller username", placeholder: "Username", maxlength: "200" });
+    var pw = h("input", { type: "password", autocomplete: "off", "aria-label": "Reseller password", placeholder: "Password", maxlength: "200" });
+    var go = h("button", { class: "btn em wide", type: "button", text: "🔄 Sync from the reseller portal" });
+    var card = h("section", { class: "card stack synccard", id: "stockSync" }, [h("b", { text: "🔄 Reseller sync (iMD 6 Months and 1 Year)" }),
+      h("p", { class: "muted small", text: "Logs in to sg.imedicaldoctor.net and adds your unused serials that aren't here yet. About 20–45 seconds; it stops if the site shows its bot check. The password is used once and never kept." }),
+      user, pw, go, out]);
+    body.appendChild(card);
+    function draw(s) {
+      out.textContent = "";
+      if (!s) return;
+      if (s.state === "running" || s.running) { out.appendChild(msg("warn", "⏳ " + (s.step || "Working…"))); go.disabled = true; return; }
+      go.disabled = false;
+      if (s.state === "done" && s.result) {
+        var r = s.result;
+        out.appendChild(msg("ok", "✅ 6 Months: " + r.found["6m"] + " found, " + r.added["6m"] + " new · 1 Year: " + r.found["1y"] + " found, " + r.added["1y"] + " new. Now " + r.now["6m"] + " and " + r.now["1y"] + " left."));
+      } else if (s.state === "failed" && s.result) out.appendChild(msg("err", s.result.error || "The sync failed."));
+    }
+    function poll() {
+      setTimeout(async function () {
+        if (!live() || T.view) return;
+        var r = await api("GET", "shop/stock/sync/state");
+        if (!r || !r.ok) return;
+        draw(r.sync);
+        if (r.sync.state === "running" || r.sync.running) poll(); else T.again();
+      }, 2000);
+    }
+    draw(sy.state === "idle" ? null : sy);
+    if (sy.state === "running" || sy.running) poll();
+    go.addEventListener("click", async function () {
+      if (!user.value.trim() || !pw.value) { setMsg(box, "err", "Type the reseller portal's username and password."); return; }
+      P.busy(go, true);
+      var key = P.idem();
+      var r = await P.withStepUp(function () { return api("POST", "shop/stock/sync", { username: user.value, password: pw.value, idem: key }); });
+      P.busy(go, false);
+      if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error || "That didn't work."); return; }
+      pw.value = "";
+      draw(r.sync); poll();
+    });
+  };
+
   P.shopStock = stock;
   P.stockState = T;
 })();

@@ -9,7 +9,9 @@ row, a log line, an idem cache, a note or an Inbox item, never a tail in those e
 stored or logged.
 """
 
+import asyncio
 import logging
+import time
 
 import admin_panel as ap
 from admin_panel import PanelError, _j, route
@@ -102,8 +104,13 @@ async def api_stock_list(request, sess):
                         for r in rows]})
 
 
+_SYNC = {"state": "idle", "step": "", "result": None, "at": 0.0}   # the panel's reseller sync (S6); never credentials
+_SYNC_TASKS: set = set()
+
+
 def sync_state() -> dict:
-    return {"state": "idle"}
+    return {"state": _SYNC["state"], "step": _SYNC["step"], "result": _SYNC["result"], "at": _SYNC["at"],
+            "running": _SYNC["state"] == "running" or S().sync_serials_running()}
 
 
 # --- S2: the writes ------------------------------------------------------------------------------------------------
@@ -306,3 +313,65 @@ async def api_stock_threshold(request, sess):
     undo = {"route": "shop/stock/threshold", "body": {"pool": pool, "n": cur, "expect": n}}
     return ap._done(data, {"ok": True, "pools": pools_payload(), "undo": undo,
                            "note": f"{_label(pool)}: " + (f"alert at {n} or fewer left." if n else "no low-stock alert.")})
+
+
+# --- S6: 🔄 the iMD reseller sync, from the panel ----------------------------------------------------------------------
+# The username and password are typed each time and live only in the running task's closure: never stored, logged,
+# audited or cached (the idem keeps {started: true}). The sync itself is bot.sync_serials_core (one at a time, 3 minutes
+# at most). The result goes to the owner in Telegram from the task (not his own update's task, so an Inbox item too).
+
+@route("shop/stock/sync", "POST")
+async def api_stock_sync(request, sess):
+    """{username, password, idem} → {started: true}; then GET shop/stock/sync/state for the progress."""
+    data, replay = await ap._shop_action(request, sess, "stocksync", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    username, password = data.pop("username", None), data.pop("password", None)
+    if not isinstance(username, str) or not isinstance(password, str) or not username.strip() or not password \
+            or len(username) > 200 or len(password) > 200:
+        _ps()._bad(data, "Type the reseller portal's username and password.")
+    if _SYNC["state"] == "running" or s.sync_serials_running():
+        return ap._done(data, {"ok": False, "code": "running", "error": "A reseller sync is already running.",
+                               "sync": sync_state()}, 409)
+    if not s._web_rate(f"apanel:stocksync:{sess['id']}", 3, 600):
+        ap._idem_drop(data)
+        raise PanelError(429, "At most 3 syncs in 10 minutes. Wait a little.", "rate")
+    bot, admin = ap._bot(request), ap._admin_id()
+    _SYNC.update(state="running", step="Starting…", result=None, at=time.time())
+
+    async def step(text):
+        _SYNC["step"] = str(text)[:200]
+
+    async def run(user=username.strip(), pw=password):
+        try:
+            r = await s.sync_serials_core(user, pw, step, bot=bot, admin_id=admin)
+            _SYNC.update(state="done", step="", result=r, at=time.time())
+            ap.audit("stock_sync", None, None, {"found": r["found"], "added": r["added"], "now": r["now"]})
+            text = (f"🖥 Reseller sync from the panel: 6 Months {r['found']['6m']} found, {r['added']['6m']} new · "
+                    f"1 Year {r['found']['1y']} found, {r['added']['1y']} new. Now {r['now']['6m']} and {r['now']['1y']} left.")
+        except ValueError as e:
+            _SYNC.update(state="failed", step="", result={"error": str(e)[:300]}, at=time.time())
+            ap.audit("stock_sync", None, None, {"error": "refused"}, "failed")
+            text = f"❌ Reseller sync from the panel: {str(e)[:300]}"
+        except Exception as e:
+            logger.warning("panel: reseller sync failed (%s)", type(e).__name__)
+            _SYNC.update(state="failed", step="", result={"error": f"The sync stopped ({type(e).__name__})."},
+                         at=time.time())
+            ap.audit("stock_sync", None, None, {"error": type(e).__name__}, "failed")
+            text = f"❌ Reseller sync from the panel stopped ({type(e).__name__})."
+        if bot is not None and admin:
+            try:
+                await bot.send_message(chat_id=admin, text=text)
+            except Exception as e:
+                logger.warning("panel: sync result not sent (%s)", type(e).__name__)
+    task = asyncio.get_running_loop().create_task(run())
+    _SYNC_TASKS.add(task)
+    task.add_done_callback(_SYNC_TASKS.discard)
+    ap.audit("stock_sync_start", request, sess, {"started": True})
+    return ap._done(data, {"ok": True, "started": True, "sync": sync_state()})
+
+
+@route("shop/stock/sync/state", "GET")   # admin_panel.ROUTES is keyed by name only: not the POST's name
+async def api_stock_sync_state(request, sess):
+    return _j({"ok": True, "sync": sync_state(), "pools": pools_payload()})
