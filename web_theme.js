@@ -579,6 +579,12 @@ function wtField(label,value,what){
   const b=f.querySelector('.wt-copy'); b.setAttribute('aria-label','Copy the '+what.toLowerCase()); b.onclick=()=>wtCopy(b,value,what);
   return f;
 }
+// a field with nothing to copy (iMD by email link: "Username — set by you", owner 9 Dec 2026)
+function wtFieldPlain(label,value){
+  const f=wtEl('<div class="wt-field"><span class="wt-field-l"></span><div class="wt-field-row"><span class="wt-field-v"></span></div></div>');
+  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-v').textContent=value;
+  return f;
+}
 function wtBuildDelSheet(){
   if(document.getElementById('wtDelOverlay')) return;
   document.body.appendChild(wtEl('<div class="overlay" id="wtDelOverlay" onclick="if(event.target===this)wtCloseDelivery()"><div class="sheet" role="dialog" aria-labelledby="wtDelTitle">'
@@ -619,6 +625,7 @@ function wtDrawCard(body,c){
     const lbl=c.username_label||'Username';
     if(c.username) box.appendChild(wtField(lbl,c.username,lbl));
     if(c.password) box.appendChild(wtField('Password',c.password,'Password'));
+    if(c.set_by_you){ box.appendChild(wtFieldPlain('Username','set by you')); box.appendChild(wtFieldPlain('Password','set by you')); }
     if(c.web_username){
       sec(c.web_title||('Website credentials'+(c.web_host?' ('+c.web_host+')':'')),'wt-cred-h');
       const wb=document.createElement('div'); wb.className='wt-fields wt-fields-web'; body.appendChild(wb);

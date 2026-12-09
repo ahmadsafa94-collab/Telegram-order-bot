@@ -276,9 +276,13 @@ def credentials(message: str) -> tuple:
     """(username, password) as delivered, read from the delivery message ('Username: x' / 'Password: y' lines;
     a redeem code counts as the username)."""
     text = message or ""
-    u, p = _USER_RE.search(text), _PASS_RE.search(text)
+    # iMD new account by email link (9 Dec 2026): "Username: set by you" is skipped (the email is the login), and the
+    # password "set by you" is left empty.
+    u = next((m for m in _USER_RE.finditer(text) if m.group(1).strip().lower() != "set by you"), None)
+    p = _PASS_RE.search(text)
     user = u.group(1) if u else (_CODE_RE.search(text).group(1) if _CODE_RE.search(text) else "")
-    return user, (p.group(1) if p else "")
+    password = p.group(1) if p else ""
+    return user, ("" if password.strip().lower() == "set by you" else password)
 
 
 _DURATION_RE = re.compile(r"\s*[-–—(:,|]?\s*\b\d+\s*(?:years?|yrs?|months?|weeks?|days?)\b\s*\)?", re.I)
