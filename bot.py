@@ -5185,10 +5185,10 @@ def serial_add_plan(pool: str, codes: list) -> dict:
                     f"SELECT id, code, duration, status, used_for_order FROM serials WHERE code IN ({marks})", chunk):
                 found[code] = (sid, dur, status, order)
         row = conn.execute("SELECT LENGTH(code), COUNT(*) FROM serials WHERE duration = ? GROUP BY LENGTH(code) "
-                           "ORDER BY COUNT(*) DESC, LENGTH(code) LIMIT 1", (pool,)).fetchone()
+                           "ORDER BY COUNT(*) DESC, LENGTH(code) DESC LIMIT 1", (pool,)).fetchone()
     finally:
         conn.close()
-    usual = row[0] if row else None
+    usual = row[0] if row and row[1] >= 3 else None   # a "usual" length needs a few codes to go by
     out = {"new": [], "same_pool": [], "other_pool": [], "used": [], "odd_length": [], "usual_length": usual}
     for code in codes:
         f = found.get(code)
@@ -5289,6 +5289,29 @@ def serial_status_of(code: str):
     finally:
         conn.close()
     return row[0] if row else None
+
+
+SERIAL_LOW_DEFAULT = 5          # 📦 alert when a pool has this many or fewer left (0 = no low alert); per pool in app_meta
+
+
+def serial_low_threshold(pool: str) -> int:
+    """The pool's low-stock alert threshold (app_meta serial_low_at:<pool>; SERIAL_LOW_DEFAULT when unset), 0..500."""
+    raw = db_get_meta(f"serial_low_at:{pool}")
+    if raw is None:
+        return SERIAL_LOW_DEFAULT
+    try:
+        return max(0, min(500, int(raw)))
+    except (TypeError, ValueError):
+        return SERIAL_LOW_DEFAULT
+
+
+def serial_level(left: int, threshold: int) -> str:
+    """empty (none left), low (at or under the threshold, when there is one) or ok."""
+    if left <= 0:
+        return "empty"
+    if threshold > 0 and left <= threshold:
+        return "low"
+    return "ok"
 
 
 def serial_pool_items() -> dict:
@@ -25248,6 +25271,7 @@ def build_api_app(application):
     admin_panel.install(api_app, sys.modules[__name__])   # /admin* (admin host only) and /api/panel/* (bots' keys)
     import panel_shop   # 🛍 the panel's Shop tab (G11): editor, customer preview, bot views
     panel_shop.install(api_app)
+    import panel_stock  # noqa: F401  📦 the Shop tab's Stock segment (G12): its routes register on import
     return api_app
 
 

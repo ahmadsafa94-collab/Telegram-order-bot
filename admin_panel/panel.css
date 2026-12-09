@@ -282,3 +282,23 @@ input[inputmode=decimal]{min-height:46px;border:1.5px solid var(--line2);border-
 .phone{width:100%;max-width:390px;margin:0 auto;border:10px solid var(--dark);border-radius:34px;overflow:hidden;background:#fff;box-shadow:var(--sh)}
 .phone iframe{display:block;width:100%;height:700px;border:0;background:#fff}
 @media (min-height:900px){.phone iframe{height:780px}}
+/* 📦 Shop → Stock (G12) */
+.pools{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.pcard.lv-low{border-color:#f0c36b}
+.pcard.lv-empty{border-color:var(--red)}
+.phead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.phead b{font-size:15.5px}
+.pleft{display:flex;align-items:baseline;gap:4px}
+.pnum{font-size:34px;line-height:1;font-variant-numeric:tabular-nums}
+.pthr{align-items:center;gap:8px}
+.pthr input{width:84px;flex:none}
+.pitems{display:flex;flex-wrap:wrap;gap:6px}
+.pitems button{border:none;cursor:pointer;font:inherit}
+.stockrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px}
+.smain{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 180px}
+.stail{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14.5px;letter-spacing:.5px;overflow-wrap:anywhere}
+.sacts{gap:6px;flex-wrap:wrap}
+.stockta{width:100%;min-height:140px;border:1.5px solid var(--line2);border-radius:12px;padding:10px 12px;font:inherit;font-size:14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#fff;color:var(--ink);resize:vertical}
+.plan{margin:0;padding-left:18px;font-size:13.5px}
+.plan li+li{margin-top:3px}
+.synccard input{width:100%}

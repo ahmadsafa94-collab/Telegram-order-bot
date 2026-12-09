@@ -10,7 +10,7 @@
   var S = { seg: "editor", q: "", filter: "all", open: null, cat: null, bots: "start", total: "30", conv: { q: "", uid: null, chan: "shop" } };
   P.tabs.shop = screenShop;
 
-  var SEGS = [["editor", "Editor"], ["preview", "Preview"], ["bots", "Bots"]];
+  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["preview", "Preview"], ["bots", "Bots"]];
   function screenShop() {
     var seg = h("div", { class: "seg", role: "tablist" });
     SEGS.forEach(function (p) {
@@ -21,6 +21,7 @@
     var box = h("div", { id: "shopMsg" }), body = h("div", { id: "shopBody", class: "shopbody" }, [h("p", { class: "muted", text: "Loading…" })]);
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Shop" }), seg]), box, body]);
     if (S.flash) { setMsg(box, S.flash[0], S.flash[1]); S.flash = null; }
+    if (S.seg === "stock" && P.shopStock) return P.shopStock(body, box, screenShop);   // stock.js (G12)
     if (S.seg === "preview") return shopPreview(body, box);
     if (S.seg === "bots") return shopBots(body, box);
     return shopEditor(body, box);
@@ -329,6 +330,7 @@
     done.addEventListener("click", close);
   }
   P.shopItemActions = itemActions;
+  P.shopUi = { overlay: overlay, review: review, S: S };   // stock.js (G12) uses the same sheets
   P.shopGroupActions = groupActions;
   P.shopEditorExtras = editorExtras;
 
