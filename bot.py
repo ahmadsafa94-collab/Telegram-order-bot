@@ -5222,8 +5222,9 @@ def imd_set_unit_serial(fid: int, code: str) -> tuple:
         conn.commit()
     finally:
         conn.close()
-    logger.info("iMD serial of unit %s (order #%s) edited by the admin: %s -> %s", fid, order_id,
-                ", ".join(before) or "-", ", ".join(stored))
+    # Counts only: serials never go in the logs.
+    logger.info("iMD serial of unit %s (order #%s) edited by the admin: %d code(s) -> %d code(s), %d taken from the pool",
+                fid, order_id, len(before), len(stored), len(take))
     return "", " ".join(notes)
 
 
