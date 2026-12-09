@@ -5422,7 +5422,7 @@ def serial_low_summary() -> list:
 async def _serial_low_send(text: str) -> None:
     bot = _SERIAL_LOW_BOT.get("bot") or _WEB_BOT.get("bot")
     if bot is None or not ADMIN_CHAT_ID:
-        logger.warning("Stock alert not sent: no bot yet")
+        logger.info("Stock alert not sent: no bot yet")   # only before start-up finishes (and in tests)
         return
     try:
         await bot.send_message(chat_id=ADMIN_CHAT_ID, text=text)
