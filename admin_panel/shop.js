@@ -10,9 +10,9 @@
   var S = { seg: "editor", q: "", filter: "all", open: null, cat: null, bots: "start", total: "30", conv: { q: "", uid: null, chan: "shop" } };
   P.tabs.shop = screenShop;
 
-  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["preview", "Preview"], ["bots", "Bots"]];
+  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["cw", "👥 Coworker prices"], ["preview", "Preview"], ["bots", "Bots"]];
   function screenShop() {
-    var seg = h("div", { class: "seg", role: "tablist" });
+    var seg = h("div", { class: "seg shopseg", role: "tablist" });
     SEGS.forEach(function (p) {
       var b = h("button", { type: "button", class: S.seg === p[0] ? "on" : "", text: p[1], "data-sseg": p[0] });
       b.addEventListener("click", function () { S.seg = p[0]; screenShop(); });
@@ -22,6 +22,7 @@
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Shop" }), seg]), box, body]);
     if (S.flash) { setMsg(box, S.flash[0], S.flash[1]); S.flash = null; }
     if (S.seg === "stock" && P.shopStock) return P.shopStock(body, box, screenShop);   // stock.js (G12)
+    if (S.seg === "cw" && P.shopCw) return P.shopCw(body, box, screenShop);         // cwprices.js (👥 Coworker prices)
     if (S.seg === "preview") return shopPreview(body, box);
     if (S.seg === "bots") return shopBots(body, box);
     return shopEditor(body, box);
