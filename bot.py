@@ -5129,6 +5129,183 @@ def db_finalize_serial(serial_id: int, order_id: int, success: bool, mark_not_wo
     conn.close()
 
 
+# ------------------------------------------------------------------
+# SERIAL STOCK CORES (MAP G12, 9 Dec 2026): one place for adding, listing, deleting and putting back serials, shared by
+# 🔑 Serials in Telegram, the Mini App's admin sheet and the admin panel's Shop → Stock. All synchronous (no await), so
+# each one is atomic against the bot's coroutines: compare and write in one function, the status in the WHERE.
+# ------------------------------------------------------------------
+SERIAL_ADD_MAX = 1000           # codes in one paste (the Mini App's limit)
+SERIAL_CODE_MAX_LEN = 200
+
+
+def serial_codes_clean(text) -> tuple:
+    """A pasted block → (codes without repeats, in order; how many repeats; error or None). The Mini App's rules and
+    exact errors: at least one code, at most SERIAL_ADD_MAX, none longer than SERIAL_CODE_MAX_LEN."""
+    if not isinstance(text, str):
+        return [], 0, "Invalid request"
+    codes = parse_serial_codes(text)
+    if not codes:
+        return [], 0, "Paste at least one code."
+    if len(codes) > SERIAL_ADD_MAX or any(len(c) > SERIAL_CODE_MAX_LEN for c in codes):
+        return [], 0, "Too many codes at once, or a code is too long."
+    unique = list(dict.fromkeys(codes))
+    return unique, len(codes) - len(unique), None
+
+
+def serial_add_core(pool, text, strict: bool = True) -> tuple:
+    """Adds the codes pasted in `text` to `pool` → ({added, skipped, total}, None) or (None, error). strict (the Mini
+    App, the panel): the pool must exist and serial_codes_clean's rules apply; not strict (Telegram's ➕ Add Serials and
+    /addserials): every code parsed is tried, as always. skipped = codes pasted (repeats included) − added."""
+    if strict:
+        if pool not in SERIAL_POOL_LABELS or not isinstance(text, str):
+            return None, "Invalid request"
+        unique, repeated, error = serial_codes_clean(text)
+        if error:
+            return None, error
+        pasted = len(unique) + repeated
+        added = db_add_serials(pool, unique)
+    else:
+        codes = parse_serial_codes(text)
+        pasted = len(codes)
+        added = db_add_serials(pool, codes)
+    return {"added": added, "skipped": pasted - added, "total": db_count_serials(pool)}, None
+
+
+def serial_add_plan(pool: str, codes: list) -> dict:
+    """Read only: what adding these (repeat-free) codes to `pool` would do. {new: [codes], same_pool: [codes],
+    other_pool: [{code, pool, label}], used: [{code, order, pool}], odd_length: [codes among new whose length isn't the
+    pool's usual], usual_length: int|None}. A code already used anywhere counts as used."""
+    found = {}
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        for i in range(0, len(codes), 500):
+            chunk = codes[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for sid, code, dur, status, order in conn.execute(
+                    f"SELECT id, code, duration, status, used_for_order FROM serials WHERE code IN ({marks})", chunk):
+                found[code] = (sid, dur, status, order)
+        row = conn.execute("SELECT LENGTH(code), COUNT(*) FROM serials WHERE duration = ? GROUP BY LENGTH(code) "
+                           "ORDER BY COUNT(*) DESC, LENGTH(code) LIMIT 1", (pool,)).fetchone()
+    finally:
+        conn.close()
+    usual = row[0] if row else None
+    out = {"new": [], "same_pool": [], "other_pool": [], "used": [], "odd_length": [], "usual_length": usual}
+    for code in codes:
+        f = found.get(code)
+        if f is None:
+            out["new"].append(code)
+            if usual and len(code) != usual:
+                out["odd_length"].append(code)
+        elif f[2] == "used":
+            out["used"].append({"code": code, "order": f[3], "pool": f[1]})
+        elif f[1] == pool:
+            out["same_pool"].append(code)
+        else:
+            out["other_pool"].append({"code": code, "pool": f[1], "label": SERIAL_POOL_LABELS.get(f[1], f[1])})
+    return out
+
+
+SERIAL_STATUSES = ("available", "pending", "held", "not_working", "used")
+
+
+def serial_pool_counts() -> dict:
+    """{pool: {available, pending, held, not_working, used}} for every pool of SERIAL_POOL_LABELS (one query)."""
+    out = {pool: {s: 0 for s in SERIAL_STATUSES} for pool in SERIAL_POOL_LABELS}
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute("SELECT duration, status, COUNT(*) FROM serials GROUP BY duration, status").fetchall()
+    finally:
+        conn.close()
+    for dur, status, n in rows:
+        if dur in out and status in out[dur]:
+            out[dur][status] = n
+    return out
+
+
+def serial_rows(pool: str, status: str, limit: int = 50, before: int = None) -> list:
+    """One pool's serials with one status, newest first: [{id, code, status, used_for_order, used_at}] (the panel masks
+    the code). before: only ids below it (the next page)."""
+    q = "SELECT id, code, status, used_for_order, used_at FROM serials WHERE duration = ? AND status = ?"
+    args = [pool, status]
+    if before:
+        q += " AND id < ?"
+        args.append(int(before))
+    q += " ORDER BY id DESC LIMIT ?"
+    args.append(int(limit))
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute(q, args).fetchall()
+    finally:
+        conn.close()
+    return [{"id": r[0], "code": r[1], "status": r[2], "used_for_order": r[3], "used_at": r[4]} for r in rows]
+
+
+def serial_delete_core(serial_id: int = None, code: str = None) -> bool:
+    """Deletes one serial, by id or by code, only while it is available or not working: a used one keeps the code's
+    UNIQUE memory (so it can't be added and given again), a pending or set-aside one belongs to an order's run."""
+    if serial_id is None and code is None:
+        return False
+    where, arg = ("id = ?", serial_id) if serial_id is not None else ("code = ?", code)
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.execute(f"DELETE FROM serials WHERE {where} AND status IN ('available', 'not_working')", (arg,))
+        conn.commit()
+    finally:
+        conn.close()
+    return cur.rowcount > 0
+
+
+def serial_clear_not_working_core(pool: str = None) -> int:
+    """Deletes every not-working serial (of one pool, or all); returns how many."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        if pool is None:
+            cur = conn.execute("DELETE FROM serials WHERE status = 'not_working'")
+        else:
+            cur = conn.execute("DELETE FROM serials WHERE status = 'not_working' AND duration = ?", (pool,))
+        conn.commit()
+    finally:
+        conn.close()
+    return cur.rowcount
+
+
+def serial_restore_core(serial_id: int) -> bool:
+    """♻️ Put back a not-working serial (the owner checked it works after all): available again, its order cleared."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.execute("UPDATE serials SET status = 'available', used_for_order = NULL "
+                           "WHERE id = ? AND status = 'not_working'", (serial_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return cur.rowcount > 0
+
+
+def serial_status_of(code: str):
+    """The status of the serial with this code, or None when there is none."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT status FROM serials WHERE code = ?", (code,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def serial_pool_items() -> dict:
+    """{pool: [item ids that draw from it]}, only items of shop_catalog_rows(): iMD 6 Months ← imd_6m, 1 Year ← imd_1y
+    and imd_2y (two serials), the Uptodate AI pools ← UPTODATE_AI_CODE_POOL."""
+    raw = {pool: [] for pool in SERIAL_POOL_LABELS}
+    for item_id, dur in IMD_DURATION_MAP.items():
+        pool = IMD_POOL_FOR_DURATION.get(dur)
+        if pool in raw:
+            raw[pool].append(item_id)
+    for item_id, pool in UPTODATE_AI_CODE_POOL.items():
+        if pool in raw:
+            raw[pool].append(item_id)
+    known = {r["id"] for r in shop_catalog_rows()}
+    return {pool: [i for i in ids if i in known] for pool, ids in raw.items()}
+
+
 def db_create_order(user_id: int, username: str, items: dict, total: float) -> int:
     conn = sqlite3.connect(DB_PATH)
     cur = conn.execute(
@@ -12305,7 +12482,7 @@ async def sync_imd_reseller_serials(username: str, password: str, status_cb,
                         results[duration].append(row[serial_col].strip())
 
             if not results[duration]:
-                logger.warning("CSV for %s parsed to 0 serials. Raw content: %s", filter_label, csv_text[:500])
+                logger.warning("CSV for %s parsed to 0 serials (%d characters).", filter_label, len(csv_text))
                 if bot and admin_id:
                     try:
                         await bot.send_message(
@@ -23834,35 +24011,22 @@ async def http_admin_serials_action(request):
     data = await _admin_json(request) or {}
     action = data.get("action")
     headers = _post_cors_headers()
-    if action == "add":
-        duration, text = data.get("duration"), data.get("codes")
-        if duration not in SERIAL_POOL_LABELS or not isinstance(text, str):
-            return _admin_bad("Invalid request")
-        codes = parse_serial_codes(text)
-        if not codes:
-            return _admin_bad("Paste at least one code.")
-        if len(codes) > 1000 or any(len(c) > 200 for c in codes):
-            return _admin_bad("Too many codes at once, or a code is too long.")
-        added = db_add_serials(duration, list(dict.fromkeys(codes)))
-        return web.json_response({"ok": True, "added": added, "skipped": len(codes) - added, "pools": _serial_pools()},
-                                 headers=headers)
+    if action == "add":   # the serial stock cores (G12), shared with the admin panel's Shop → Stock
+        result, error = serial_add_core(data.get("duration"), data.get("codes"))
+        if error:
+            return _admin_bad(error)
+        return web.json_response({"ok": True, "added": result["added"], "skipped": result["skipped"],
+                                  "pools": _serial_pools()}, headers=headers)
     if action == "remove":
         code = data.get("code")
         if not isinstance(code, str) or not code:
             return _admin_bad("Invalid request")
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.execute("DELETE FROM serials WHERE code = ? AND status IN ('available', 'not_working')", (code,))
-        conn.commit()
-        conn.close()
-        if not cur.rowcount:
+        if not serial_delete_core(code=code):
             return _admin_bad("That code is not in the pool (it may already be used).", 404)
         return web.json_response({"ok": True, "pools": _serial_pools()}, headers=headers)
     if action == "clear_not_working":
-        conn = sqlite3.connect(DB_PATH)
-        cur = conn.execute("DELETE FROM serials WHERE status = 'not_working'")
-        conn.commit()
-        conn.close()
-        return web.json_response({"ok": True, "removed": cur.rowcount, "pools": _serial_pools()}, headers=headers)
+        removed = serial_clear_not_working_core()
+        return web.json_response({"ok": True, "removed": removed, "pools": _serial_pools()}, headers=headers)
     return _admin_bad("Unknown action")
 
 
@@ -29116,11 +29280,7 @@ async def serials_remove_all_notworking(update: Update, context: ContextTypes.DE
         return
     await query.answer()
 
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.execute("DELETE FROM serials WHERE status = 'not_working'")
-    conn.commit()
-    removed = cur.rowcount
-    conn.close()
+    removed = serial_clear_not_working_core()
     await query.edit_message_text(f"🗑 Removed {removed} not-working serial(s).")
 
 
@@ -29217,12 +29377,10 @@ async def admin_input_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if mode == "add_serials":
         duration = context.user_data.pop("add_serials_duration", None)
-        codes = parse_serial_codes(text)
-        added = db_add_serials(duration, codes)
-        total = db_count_serials(duration)
+        result, _ = serial_add_core(duration, text, strict=False)
         label = SERIAL_POOL_LABELS.get(duration, duration)
         await update.message.reply_text(
-            f"Added {added} new {label} code(s) (duplicates skipped).\nTotal available now: {total}"
+            f"Added {result['added']} new {label} code(s) (duplicates skipped).\nTotal available now: {result['total']}"
         )
 
     elif mode == "remove_serial":
@@ -32844,13 +33002,11 @@ async def add_serials_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text("Duration must be '6m', '1y', 'uptodateai' or 'uptodateai1y'.")
         return
 
-    codes = parse_serial_codes(" ".join(context.args[1:]))
-    added = db_add_serials(duration, codes)
-    total_available = db_count_serials(duration)
+    result, _ = serial_add_core(duration, " ".join(context.args[1:]), strict=False)
     duration_label = SERIAL_POOL_LABELS.get(duration, duration)
     await update.message.reply_text(
-        f"Added {added} new {duration_label} code(s) (duplicates skipped).\n"
-        f"Total available now: {total_available}"
+        f"Added {result['added']} new {duration_label} code(s) (duplicates skipped).\n"
+        f"Total available now: {result['total']}"
     )
 
 
