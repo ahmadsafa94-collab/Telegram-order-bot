@@ -25,6 +25,8 @@
     body.textContent = "";
     if (!d.ok) { body.appendChild(msg("err", d.error || "The stock couldn't be loaded.")); return; }
     T.d = d;
+    var badge = document.getElementById("shopBadge"), low = d.pools.filter(function (p) { return p.level !== "ok"; }).length;
+    if (badge) { badge.hidden = !low; badge.textContent = String(low || ""); }   // the Shop tab's badge (S5)
     if (T.view && poolOf(d, T.view)) return viewPool(body, box, d, poolOf(d, T.view));
     T.view = null;
     body.appendChild(h("p", { class: "muted small", text: d.can.stock ? "Serials and codes the bot hands out by itself. Codes are hidden as ••••1234; 👁 Show needs your passkey and is logged."

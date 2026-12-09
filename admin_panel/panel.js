@@ -419,6 +419,12 @@
       b.appendChild(h("h3", { text: "Waiting now" }));
       b.appendChild(waiting([["To deliver", d.queue.pending_units], ["Receipts to check", d.queue.awaiting_check],
         ["Unread messages", d.queue.unread_inbox], ["Open tickets", d.queue.open_tickets]]));
+      if (d.queue.low_pools && d.queue.low_pools.length) {   // G12: 📦 low serial pools → Shop → Stock
+        var low = h("button", { type: "button", class: "btn line small lowpools", text: "📦 Low: " + d.queue.low_pools.map(function (p) {
+          return p.label + " (" + (p.left ? p.left + " left" : "none left") + ")"; }).join(", ") });
+        low.addEventListener("click", function () { MAPanel.openStock(); });
+        b.appendChild(low);
+      }
       var top = mini("Top products", (d.top || []).map(function (t) { return [t[0], num(t[1])]; }));
       if (top) b.appendChild(top);
       var m = mini("By payment method", (d.methods || []).map(function (t) { return [t[0] + " (" + t[2] + ")", money(t[1])]; }));
@@ -1053,7 +1059,11 @@
     var b = document.getElementById("workBadge"), n = c ? (c.receipts || 0) + (c.pending || 0) + (c.tickets || 0) + (c.messages || 0) + (c.chat || 0) + (c.utd || 0) : 0;
     if (!b) return; b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
   }
-  async function refreshWorkBadge() { var r = await api("GET", "shop/work"); if (r && r.ok) setWorkBadge(r.counts); return r; }
+  function setShopBadge(n) {   // G12: serial pools that are low or empty
+    var b = document.getElementById("shopBadge");
+    if (!b) return; b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n || "");
+  }
+  async function refreshWorkBadge() { var r = await api("GET", "shop/work"); if (r && r.ok) { setWorkBadge(r.counts); setShopBadge(r.counts.stock); } return r; }
   function idem() {
     var a = new Uint8Array(16); crypto.getRandomValues(a);
     return Array.prototype.map.call(a, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
@@ -1888,7 +1898,8 @@
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
     money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, revealButton: revealButton,
-    screenReady: function () { screenReady(); } };
+    screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
+    openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });
   document.querySelectorAll("#tabs button").forEach(function (b) {
     b.addEventListener("click", function () { st.tab = b.getAttribute("data-tab"); screenReady(); });
