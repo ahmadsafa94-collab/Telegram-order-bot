@@ -5368,8 +5368,9 @@ def _serial_low_state(pool: str) -> dict:
 
 
 def serial_low_check(pool: str, refill: bool = False):
-    """Records the pool's level; returns the alert text when it just got worse, there is a threshold (> 0) and that level
-    wasn't alerted in the last SERIAL_LOW_REPEAT seconds; None otherwise. refill: serials were just added (re-arms)."""
+    """Records the pool's level; returns the alert text when it just got worse, there is a threshold (> 0), something in
+    the Shop draws from the pool and that level wasn't alerted in the last SERIAL_LOW_REPEAT seconds; None otherwise.
+    refill: serials were just added (re-arms)."""
     if pool not in SERIAL_POOL_LABELS:
         return None
     left, t = db_count_serials(pool), serial_low_threshold(pool)
@@ -5378,7 +5379,7 @@ def serial_low_check(pool: str, refill: bool = False):
     if refill:
         st["alerted"] = {}
     text, now = None, time.time()
-    if _SERIAL_LOW_RANK[level] > _SERIAL_LOW_RANK[st["level"]] and t > 0:
+    if _SERIAL_LOW_RANK[level] > _SERIAL_LOW_RANK[st["level"]] and t > 0 and serial_pool_items().get(pool):
         try:
             last = float(st["alerted"].get(level) or 0)
         except (TypeError, ValueError):
@@ -5394,11 +5395,15 @@ def serial_low_check(pool: str, refill: bool = False):
 
 
 def serial_low_summary() -> list:
-    """The pools that are low or empty now: [{pool, label, left, level}] (the panel's badge and dashboard line)."""
-    out = []
+    """The pools that are low or empty now: [{pool, label, left, level}] (the panel's badge and dashboard line). Like the
+    alerts, only pools with a threshold (> 0) that something in the Shop draws from."""
+    out, items = [], serial_pool_items()
     for pool, label in SERIAL_POOL_LABELS.items():
+        t = serial_low_threshold(pool)
+        if not t or not items.get(pool):
+            continue
         left = db_count_serials(pool)
-        level = serial_level(left, serial_low_threshold(pool))
+        level = serial_level(left, t)
         if level != "ok":
             out.append({"pool": pool, "label": label, "left": left, "level": level})
     return out

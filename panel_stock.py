@@ -63,7 +63,8 @@ def pools_payload(counts: dict = None) -> list:
 
 @route("shop/stock/state", "GET")
 async def api_stock_state(request, sess):
-    return _j({"ok": True, "pools": pools_payload(), "can": can(), "sync": sync_state()})
+    return _j({"ok": True, "pools": pools_payload(), "can": can(), "sync": sync_state(),
+               "low": len(S().serial_low_summary())})   # the Shop tab's badge (as shop/work counts.stock)
 
 
 def _held_notes(pool: str, rows: list) -> dict:

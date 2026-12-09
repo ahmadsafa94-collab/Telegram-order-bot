@@ -25,8 +25,8 @@
     body.textContent = "";
     if (!d.ok) { body.appendChild(msg("err", d.error || "The stock couldn't be loaded.")); return; }
     T.d = d;
-    var badge = document.getElementById("shopBadge"), low = d.pools.filter(function (p) { return p.level !== "ok"; }).length;
-    if (badge) { badge.hidden = !low; badge.textContent = String(low || ""); }   // the Shop tab's badge (S5)
+    var badge = document.getElementById("shopBadge");
+    if (badge) { badge.hidden = !d.low; badge.textContent = String(d.low || ""); }   // the Shop tab's badge (S5)
     if (T.view && poolOf(d, T.view)) return viewPool(body, box, d, poolOf(d, T.view));
     T.view = null;
     body.appendChild(h("p", { class: "muted small", text: d.can.stock ? "Serials and codes the bot hands out by itself. Codes are hidden as ••••1234; 👁 Show needs your passkey and is logged."
@@ -56,7 +56,7 @@
     return card;
   }
   function thresholdLine(p, d, box) {
-    var line = h("div", { class: "row pthr" }, [h("span", { class: "small", text: p.threshold ? "Alert at ≤ " + p.threshold : "No low-stock alert" })]);
+    var line = h("div", { class: "row pthr" }, [h("span", { class: "small", text: d.can.stock ? "Alert when ≤" : p.threshold ? "Alert at ≤ " + p.threshold : "No low-stock alert" })]);
     if (P.stockThreshold) P.stockThreshold(line, p, d, box);
     return line;
   }
