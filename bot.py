@@ -19165,12 +19165,17 @@ def _web_json_ld() -> str:
 
 
 # The website's loading header (owner, 6 Dec 2026): design D's brand (the gold square and "Medic Accounts") drawn by
-# plain HTML/CSS from the very first paint, before any script has run; gone once design D is built (html.wt).
+# plain HTML/CSS from the very first paint, before any of the page's scripts has run (put in whole by _WEB_BOOT_SCRIPT);
+# gone once design D is built (html.wt).
 _WEB_BOOT_HTML = ('<div id="wtBoot" class="wt-boot" aria-hidden="true"><div class="wt-boot-in">'
                   '<svg class="wt-boot-mark" viewBox="0 0 32 32" width="34" height="34" focusable="false">'
                   '<rect width="32" height="32" rx="9" fill="#E8C46A"/>'
                   '<path d="M13 8.5h6v4.5h4.5v6H19v4.5h-6V19H8.5v-6H13z" fill="#073b2f"/></svg>'
-                  '<span class="wt-boot-name">Medic<b>Accounts</b></span></div></div>\n')
+                  '<span class="wt-boot-name">Medic<b>Accounts</b></span></div></div>')
+# Put in by a tiny inline script right after <body> (9 Dec 2026): the browser runs an inline script only once its
+# </script> has arrived, so the header appears whole. As plain markup, a slow network's packet could end inside it and
+# the page showed an empty dark bar (no gold square, no name) until the next packet came. The markup has no ' or \.
+_WEB_BOOT_SCRIPT = ("<script>document.body.insertAdjacentHTML('afterbegin','" + _WEB_BOOT_HTML + "')</script>\n")
 _WEB_BOOT_CSS = (
     # the fallback (.wt-show) gives the navigation back if webInit failed before design D (final review, 6 Dec 2026)
     "html.web:not(.wt):not(.wt-show) .hdr,html.web:not(.wt):not(.wt-show) .tabbar,"
@@ -19229,7 +19234,7 @@ def _page_build(flavour: str, config: str = None) -> str:
 
     block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
     page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
-    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_HTML, page, count=1)
+    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_SCRIPT, page, count=1)
     page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
     page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
     return page
