@@ -24615,6 +24615,13 @@ async def http_admin_coworker_prices(request):
     coworker = db_get_coworker(cid) if cid is not None else None
     if not coworker:
         return _admin_bad("That coworker no longer exists.", 404)
+    return web.json_response({"ok": True, **coworker_prices_view(coworker)}, headers=_imd_search_cors_headers())
+
+
+def coworker_prices_view(coworker) -> dict:
+    """{name, pct, cost_pct, items} for Coworkers → 💲 Prices (the Mini App) and the admin panel's Shop → Coworker prices:
+    every subscription with its retail price, the owner's cost, the coworker's default and what they pay."""
+    cid = coworker[0]
     costs = db_get_item_costs()
     overrides = db_get_coworker_price_overrides(cid)
     cost_pct = db_get_coworker_cost_pct(cid)
@@ -24624,8 +24631,7 @@ async def http_admin_coworker_prices(request):
         items.append({"id": i, "name": MENU[i][0], "retail": MENU[i][1], "cost": costs.get(i, 0.0), "custom": i in overrides,
                       "default": default, "price": overrides.get(i, default),
                       "section": "all" if i in PANEL_TAB_ITEM_IDS else "main"})
-    return web.json_response({"ok": True, "name": coworker[1], "pct": coworker[3], "cost_pct": db_get_coworker_cost_pct(cid),
-                              "items": items}, headers=_imd_search_cors_headers())
+    return {"name": coworker[1], "pct": coworker[3], "cost_pct": db_get_coworker_cost_pct(cid), "items": items}
 
 
 def _coworker_default_for(coworker, item_id: str) -> float:
@@ -24643,6 +24649,48 @@ def coworker_priced_items() -> list:
              and not ITEM_OVERRIDES.get(i, (None, None, None, False))[3]]
     panel = sorted((x for x in PANEL_TAB_ITEM_IDS if x in MENU), key=lambda x: (MENU[x][0].lower(), x))
     return list(dict.fromkeys(main + panel))
+
+
+# ── Coworker price cores (MAP B coworkers + G11 "Coworker prices", 9 Dec 2026) ────────────────────────────────────────
+# The validation and the write of a coworker's own price and default discount, shared by the Mini App's
+# /api/admin_coworker_action ("price", "update") and the admin panel's Shop → 👥 Coworker prices (panel_shop.py).
+
+def coworker_item_price_clean(item_id, price) -> tuple:
+    """(price, error) for one subscription's own price for a coworker: None = back to their default; else in cents."""
+    if not isinstance(item_id, str) or item_id not in MENU:
+        return None, "Unknown subscription."
+    if price is not None:
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) \
+                or price <= 0 or price > 10000:
+            return None, "Enter a price between 0 and 10,000."
+        price = round(float(price), 2)
+        if price <= 0:   # like the Shop editor's review M1: 0.004 passed "above 0" and became a $0.00 price
+            return None, "Enter a price between 0 and 10,000."
+    return price, None
+
+
+def coworker_set_item_price_core(coworker, item_id: str, price) -> dict:
+    """Writes a cleaned own price (None = use the default) and answers {item_id, custom, price, default}."""
+    cid = coworker[0]
+    db_set_coworker_item_price(cid, item_id, price)
+    costs = db_get_item_costs()
+    default = coworker_default_price(item_id, MENU[item_id][1], coworker[3], db_get_coworker_cost_pct(cid), costs)
+    logger.info("Admin set coworker %s's price for %s: %s", cid, item_id, price if price is not None else f"default ({default})")
+    return {"item_id": item_id, "custom": price is not None, "price": price if price is not None else default, "default": default}
+
+
+def coworker_cost_pct_clean(v) -> tuple:
+    """(cost_pct, error) for the '% off after cost' (None = go back to the plain percentage discount)."""
+    if v is None:
+        return None, None
+    if isinstance(v, str):
+        try:
+            v = float(v.strip())
+        except ValueError:
+            v = None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0 <= v <= 100):
+        return None, "The percentage must be between 0 and 100."
+    return float(v), None
 
 
 async def http_admin_coworker_ledger(request):
@@ -24766,20 +24814,11 @@ async def http_admin_coworker_action(request):
         coworker = db_get_coworker(cid) if cid is not None else None
         if not coworker:
             return _admin_bad("That coworker no longer exists.", 404)
-        item_id, price = data.get("item_id"), data.get("price")
-        if not isinstance(item_id, str) or item_id not in MENU:
-            return _admin_bad("Unknown subscription.")
-        if price is not None:
-            if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) \
-                    or price <= 0 or price > 10000:
-                return _admin_bad("Enter a price between 0 and 10,000.")
-            price = round(float(price), 2)
-        db_set_coworker_item_price(cid, item_id, price)
-        costs = db_get_item_costs()
-        default = coworker_default_price(item_id, MENU[item_id][1], coworker[3], db_get_coworker_cost_pct(cid), costs)
-        logger.info("Admin set coworker %s's price for %s: %s", cid, item_id, price if price is not None else f"default ({default})")
-        return web.json_response({"ok": True, "item_id": item_id, "custom": price is not None,
-                                  "price": price if price is not None else default, "default": default}, headers=headers)
+        item_id = data.get("item_id")
+        price, error = coworker_item_price_clean(item_id, data.get("price"))
+        if error:
+            return _admin_bad(error)
+        return web.json_response({"ok": True, **coworker_set_item_price_core(coworker, item_id, price)}, headers=headers)
 
     if action == "add":
         name, username, password, pct = text("name", 60), text("username", 40), text("password", 100), _clean_pct(data.get("pct"))
@@ -24809,16 +24848,10 @@ async def http_admin_coworker_action(request):
         pct = username = password = mode = None
         set_cost_pct, cost_pct = False, None
         if "cost_pct" in data:      # null = go back to the plain percentage discount
-            set_cost_pct, v = True, data["cost_pct"]
-            if v is not None:
-                if isinstance(v, str):
-                    try:
-                        v = float(v.strip())
-                    except ValueError:
-                        v = None
-                if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0 <= v <= 100):
-                    return _admin_bad("The percentage must be between 0 and 100.")
-                cost_pct = float(v)
+            set_cost_pct = True
+            cost_pct, error = coworker_cost_pct_clean(data["cost_pct"])
+            if error:
+                return _admin_bad(error)
         if "mode" in data:
             mode = data["mode"]
             if mode not in ("prepaid", "postpaid"):

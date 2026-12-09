@@ -269,6 +269,12 @@ input[inputmode=decimal]{min-height:46px;border:1.5px solid var(--line2);border-
 .review ul.notes li+li{margin-top:4px}
 .undobar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .undobar .btn{margin-left:auto}
+.shopseg{flex-wrap:wrap;max-width:100%}
+.cwhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cwhead h2{margin:0;flex:1 1 auto;font-size:18px}
+.cwdef{display:flex;flex-direction:column;gap:8px}
+.cwdef .row input{flex:1 1 90px;min-width:0}
+.cwstar{color:var(--amber);margin-right:4px}
 .bubble{max-width:420px}
 .bbtitle{margin:0 0 4px 4px}
 .bb{background:#fff;border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:10px 12px;box-shadow:var(--sh)}
