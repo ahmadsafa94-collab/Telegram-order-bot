@@ -2216,12 +2216,21 @@ def _idem_drop(data: dict) -> None:
         _IDEM.pop(key, None)
 
 
+def _low_pools() -> list:
+    """G12: the serial pools that are low or empty; [] if that can't be worked out (never breaks the page)."""
+    try:
+        return S.serial_low_summary()
+    except Exception:
+        logger.exception("panel: low pools not counted")
+        return []
+
+
 @route("shop/work", "GET")
 async def api_shop_work(request, sess):
     receipts = _orders("status = 'awaiting_confirmation' ORDER BY id LIMIT 100")
     counts = {"receipts": len(receipts), "pending": S.db_pending_order_count(), "tickets": S.db_unresolved_ticket_count(),
               "messages": S.db_unread_inbox_count(), "chat": _chat_count(), "utd": _utd_count(),
-              "stock": len(S.serial_low_summary())}   # G12: low / empty serial pools (the Shop tab's badge, not Work's)
+              "stock": len(_low_pools())}   # G12: low / empty serial pools (the Shop tab's badge, not Work's)
     return _j({"ok": True, "counts": counts, "can": _can(), "receipts": receipts})
 
 
@@ -3651,7 +3660,7 @@ def shop_card(period: str) -> dict:
             "methods": [[m, round(r, 2), c] for m, r, c in methods[:6]],
             "queue": {"pending_units": S.db_pending_order_count(), "awaiting_check": awaiting,
                       "unread_inbox": S.db_unread_inbox_count(), "open_tickets": S.db_unresolved_ticket_count(),
-                      "low_pools": S.serial_low_summary()},
+                      "low_pools": _low_pools()},
             "toolkit": {"units": toolkit_units, "revenue": round(toolkit_revenue, 2)}}
 
 

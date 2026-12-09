@@ -5350,6 +5350,16 @@ _SERIAL_LOW_QUEUE: list = []    # texts checked with no event loop running: sent
 _SERIAL_LOW_TASKS: set = set()
 
 
+def serial_count_for_level(pool: str) -> int:
+    """Available + pending: a serial taken for a run that may yet come back doesn't count as gone (review L4)."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM serials WHERE duration = ? AND status IN ('available', 'pending')",
+                            (pool,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
 def serial_low_set_threshold(pool: str, n: int) -> None:
     db_set_meta(f"serial_low_at:{pool}", str(int(n)))
 
@@ -5373,7 +5383,7 @@ def serial_low_check(pool: str, refill: bool = False):
     refill: serials were just added (re-arms)."""
     if pool not in SERIAL_POOL_LABELS:
         return None
-    left, t = db_count_serials(pool), serial_low_threshold(pool)
+    left, t = serial_count_for_level(pool), serial_low_threshold(pool)
     level = serial_level(left, t)
     st = _serial_low_state(pool)
     if refill:
@@ -5402,7 +5412,7 @@ def serial_low_summary() -> list:
         t = serial_low_threshold(pool)
         if not t or not items.get(pool):
             continue
-        left = db_count_serials(pool)
+        left = serial_count_for_level(pool)
         level = serial_level(left, t)
         if level != "ok":
             out.append({"pool": pool, "label": label, "left": left, "level": level})
@@ -12483,173 +12493,180 @@ async def sync_imd_reseller_serials(username: str, password: str, status_cb,
             headless=True,
             args=["--no-sandbox", "--disable-blink-features=AutomationControlled"],
         )
-        ctx = await browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-            ),
-            viewport={"width": 1280, "height": 900},
-            accept_downloads=True,
-        )
-        page = await ctx.new_page()
+        try:
+            ctx = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1280, "height": 900},
+                accept_downloads=True,
+            )
+            page = await ctx.new_page()
 
-        # ── Login ─────────────────────────────────────────────────────
-        await status_cb("🔑 Logging in to the iMD reseller portal...")
-        await page.goto("https://imedicaldoctor.net/reseller.php?a=my_resellers",
-                         wait_until="load", timeout=60000)
-        await page.wait_for_timeout(2000)
+            # ── Login ─────────────────────────────────────────────────────
+            await status_cb("🔑 Logging in to the iMD reseller portal...")
+            await page.goto("https://imedicaldoctor.net/reseller.php?a=my_resellers",
+                             wait_until="load", timeout=60000)
+            await page.wait_for_timeout(2000)
 
-        page_text = await page.content()
-        if "Cloudflare" in page_text and ("Verify you are human" in page_text or "security verification" in page_text.lower()):
-            # Explicitly NOT attempting to solve or click through this —
-            # that would mean building a bot-detection bypass, which is
-            # off the table regardless of legitimate intent. Report it
-            # clearly instead so this stays a known, deliberate limit
-            # rather than a mysterious failure.
-            if bot and admin_id:
-                try:
-                    sc = "/tmp/imd_reseller_cloudflare.png"
-                    await page.screenshot(path=sc)
-                    await bot.send_photo(
-                        chat_id=admin_id, photo=open(sc, "rb"),
-                        caption="🛑 Hit a Cloudflare bot-verification challenge on this URL too. "
-                                "Not something this can or should try to get past automatically.",
-                    )
-                except Exception:
-                    pass
-            await browser.close()
-            raise ValueError("Blocked by Cloudflare's bot verification — this URL is also protected.")
-
-        text_inputs = await page.locator('input[type="text"], input:not([type])').all()
-        pwd_inputs = await page.locator('input[type="password"]').all()
-        if text_inputs:
-            await text_inputs[0].fill(username)
-        if pwd_inputs:
-            await pwd_inputs[0].fill(password)
-
-        clicked = False
-        for sel in ['button:has-text("Sign In")', 'button[type="submit"]', 'input[type="submit"]']:
-            if await page.locator(sel).count():
-                await page.locator(sel).first.click()
-                clicked = True
-                break
-        if not clicked and pwd_inputs:
-            await pwd_inputs[0].press("Enter")
-
-        await page.wait_for_timeout(3000)
-
-        if await page.locator('input[type="password"]').count():
-            # Still on a login form — didn't get past it.
-            if bot and admin_id:
-                try:
-                    sc = "/tmp/imd_reseller_login_fail.png"
-                    await page.screenshot(path=sc)
-                    await bot.send_photo(chat_id=admin_id, photo=open(sc, "rb"),
-                                         caption=f"Reseller login failed. URL: {page.url}")
-                except Exception:
-                    pass
-            await browser.close()
-            raise ValueError("Reseller portal login failed — check the username and password.")
-
-        await status_cb("📄 Opening My Serials...")
-        for tab_sel in ['a:has-text("My Serials")', 'button:has-text("My Serials")']:
-            if await page.locator(tab_sel).count():
-                await page.locator(tab_sel).first.click()
-                break
-        await page.wait_for_timeout(2000)
-
-        # ── One export per duration filter ──────────────────────────
-        filter_map = {"6m": "Unused · 6 Month", "1y": "Unused · 1 Year"}
-        for duration, filter_label in filter_map.items():
-            await status_cb(f"📥 Exporting {filter_label}...")
-            filter_btn = page.locator(f'button:has-text("{filter_label}")')
-            if await filter_btn.count():
-                await filter_btn.first.click()
-                await page.wait_for_timeout(1500)
-            else:
-                # Don't fail silently — grab every button's actual text so
-                # we can see exactly what the site really calls this
-                # filter instead of guessing again.
-                all_buttons = await page.eval_on_selector_all(
-                    "button", "els => els.map(e => e.innerText.trim()).filter(t => t)"
-                )
-                logger.warning("Quick filter button '%s' not found. Buttons on page: %s",
-                                filter_label, all_buttons)
+            page_text = await page.content()
+            if "Cloudflare" in page_text and ("Verify you are human" in page_text or "security verification" in page_text.lower()):
+                # Explicitly NOT attempting to solve or click through this —
+                # that would mean building a bot-detection bypass, which is
+                # off the table regardless of legitimate intent. Report it
+                # clearly instead so this stays a known, deliberate limit
+                # rather than a mysterious failure.
                 if bot and admin_id:
                     try:
-                        sc = f"/tmp/imd_reseller_filter_fail_{duration}.png"
-                        await page.screenshot(path=sc, full_page=True)
+                        sc = "/tmp/imd_reseller_cloudflare.png"
+                        await page.screenshot(path=sc)
                         await bot.send_photo(
                             chat_id=admin_id, photo=open(sc, "rb"),
-                            caption=(
-                                f"⚠️ Couldn't find the '{filter_label}' filter button.\n\n"
-                                f"Buttons actually on the page:\n" +
-                                "\n".join(f"• {b}" for b in all_buttons[:20])
-                            ),
+                            caption="🛑 Hit a Cloudflare bot-verification challenge on this URL too. "
+                                    "Not something this can or should try to get past automatically.",
                         )
                     except Exception:
                         pass
-                continue
+                await browser.close()
+                raise ValueError("Blocked by Cloudflare's bot verification — this URL is also protected.")
 
-            export_btn = page.locator('button:has-text("Export CSV"), a:has-text("Export CSV")')
-            if not await export_btn.count():
-                logger.warning("Export CSV button not found for %s.", filter_label)
+            text_inputs = await page.locator('input[type="text"], input:not([type])').all()
+            pwd_inputs = await page.locator('input[type="password"]').all()
+            if text_inputs:
+                await text_inputs[0].fill(username)
+            if pwd_inputs:
+                await pwd_inputs[0].fill(password)
+
+            clicked = False
+            for sel in ['button:has-text("Sign In")', 'button[type="submit"]', 'input[type="submit"]']:
+                if await page.locator(sel).count():
+                    await page.locator(sel).first.click()
+                    clicked = True
+                    break
+            if not clicked and pwd_inputs:
+                await pwd_inputs[0].press("Enter")
+
+            await page.wait_for_timeout(3000)
+
+            if await page.locator('input[type="password"]').count():
+                # Still on a login form — didn't get past it.
                 if bot and admin_id:
                     try:
-                        sc = f"/tmp/imd_reseller_noexport_{duration}.png"
-                        await page.screenshot(path=sc, full_page=True)
-                        await bot.send_photo(chat_id=admin_id, photo=open(sc, "rb"),
-                                             caption=f"⚠️ Export CSV button not found after filtering {filter_label}.")
-                    except Exception:
-                        pass
-                continue
-
-            try:
-                async with page.expect_download(timeout=20000) as download_info:
-                    await export_btn.first.click()
-                download = await download_info.value
-                csv_path = await download.path()
-                with open(csv_path, "r", encoding="utf-8") as f:
-                    csv_text = f.read()
-            except Exception:
-                logger.exception("CSV export/download failed for %s", filter_label)
-                if bot and admin_id:
-                    try:
-                        sc = f"/tmp/imd_reseller_export_fail_{duration}.png"
+                        sc = "/tmp/imd_reseller_login_fail.png"
                         await page.screenshot(path=sc)
                         await bot.send_photo(chat_id=admin_id, photo=open(sc, "rb"),
-                                             caption=f"CSV export failed for {filter_label}.")
+                                             caption=f"Reseller login failed. URL: {page.url}")
                     except Exception:
                         pass
-                continue
+                await browser.close()
+                raise ValueError("Reseller portal login failed — check the username and password.")
 
-            reader = csv.reader(io.StringIO(csv_text))
-            rows = list(reader)
-            if rows:
-                header = [h.strip().lower() for h in rows[0]]
-                serial_col = 0
-                for i, h in enumerate(header):
-                    if "serial" in h:
-                        serial_col = i
-                        break
-                for row in rows[1:]:
-                    if row and len(row) > serial_col and row[serial_col].strip():
-                        results[duration].append(row[serial_col].strip())
+            await status_cb("📄 Opening My Serials...")
+            for tab_sel in ['a:has-text("My Serials")', 'button:has-text("My Serials")']:
+                if await page.locator(tab_sel).count():
+                    await page.locator(tab_sel).first.click()
+                    break
+            await page.wait_for_timeout(2000)
 
-            if not results[duration]:
-                logger.warning("CSV for %s parsed to 0 serials (%d characters).", filter_label, len(csv_text))
-                if bot and admin_id:
-                    try:
-                        await bot.send_message(
-                            chat_id=admin_id,
-                            text=(
-                                f"⚠️ {filter_label} CSV downloaded but parsed to 0 serials.\n\n"
-                                f"Raw content (first 500 chars):\n```\n{csv_text[:500]}\n```"
-                            ),
-                            parse_mode=ParseMode.MARKDOWN,
-                        )
-                    except Exception:
-                        pass
+            # ── One export per duration filter ──────────────────────────
+            filter_map = {"6m": "Unused · 6 Month", "1y": "Unused · 1 Year"}
+            for duration, filter_label in filter_map.items():
+                await status_cb(f"📥 Exporting {filter_label}...")
+                filter_btn = page.locator(f'button:has-text("{filter_label}")')
+                if await filter_btn.count():
+                    await filter_btn.first.click()
+                    await page.wait_for_timeout(1500)
+                else:
+                    # Don't fail silently — grab every button's actual text so
+                    # we can see exactly what the site really calls this
+                    # filter instead of guessing again.
+                    all_buttons = await page.eval_on_selector_all(
+                        "button", "els => els.map(e => e.innerText.trim()).filter(t => t)"
+                    )
+                    logger.warning("Quick filter button '%s' not found. Buttons on page: %s",
+                                    filter_label, all_buttons)
+                    if bot and admin_id:
+                        try:
+                            sc = f"/tmp/imd_reseller_filter_fail_{duration}.png"
+                            await page.screenshot(path=sc, full_page=True)
+                            await bot.send_photo(
+                                chat_id=admin_id, photo=open(sc, "rb"),
+                                caption=(
+                                    f"⚠️ Couldn't find the '{filter_label}' filter button.\n\n"
+                                    f"Buttons actually on the page:\n" +
+                                    "\n".join(f"• {b}" for b in all_buttons[:20])
+                                ),
+                            )
+                        except Exception:
+                            pass
+                    continue
+
+                export_btn = page.locator('button:has-text("Export CSV"), a:has-text("Export CSV")')
+                if not await export_btn.count():
+                    logger.warning("Export CSV button not found for %s.", filter_label)
+                    if bot and admin_id:
+                        try:
+                            sc = f"/tmp/imd_reseller_noexport_{duration}.png"
+                            await page.screenshot(path=sc, full_page=True)
+                            await bot.send_photo(chat_id=admin_id, photo=open(sc, "rb"),
+                                                 caption=f"⚠️ Export CSV button not found after filtering {filter_label}.")
+                        except Exception:
+                            pass
+                    continue
+
+                try:
+                    async with page.expect_download(timeout=20000) as download_info:
+                        await export_btn.first.click()
+                    download = await download_info.value
+                    csv_path = await download.path()
+                    with open(csv_path, "r", encoding="utf-8") as f:
+                        csv_text = f.read()
+                except Exception:
+                    logger.exception("CSV export/download failed for %s", filter_label)
+                    if bot and admin_id:
+                        try:
+                            sc = f"/tmp/imd_reseller_export_fail_{duration}.png"
+                            await page.screenshot(path=sc)
+                            await bot.send_photo(chat_id=admin_id, photo=open(sc, "rb"),
+                                                 caption=f"CSV export failed for {filter_label}.")
+                        except Exception:
+                            pass
+                    continue
+
+                reader = csv.reader(io.StringIO(csv_text))
+                rows = list(reader)
+                if rows:
+                    header = [h.strip().lower() for h in rows[0]]
+                    serial_col = 0
+                    for i, h in enumerate(header):
+                        if "serial" in h:
+                            serial_col = i
+                            break
+                    for row in rows[1:]:
+                        if row and len(row) > serial_col and row[serial_col].strip():
+                            results[duration].append(row[serial_col].strip())
+
+                if not results[duration]:
+                    logger.warning("CSV for %s parsed to 0 serials (%d characters).", filter_label, len(csv_text))
+                    if bot and admin_id:
+                        try:
+                            await bot.send_message(
+                                chat_id=admin_id,
+                                # never the CSV itself: it can hold serials (G12 review M1)
+                                text=(f"⚠️ {filter_label} CSV downloaded but parsed to 0 serials "
+                                      f"({len(csv_text)} characters, {len(csv_text.splitlines())} lines)."),
+                            )
+                        except Exception:
+                            pass
+
+        except asyncio.CancelledError:
+            # stopped (the 3-minute limit): close the browser, briefly, so a hung teardown can't block the next sync
+            try:
+                await asyncio.wait_for(browser.close(), 5)
+            except BaseException:
+                pass
+            raise
 
         await browser.close()
 
@@ -12983,6 +13000,16 @@ SYNC_SERIALS_TIMEOUT = 180     # G12 F4: a reseller sync that hangs stops after 
 _SYNC_SERIALS_LOCK = asyncio.Lock()   # one sync at a time (Telegram's /syncserials and the panel's Shop → Stock)
 
 
+class SyncError(Exception):
+    """A reseller sync refused or stopped, with one of a few fixed texts (never a library error's text: a Playwright
+    error can quote what was typed, the password included)."""
+
+
+_SYNC_KNOWN_ERRORS = ("Blocked by Cloudflare's bot verification — this URL is also protected.",
+                      "Reseller portal login failed — check the username and password.")
+SYNC_GENERIC_ERROR = "The reseller sync stopped. Try again later."
+
+
 def sync_serials_running() -> bool:
     return _SYNC_SERIALS_LOCK.locked()
 
@@ -12990,16 +13017,19 @@ def sync_serials_running() -> bool:
 async def sync_serials_core(username: str, password: str, status_cb, bot=None, admin_id=None) -> dict:
     """The reseller sync, shared by /syncserials and the panel (G12): fetch the unused 6-month and 1-year serials (never
     stores or logs the credentials), add the new ones → {found: {6m, 1y}, added: {6m, 1y}, now: {6m, 1y}}. One at a time
-    (ValueError "already running"), at most SYNC_SERIALS_TIMEOUT seconds (ValueError); the fetch's own errors pass on."""
+    (SyncError "already running"), at most SYNC_SERIALS_TIMEOUT seconds (SyncError); the fetch's known refusals become
+    SyncError with their fixed text; anything else passes on (callers show SYNC_GENERIC_ERROR, never its text)."""
     if _SYNC_SERIALS_LOCK.locked():
-        raise ValueError("A reseller sync is already running. Try again when it has finished.")
+        raise SyncError("A reseller sync is already running. Try again when it has finished.")
     async with _SYNC_SERIALS_LOCK:
         try:
             results = await asyncio.wait_for(
                 sync_imd_reseller_serials(username, password, status_cb, bot=bot, admin_id=admin_id), SYNC_SERIALS_TIMEOUT)
         except asyncio.TimeoutError:
-            raise ValueError("The reseller portal took too long (over 3 minutes), so the sync stopped. Nothing was added; "
-                             "try again later.") from None
+            raise SyncError("The reseller portal took too long (over 3 minutes), so the sync stopped. Nothing was added; "
+                            "try again later.") from None
+        except ValueError as e:
+            raise SyncError(str(e) if str(e) in _SYNC_KNOWN_ERRORS else SYNC_GENERIC_ERROR) from None
         added = {"6m": db_bulk_insert_serials("6m", results["6m"]), "1y": db_bulk_insert_serials("1y", results["1y"])}
     return {"found": {"6m": len(results["6m"]), "1y": len(results["1y"])}, "added": added,
             "now": {"6m": db_count_serials("6m"), "1y": db_count_serials("1y")}}
@@ -13059,11 +13089,12 @@ async def sync_serials_password_reply(update: Update, context: ContextTypes.DEFA
             f"Pool now has {r['now']['6m']} available 6-month and "
             f"{r['now']['1y']} available 1-year serials."
         )
-    except ValueError as e:
+    except SyncError as e:
         await update_status(f"❌ {e}")
     except Exception as e:
-        logger.exception("Serial sync failed")
-        await update_status(f"❌ Sync failed: {e}")
+        # only the type: a Playwright error's text can quote what was typed, the password included (G12 review L7)
+        logger.warning("Serial sync failed (%s)", type(e).__name__)
+        await update_status(f"❌ Sync failed: {SYNC_GENERIC_ERROR}")
 
 
 async def imd_diag_start(update: Update, context: ContextTypes.DEFAULT_TYPE):

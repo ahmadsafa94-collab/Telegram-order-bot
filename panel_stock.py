@@ -56,7 +56,8 @@ def pools_payload(counts: dict = None) -> list:
     for pool, label in s.SERIAL_POOL_LABELS.items():
         c = counts.get(pool) or {st: 0 for st in s.SERIAL_STATUSES}
         t = s.serial_low_threshold(pool)
-        out.append({"pool": pool, "label": label, "counts": c, "threshold": t, "level": s.serial_level(c["available"], t),
+        out.append({"pool": pool, "label": label, "counts": c, "threshold": t,
+                    "level": s.serial_level(c["available"] + c["pending"], t),
                     "items": [{"id": i, "name": s.MENU[i][0], "out": i in oos} for i in items.get(pool, []) if i in s.MENU]})
     return out
 
@@ -252,9 +253,12 @@ async def api_stock_restore(request, sess):
     expect = data.get("expect")
     if expect not in ("not_working", "held"):
         _ps()._bad(data, "Invalid request.")
+    expect_order = data.get("expect_order")
+    if expect == "held" and expect_order is not None and (isinstance(expect_order, bool) or not isinstance(expect_order, int)):
+        _ps()._bad(data, "Invalid request.")
     async with _ps()._EDIT_LOCK:
         info = s.serial_info(sid)
-        if info is None or info["status"] != expect:
+        if info is None or info["status"] != expect or (expect == "held" and info["order"] != expect_order):
             return _changed(data, None if info else "That serial no longer exists.")
         done = s.serial_restore_core(sid) if expect == "not_working" else s.db_release_held_serial(sid)
         if not done:
@@ -345,22 +349,25 @@ async def api_stock_sync(request, sess):
         _SYNC["step"] = str(text)[:200]
 
     async def run(user=username.strip(), pw=password):
+        # The fetch's own messages to the owner (failure screenshots of "My Serials", the CSV notes) can show serials:
+        # this task counts as the owner's own, so they never become Inbox items; only the result below does (review M1).
+        ap.mark_from_owner(True)
         try:
             r = await s.sync_serials_core(user, pw, step, bot=bot, admin_id=admin)
             _SYNC.update(state="done", step="", result=r, at=time.time())
             ap.audit("stock_sync", None, None, {"found": r["found"], "added": r["added"], "now": r["now"]})
             text = (f"🖥 Reseller sync from the panel: 6 Months {r['found']['6m']} found, {r['added']['6m']} new · "
                     f"1 Year {r['found']['1y']} found, {r['added']['1y']} new. Now {r['now']['6m']} and {r['now']['1y']} left.")
-        except ValueError as e:
+        except s.SyncError as e:
             _SYNC.update(state="failed", step="", result={"error": str(e)[:300]}, at=time.time())
             ap.audit("stock_sync", None, None, {"error": "refused"}, "failed")
             text = f"❌ Reseller sync from the panel: {str(e)[:300]}"
-        except Exception as e:
+        except Exception as e:   # never its text (review L6): a Playwright error can quote the typed password
             logger.warning("panel: reseller sync failed (%s)", type(e).__name__)
-            _SYNC.update(state="failed", step="", result={"error": f"The sync stopped ({type(e).__name__})."},
-                         at=time.time())
+            _SYNC.update(state="failed", step="", result={"error": s.SYNC_GENERIC_ERROR}, at=time.time())
             ap.audit("stock_sync", None, None, {"error": type(e).__name__}, "failed")
-            text = f"❌ Reseller sync from the panel stopped ({type(e).__name__})."
+            text = f"❌ Reseller sync from the panel: {s.SYNC_GENERIC_ERROR}"
+        ap.mark_from_owner(False)   # the result is an Inbox item
         if bot is not None and admin:
             try:
                 await bot.send_message(chat_id=admin, text=text)

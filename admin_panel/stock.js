@@ -148,7 +148,7 @@
       ta, box, res, check, addBtn, cancel]);
     var key = P.idem(), added = false;
     cancel.addEventListener("click", function () { close(); if (added) T.again(); });
-    ta.addEventListener("input", function () { addBtn.hidden = true; res.textContent = ""; box.textContent = ""; });
+    ta.addEventListener("input", function () { key = P.idem(); addBtn.hidden = true; res.textContent = ""; box.textContent = ""; });
     function tooBig() {
       if (ta.value.length > 60000) { setMsg(box, "err", "That's too much at once: paste in batches."); return true; }
       if (!ta.value.trim()) { setMsg(box, "err", "Paste at least one code."); ta.focus(); return true; }
@@ -196,7 +196,7 @@
       var back = h("button", { class: "btn line small", type: "button", text: "♻️ Put back" });
       back.addEventListener("click", function () {
         ui().review({ title: "Put it back in the pool", what: p.label + " · " + row.tail, before: row.status === "held" ? "set aside" : "not working",
-          after: "available", route: "shop/stock/restore", body: { id: row.id, expect: row.status }, save: "Put back",
+          after: "available", route: "shop/stock/restore", body: row.status === "held" ? { id: row.id, expect: "held", expect_order: row.order } : { id: row.id, expect: row.status }, save: "Put back",
           notes: row.status === "held" ? ["Only if you checked on iMD that it wasn't used. The order's next try will take a new serial; the email lock on that order ends."]
             : ["Only if you checked that it works: the next order gets it."] });
       });
