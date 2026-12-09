@@ -1182,6 +1182,39 @@
       return h("li", null, [h("span", { text: r[0] }), h("span", { text: String(r[1]) })]);
     }));
   }
+  // 📋 Copy (owner, 9 Dec 2026: "Dont hide passwords in the admin panel"): passwords, serials and delivered texts are shown
+  // in full with a copy button. text: a string or a function giving it; node: what gets selected when the clipboard is refused.
+  function copyButton(text, node, label, aria) {
+    label = label || "📋 Copy";
+    var b = h("button", { class: "btn line small cpy", type: "button", text: label, "aria-label": aria || "Copy" });
+    var t = null;
+    function done(x) { b.textContent = x; clearTimeout(t); t = setTimeout(function () { b.textContent = label; }, 1500); }
+    function select() {
+      try { var r = document.createRange(); r.selectNodeContents(node); var w = window.getSelection(); w.removeAllRanges(); w.addRange(r); } catch (e) {}
+      done("Selected, copy it");
+    }
+    b.addEventListener("click", function () {
+      var v = typeof text === "function" ? text() : text;
+      if (!v) return select();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(function () { done("Copied ✓"); }, select);
+        else select();
+      } catch (e) { select(); }
+    });
+    return b;
+  }
+  // a "Label: value" list with 📋 next to each value
+  function kvCopy(rows) {
+    return h("ul", { class: "mini" }, rows.filter(function (r) { return r && r[1] !== "" && r[1] !== null && r[1] !== undefined; }).map(function (r) {
+      var v = h("span", { class: "kvval", text: String(r[1]) });
+      return h("li", null, [h("span", { text: r[0] }), h("span", { class: "kvv" }, [v, copyButton(String(r[1]), v, "📋", "Copy " + r[0])])]);
+    }));
+  }
+  // a delivered / filled-in text in full with 📋 Copy under it
+  function textCopy(text, cls, noCopy) {
+    var pre = h("pre", { class: cls || "itext", text: text || "" });
+    return h("div", { class: "tcopy" }, [pre, text && !noCopy ? h("div", { class: "row" }, [copyButton(text, pre)]) : null]);
+  }
 
   async function screenWork() {
     var w = st.work, box = h("div", { id: "workMsg" });
@@ -1320,7 +1353,7 @@
     list.textContent = "";
     r.items.forEach(function (u) {
       var acts = h("div", { class: "stack" }), fields = h("div");
-      fields.appendChild(kv((u.fields || []).map(function (f) { return [f.label, f.value]; })));
+      fields.appendChild(kvCopy((u.fields || []).map(function (f) { return [f.label, f.value]; })));
       var card = h("section", { class: "card stack wcard", id: "unit-" + u.fid }, [
         h("div", { class: "whead" }, [h("b", { text: u.name }), h("span", { class: "muted small", text: "#" + u.order_id + " · unit " + u.unit })]),
         h("p", { class: "muted small", text: (u.customer || "") + " · " + (u.date || "") + " · " + u.state.replace(/_/g, " ") }),
@@ -1329,27 +1362,8 @@
       list.appendChild(card);
     });
   }
-  // a hidden detail shown after a fresh check, dropped again after 60 seconds
-  function revealButton(label, name, body, onShow, onHide, box) {
-    var b = h("button", { class: "btn line small", type: "button", text: label }), timer = null;
-    b.addEventListener("click", async function () {
-      if (timer) { clearTimeout(timer); timer = null; onHide(); b.textContent = label; return; }
-      busy(b, true);
-      var r = await withStepUp(function () { return api("POST", name, body); });
-      busy(b, false);
-      if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error); return; }
-      onShow(r); b.textContent = "Hide";
-      timer = setTimeout(function () { timer = null; onHide(); b.textContent = label; }, 60000);
-    });
-    return b;
-  }
-  function unitActions(u, fields, acts, box) {   // 👁 show details / 📤 deliver (phase 1c, S3)
+  function unitActions(u, fields, acts, box) {   // 📤 deliver (phase 1c, S3); the details are shown in full with 📋
     if (!st.can || !st.can.deliver) return;
-    var masked = fields.firstChild;
-    var show = revealButton("👁 Show details", "shop/unit/reveal", { fid: u.fid }, function (r) {
-      fields.textContent = ""; fields.appendChild(kv(r.fields.map(function (f) { return [f.label, f.value]; })));
-    }, function () { fields.textContent = ""; fields.appendChild(masked); }, box);
-    acts.appendChild(h("div", { class: "row" }, [show]));
     if (u.imd) { acts.appendChild(h("p", { class: "muted small", text: "iMD is renewed or registered from Telegram: deliver it there." })); return; }
     var ta = textBox("Account details to send (username, password …)"), key = idem();
     var access = h("input", { type: "text", maxlength: "100", placeholder: "Access (column H, never shown to the customer)", "aria-label": "Access" });
@@ -1826,12 +1840,9 @@
   }
   function utdProblemActions(p, r, acts, box) {
     if (!(r.can || {}).utdproblem) return;
-    var pw = h("p", { class: "ureveal", hidden: true });
-    if (p.has_changed_password) {
-      acts.appendChild(h("div", { class: "row" }, [revealButton("👁 Show password", "utd/problem/reveal", { id: p.id }, function (x) {
-        pw.textContent = "🔑 " + x.password; pw.hidden = false;
-      }, function () { pw.textContent = ""; pw.hidden = true; }, box)]));
-      acts.appendChild(pw);
+    if (p.password) {   // the password the customer changed to, in full (owner, 9 Dec 2026)
+      var pwv = h("span", { class: "ureveal", text: p.password });
+      acts.appendChild(h("div", { class: "row upw" }, [h("span", { text: "🔑 New password:" }), pwv, copyButton(p.password, pwv, "📋 Copy", "Copy password")]));
     }
     var tpl = h("select", { "aria-label": "Template" }, [h("option", { value: "", text: "Templates…" })].concat((r.templates || []).map(function (t, i) {
       return h("option", { value: String(i), text: t.name });
@@ -1918,15 +1929,13 @@
       var units = c[p[0]] || [];
       if (!units.length) return;
       list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: p[1] })].concat(units.map(function (u) {
-        return h("div", { class: "unit" }, [h("b", { text: u.name + " · #" + u.order_id + (u.label ? " · " + u.label : "") }), h("pre", { class: "itext", text: u.info || "" })]);
+        return h("div", { class: "unit" }, [h("b", { text: u.name + " · #" + u.order_id + (u.label ? " · " + u.label : "") }), textCopy(u.info || "", null, (u.info || "").indexOf(":") < 0)]);   // "(no details collected)": nothing to copy
       }))));
     });
     if (r.deliveries.length) {
       list.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "Deliveries" })].concat(r.deliveries.map(function (d) {
-        var pre = h("pre", { class: "itext", text: d.text }), acts = h("div", { class: "row" });
-        deliveryReveal(d, pre, acts, box);
-        return h("div", { class: "unit" }, [h("b", { text: (d.name || "Delivery") + " · #" + d.order_id + " · " + d.at }), pre,
-          d.serial ? imdSerialBox(d, box) : null, acts]);
+        return h("div", { class: "unit", id: "cdel-" + d.id }, [h("b", { text: (d.name || "Delivery") + " · #" + d.order_id + " · " + d.at }), textCopy(d.text),
+          d.serial ? imdSerialBox(d, box) : null]);
       }))));
     }
     var chat = h("div", { class: "thread" }), cb = h("button", { class: "btn line small", type: "button", text: "Show the chat" });
@@ -1952,7 +1961,8 @@
       edit.addEventListener("click", form);
       wrap.textContent = "";
       wrap.appendChild(h("b", { text: "🔒 Admin only · not shown to the customer" }));
-      wrap.appendChild(h("div", { class: "row" }, [h("code", { text: "Serial: " + (codes.length ? codes.join(" + ") : s.saved ? "saved (open it again to see it)" : "none on file") }), edit]));
+      var sc = h("code", { text: "Serial: " + (codes.length ? codes.join(" + ") : s.saved ? "saved (open it again to see it)" : "none on file") });
+      wrap.appendChild(h("div", { class: "row" }, [sc, codes.length ? copyButton(codes.join(" + "), sc, "📋 Copy", "Copy serial") : null, edit]));
       var note = s.source === "order" ? (s.ambiguous ? "The order's serials: it has several iMD units, so not all may be this one." : "From the order's used serials.") : (s.edited ? "Edited by the admin." : "");
       if (note) wrap.appendChild(h("span", { class: "muted small", text: note }));
     }
@@ -1979,12 +1989,6 @@
     show();
     return wrap;
   }
-  function deliveryReveal(d, pre, acts, box) {   // 👁 the full delivered text (phase 1c, S3)
-    var masked = pre.textContent;
-    acts.appendChild(revealButton("👁 Show", "shop/delivery/reveal", { delivery_id: d.id }, function (r) { pre.textContent = r.text; },
-      function () { pre.textContent = masked; }, box));
-  }
-
   // a sign-in ended by "🚫 Not me" in Telegram: for 2 minutes it can only lock Telegram admin (re-review R2)
   function screenGrace(s) {
     var box = h("div"), btn = h("button", { class: "btn gold wide", type: "button", text: "🔒 Lock Telegram admin now" });
@@ -2016,7 +2020,7 @@
   }
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
-    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, revealButton: revealButton, imdSerialBox: imdSerialBox,
+    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, copyButton: copyButton, kvCopy: kvCopy, textCopy: textCopy, imdSerialBox: imdSerialBox,
     screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
     openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); start(); });

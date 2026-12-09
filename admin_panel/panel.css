@@ -329,3 +329,9 @@ input[type=email]{min-height:46px;border:1.5px solid var(--line2);border-radius:
 .tabs button{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .tabs .in.reordering{scroll-behavior:auto}
 .tabs button.dragging{background:rgba(255,255,255,.12);border-radius:8px 8px 0 0;color:#fff;transform:scale(1.06)}
+/* 📋 Copy next to a value shown in full (owner, 9 Dec 2026: passwords aren't hidden in the panel) */
+.kvv{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;min-width:0}
+.kvv .kvval{overflow-wrap:anywhere;min-width:0}
+.btn.cpy{flex:none}
+.tcopy .itext{margin-bottom:4px}
+.upw{align-items:center;gap:8px}

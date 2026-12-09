@@ -2358,7 +2358,14 @@ def _shop_db():
     return sqlite3.connect(S.DB_PATH, timeout=10)
 
 
+def _plain_fields(fields) -> list:
+    """What the customer filled in, in full (owner, 9 Dec 2026: "Dont hide passwords in the admin panel"): the panel's
+    lists show passwords, serials and codes; they still never go into an audit row, a log, the idem cache or the Inbox."""
+    return [{"label": str(f.get("label", "")), "value": str(f.get("value", ""))} for f in (fields or []) if isinstance(f, dict)]
+
+
 def _mask_fields(fields) -> list:
+    """Masked fields: only for the Shop tab's preview of the customer's page (panel_shop.mask)."""
     return [{"label": f.get("label", ""), "value": HIDDEN if _SECRET_LABEL_RE.search(str(f.get("label", ""))) else
              S._mask_secrets(str(f.get("value", "")))} for f in (fields or [])]
 
@@ -2581,7 +2588,7 @@ async def api_shop_pending(request, sess):
     items = []
     for it in S.db_admin_pending():
         row = {k: it.get(k) for k in keep}
-        row["fields"] = _mask_fields(it.get("fields"))
+        row["fields"] = _plain_fields(it.get("fields"))
         row["by_admin"] = bool(it.get("admin") and not it["admin"].get("customer"))
         items.append(row)
     return _j({"ok": True, "items": items, "can": _can()})
@@ -2623,7 +2630,8 @@ async def api_shop_customers(request, sess):
 
 
 def _masked_info(text: str) -> str:
-    """A unit's "Label: value" lines with passwords, serials and codes hidden."""
+    """A unit's "Label: value" lines with passwords, serials and codes hidden: only for the Shop tab's preview of the
+    customer's page (panel_shop); the panel's own lists show them in full (owner, 9 Dec 2026)."""
     out = []
     for line in str(text or "").split("\n"):
         label, sep, _ = line.partition(":")
@@ -2637,9 +2645,6 @@ async def api_shop_customer(request, sess):
     c = S.db_admin_customer(uid)
     if not c:
         raise PanelError(404, "No record of that customer.", "not_found")
-    for part in ("delivered", "pending"):
-        for u in c.get(part) or []:
-            u["info"] = _masked_info(u.get("info"))
     orders = [{"order_id": o, "items": [S.MENU.get(i, (i,))[0] + (f" ×{q}" if q != 1 else "")
                                         for i, q in (json.loads(j or "{}") or {}).items()],
                "total": round(float(t or 0), 2), "status": st, "created": (a or "")[:10]}
@@ -2647,7 +2652,7 @@ async def api_shop_customer(request, sess):
     conn = _shop_db()
     try:
         deliveries = [{"id": d, "order_id": o, "item_id": i, "name": S.MENU.get(i, (i,))[0] if i else "",
-                       "text": _masked_info(m)[:300], "at": (a or "")[:16].replace("T", " ")}
+                       "text": (m or "")[:MAX_TEXT], "at": (a or "")[:16].replace("T", " ")}
                       for d, o, i, m, a in conn.execute("SELECT id, order_id, item_id, message, delivered_at FROM "
                                                         "deliveries WHERE user_id = ? ORDER BY id DESC LIMIT 50", (uid,))]
     finally:
@@ -2814,51 +2819,13 @@ async def api_shop_messages_read(request, sess):
     return _j({"ok": True, "marked": n})
 
 
-# S3: showing a hidden detail, and delivering a unit (a fresh check for both) -------------------------------------------
+# S3: delivering a unit; a form that loads a customer's details (a fresh check for both) ---------------------------------
 
 def _reveal_allowed(request, sess) -> None:
+    """For the forms that load customers' details (🔁 Register again's form): a fresh check, 30 per 5 minutes."""
     _need_stepup(sess, SHOP_STEPUP_SECONDS)
     if not S._web_rate(f"apanel:reveal:{sess['id']}", 30, 300):
         raise PanelError(429, "Too many details shown. Wait a few minutes.", "rate")
-
-
-@route("shop/unit/reveal", "POST")
-async def api_shop_unit_reveal(request, sess):
-    """{fid}: what the customer filled in for a unit, passwords included (logged; the page drops it after 60 s)."""
-    if "deliver" not in shop_actions_on():
-        raise PanelError(404, "This action is switched off.", "off")
-    _reveal_allowed(request, sess)
-    data = await _body(request)
-    fid = _int_id(data.get("fid"))
-    row = S.db_get_fulfilment(fid)
-    if not row:
-        raise PanelError(404, "That order unit no longer exists.", "missing")
-    audit("shop_reveal", request, sess, {"what": "unit", "id": fid, "order": row[1]})
-    return _j({"ok": True, "fields": [{"label": l, "value": v} for l, v in S.fulfilment_info_fields(row[6])]})
-
-
-@route("shop/delivery/reveal", "POST")
-async def api_shop_delivery_reveal(request, sess):
-    """{delivery_id}: the full text that was delivered (logged) and, for an iMD unit, the 🔒 serial(s) it used (G14:
-    Orders → Delivered's list sends no codes). Follows the deliver switch (review L1)."""
-    if "deliver" not in shop_actions_on():
-        raise PanelError(404, "This action is switched off.", "off")
-    _reveal_allowed(request, sess)
-    data = await _body(request)
-    did = _int_id(data.get("delivery_id"))
-    conn = _shop_db()
-    try:
-        row = conn.execute("SELECT order_id, message, item_id FROM deliveries WHERE id = ?", (did,)).fetchone()
-    finally:
-        conn.close()
-    if not row:
-        raise PanelError(404, "That delivery no longer exists.", "missing")
-    audit("shop_reveal", request, sess, {"what": "delivery", "id": did, "order": row[0]})
-    out = {"ok": True, "text": row[1] or ""}
-    fid = S._fulfilment_for_delivery(did) if row[2] in S.IMD_TRIGGER_ITEMS else None
-    if fid:
-        out.update(fid=fid, serial=S.imd_unit_serials(fid, row[0], row[2]))
-    return _j(out)
 
 
 @route("shop/unit/deliver", "POST")
@@ -3604,8 +3571,9 @@ async def http_panel_chatbot_state(request):
 # its Telegram buttons and tells the owner there too ("🖥 From the panel"). Runs go on in the bot: their questions and
 # results come in Telegram and the Inbox; the page looks again every 8 s while one runs. Switches: "utdapprove"
 # (approve / fail / decline / deliver again), "utdrun" (▶️ run, start / dismiss an order), "utdproblem" (🆘 answers and
-# 👁 the changed password), in ADMIN_PANEL_ACTIONS like the others. A report's changed password exists here only inside
-# the reveal answer (never in the DB, the audit, the idem store or a log).
+# the changed password), in ADMIN_PANEL_ACTIONS like the others. An open report's changed password is shown in full
+# (owner, 9 Dec 2026): it exists here only inside utd/state's answer (asked with pw=1; never in the DB, the audit, the
+# idem store, a log or the badge's copy, which asks without it).
 UTD_STATE_TIMEOUT = 6
 UTD_ACT_TIMEOUT = 30
 UTD_SHOT_TIMEOUT = 15
@@ -3710,8 +3678,19 @@ async def api_utd_state(request, sess):
     """Everything Work → Utdreg shows, from @Utdreg_bot (?closed=1 adds the latest closed 🆘 reports)."""
     if not set(UTD_ACTIONS) & shop_actions_on():
         raise PanelError(404, "This action is switched off.", "off")
-    data = await _utd_get("/api/panel/work", {"closed": "1"} if request.query.get("closed") == "1" else {})
+    params = {"closed": "1"} if request.query.get("closed") == "1" else {}
+    pw_on = "utdproblem" in shop_actions_on()
+    if pw_on:
+        params["pw"] = "1"   # 🆘 an open report's changed password, shown in full on its card
+    data = await _utd_get("/api/panel/work", params)
     _UTD_COUNT.update(n=_utd_counts(data), at=time.monotonic())
+    for key in ("problems", "closed_problems"):
+        rows = data.get(key)
+        for p in rows if isinstance(rows, list) else []:
+            if isinstance(p, dict):
+                pw = p.pop("password", None)
+                if pw_on and key == "problems" and isinstance(pw, str) and pw:
+                    p["password"] = pw[:200]
     templates = data.pop("templates", [])   # the owner's own texts for customers: shown as they are (review L6)
     data = _utd_mask(data)
     data["templates"] = templates if isinstance(templates, list) else []
@@ -3760,7 +3739,7 @@ async def api_utd_shot(request, sess):
     return _image_response(data)
 
 
-# decisions (part C5): approve / fail / decline / deliver again, 🆘 answers, 👁 the changed password ------------------------
+# decisions (part C5): approve / fail / decline / deliver again, 🆘 answers ----------------------------------------------------
 
 _UTD_ACTS = {   # (kind, action) -> (@Utdreg_bot's action, switch, fresh check, audit event)
     ("renewal", "approve"): ("rnw_approve", "utdapprove", True, "utd_approve"),
@@ -3918,27 +3897,6 @@ async def api_utd_order(request, sess):
 async def api_utd_problem(request, sess):
     """{id, action: answer|done|ignore|renew, idem, text?, resolve?}: a 🆘 report (no fresh check: like a ticket)."""
     return await _utd_decide(request, sess, "problem")
-
-
-@route("utd/problem/reveal", "POST")
-async def api_utd_problem_reveal(request, sess):
-    """{id}: the password the customer of an open 🆘 report changed to. Fresh check; logged (never the value); never
-    kept here (no idem); the page drops it after 60 s."""
-    if "utdproblem" not in shop_actions_on():
-        raise PanelError(404, "This action is switched off.", "off")
-    _reveal_allowed(request, sess)
-    data = await _body(request)
-    pid = _int_id(data.get("id"))
-    try:
-        st, r = await _utd("POST", "/api/panel/work/reveal", UTD_STATE_TIMEOUT, json={"id": pid})
-    except _UtdDown:
-        raise PanelError(503, DOWN_TEXT, "unavailable")
-    answer = _utd_json(r)
-    if st != 200 or answer.get("ok") is not True or not isinstance(answer.get("password"), str):
-        raise PanelError(st if st in (404, 429) else 503, str(answer.get("error") or "No password to show.")[:200],
-                         "not_found" if st == 404 else "unavailable")
-    audit("utd_reveal", request, sess, {"id": pid})
-    return _j({"ok": True, "password": answer["password"][:200]})
 
 
 # --- dashboard --------------------------------------------------------------------------------------------------------

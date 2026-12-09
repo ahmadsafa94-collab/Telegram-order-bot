@@ -1,8 +1,8 @@
 /* 🧾 Orders (G13): Pending — every unit waiting for delivery, grouped per order, with the Mini App's Pending Orders
-   buttons (📤 Deliver with the ready-made template + Access, 👁 Show, 💬 Open in chat, 🔁 Retry automatic registration,
+   buttons (📤 Deliver with the ready-made template + Access, the details in full with 📋, 💬 Open in chat, 🔁 Retry automatic registration,
    🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription, 🤖 Send to @Utdreg_bot, 📝 Note, 🗑 Delete order).
-   Delivered (G14): every delivered subscription (text masked; opening a card loads it through the logged
-   shop/delivery/reveal, dropped after 60 s) with 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer,
+   Delivered (G14): every delivered subscription (the text and the iMD serial in full, owner 9 Dec 2026: "Dont hide
+   passwords in the admin panel"; a tap opens the card) with 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer,
    🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox). 📑 Excel (G15): sheet.js (MAPanel.ordersSheet), which
    uses this file's helpers through MAPanel.ordersUi.
    Uses panel.js's helpers (window.MAPanel) and shop.js's sheet
@@ -11,7 +11,7 @@
   "use strict";
   var P = window.MAPanel;
   if (!P) return;
-  var h = P.h, api = P.api, msg = P.msg, setMsg = P.setMsg, busy = P.busy, kv = P.kv;
+  var h = P.h, api = P.api, msg = P.msg, setMsg = P.setMsg, busy = P.busy, kv = P.kvCopy;
   var O = { seg: "pending", flash: null, d: null, dq: "", dl: [], dseq: 0 };
   var SEGS = [["pending", "Pending"], ["delivered", "Delivered"], ["sheet", "📑 Excel"]];
   P.tabs.orders = screenOrders;
@@ -118,12 +118,6 @@
       u.admin_note ? h("p", { class: "onote", text: "📝 " + u.admin_note }) : null,
       (u.addons_sent || []).length ? h("p", { class: "muted small pre", text: u.addons_sent.join("\n") }) : null,
       acts]);
-    if (can.deliver && u.fields && u.fields.length) {
-      var masked = fields.firstChild;
-      acts.appendChild(h("div", { class: "row" }, [P.revealButton("👁 Show details", "shop/unit/reveal", { fid: u.fid }, function (x) {
-        fields.textContent = ""; fields.appendChild(kv(x.fields.map(function (f) { return [f.label, f.value]; })));
-      }, function () { fields.textContent = ""; fields.appendChild(masked); }, box)]));
-    }
     if (can.deliver && !u.imd) deliverForm(u, acts, box);
     if (!can.orders) return card;
     var row = h("div", { class: "wacts" });
@@ -249,7 +243,7 @@
     });
   }
 
-  // ✏️ Edit details · 🔀 Change subscription (the Mini App's openEdit / drawEditChange): the details come from a logged reveal
+  // ✏️ Edit details · 🔀 Change subscription (the Mini App's openEdit / drawEditChange): the details come from shop/orders/unit/details
   var CARRY = { username: "login_username", login_username: "username", password: "login_password", login_password: "password" };
   async function openEdit(u, box) {
     var title = h("h2", { text: "✏️ Edit details" }), sub = h("p", { class: "muted small", text: "Loading…" });
@@ -257,19 +251,11 @@
     var save = h("button", { class: "btn gold wide", type: "button", text: "💾 Save changes", hidden: true });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
     var close = overlay([title, sub, change, form, err, save, cancel]);
-    var timer = null;
-    function done() { clearTimeout(timer); form.textContent = ""; change.textContent = ""; close(); }   // no customer details left in the page
-    // the revealed details leave the page after 60 s without typing (like 👁 Show)
-    function arm() {
-      clearTimeout(timer);
-      timer = setTimeout(function () { done(); setMsg(box, "warn", "✏️ Edit details closed after a minute without typing: the details aren't kept on the page. Open it again to go on."); }, 60000);
-    }
-    form.addEventListener("input", arm); change.addEventListener("input", arm); form.addEventListener("click", arm);
+    function done() { form.textContent = ""; change.textContent = ""; close(); }
     cancel.addEventListener("click", done);
     var d = await P.withStepUp(function () { return api("POST", "shop/orders/unit/details", { fid: u.fid }); });
     if (!d || !d.ok) { sub.textContent = ""; if (!d || d.code !== "stepup") setMsg(err, "err", "Could not load the details: " + ((d && d.error) || "")); else done(); return; }
     title.textContent = "✏️ " + d.name + " · Order #" + d.order_id;
-    arm();
     var E = { type: d.account_type === "renew" ? "renew" : "new", vals: Object.assign({}, d.fields || {}), item: "", mode: "details", ask: "any",
       key: P.idem(), ckey: P.idem() };   // one idem per sheet for ✏️ and one for 🔀: a lost answer + a second tap does it once
     var forms = d.forms || {};
@@ -403,7 +389,7 @@
   }
 
   // --- Delivered (G14) ------------------------------------------------------------------------------------------------
-  // a sheet holding customer data closes itself after a minute without typing or tapping (like 👁 Show)
+  // a form holding customer data closes itself after a minute without typing or tapping (🔁 Register again, 📑 Excel's forms)
   function idleClose(nodes, done, box, what) {
     var timer = null;
     function arm() {
@@ -457,39 +443,28 @@
       i.transfer ? h("p", { class: "muted small", text: "🔁 from " + i.transfer.from + " (" + i.transfer.date + ")" }) : null,
       tags(i),
       i.deleted ? h("p", { class: "ddel", text: "🗑 Deleted " + i.deleted.date + " — " + i.deleted.reason }) : null, inner]);
-    var timer = null;
-    function collapse() { clearTimeout(timer); timer = null; inner.textContent = ""; inner.hidden = true; head.setAttribute("aria-expanded", "false"); }
-    head.addEventListener("click", async function () {
-      if (!inner.hidden) { collapse(); return; }
-      var full = null, serial = null;
-      if (can.deliver && i.delivery_id && i.has_text) {   // the full text: a logged reveal (a fresh check within 15 min)
-        busy(head, true);
-        var x = await P.withStepUp(function () { return api("POST", "shop/delivery/reveal", { delivery_id: i.delivery_id }); });
-        busy(head, false);
-        if (!x || !x.ok) { if (x && x.code !== "stepup") setMsg(box, "err", x.error || "Couldn't load the text."); return; }
-        full = x.text; serial = x.serial || null;   // 🔒 the iMD serial comes with the logged reveal, never in the list
-        timer = setTimeout(collapse, 60000);   // the text leaves the page after 60 s
-      }
-      drawOpen(i, can, r, inner, full, serial, box);
+    head.addEventListener("click", function () {
+      if (!inner.hidden) { inner.textContent = ""; inner.hidden = true; head.setAttribute("aria-expanded", "false"); return; }
+      drawOpen(i, can, r, inner, box);
       inner.hidden = false; head.setAttribute("aria-expanded", "true");
     });
     return card;
   }
-  function drawOpen(i, can, r, inner, full, serial, box) {
+  function drawOpen(i, can, r, inner, box) {
     inner.textContent = "";
-    var pre = h("pre", { class: "itext", text: full !== null ? full : (i.text || "No text on file for this delivery.") });
+    var full = i.text || "";   // in full (owner, 9 Dec 2026)
+    var pre = h("pre", { class: "itext", text: full || "No text on file for this delivery." });
     inner.appendChild(pre);
-    if (full === null && i.has_text) inner.appendChild(h("p", { class: "muted small", text: "Passwords and codes are hidden (📤 Deliver is switched off)." }));
-    if (serial && i.fid) inner.appendChild(P.imdSerialBox({ fid: i.fid, serial: serial }, box));
-    else if (i.serial) inner.appendChild(h("p", { class: "muted small", text: "🔒 iMD serial on file: shown when 📤 Deliver is switched on." }));
+    var codes = (i.serial && i.serial.codes) || [];
+    if (i.serial && i.fid && can.deliver) inner.appendChild(P.imdSerialBox({ fid: i.fid, serial: i.serial }, box));
+    else if (codes.length) {
+      var sc = h("code", { text: "🔒 Serial: " + codes.join(" + ") });
+      inner.appendChild(h("div", { class: "row adminonly" }, [sc, P.copyButton(codes.join(" + "), sc, "📋 Copy", "Copy serial")]));
+    }
     if (i.admin_note) inner.appendChild(h("p", { class: "onote", text: "📝 " + i.admin_note }));
     var row = h("div", { class: "wacts" });
     function btn(text, fn, cls) { var b = h("button", { class: "btn " + (cls || "line") + " small", type: "button", text: text }); b.addEventListener("click", function () { fn(b); }); row.appendChild(b); return b; }
-    if (full) btn("📋 Copy", function () {
-      var ok = function () { setMsg(box, "ok", "Copied."); };
-      var sel = function () { var rg = document.createRange(); rg.selectNodeContents(pre); var w = window.getSelection(); w.removeAllRanges(); w.addRange(rg); setMsg(box, "warn", "Select the text and copy it."); };
-      try { navigator.clipboard.writeText(full).then(ok, sel); } catch (e) { sel(); }
-    });
+    if (full) row.appendChild(P.copyButton(full, pre));
     if (can.delivered) {
       if (i.delivery_id && !i.deleted && full) btn("✏️ Edit", function () { openEditDelivery(i, full, box); });
       if (i.delivery_id && !i.deleted) {
@@ -518,8 +493,7 @@
     var close = overlay([h("h2", { text: "✏️ Edit · " + i.name + " · Order #" + i.order_id }), h("p", { class: "muted small", text: i.customer || "" }),
       h("label", { class: "small", text: "Account details the customer received" }), ta,
       noCustomer(i) ? null : h("label", { class: "check" }, [tell, h("span", { text: "Tell the customer (their message is updated)" })]), err, save, cancel].filter(Boolean));
-    var stop = idleClose([ta, tell], done, box, "✏️ Edit");
-    function done() { stop(); ta.value = ""; close(); }
+    function done() { ta.value = ""; close(); }
     var key = P.idem();   // one per sheet: a lost answer + a second tap edits once
     cancel.addEventListener("click", done);
     save.addEventListener("click", async function () {

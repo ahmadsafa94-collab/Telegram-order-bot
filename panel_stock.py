@@ -4,8 +4,9 @@ back, the low-stock alert threshold and the iMD reseller sync.
 
 Routes are panel routes (admin_panel.route: the admin host, a full sign-in, Origin + CSRF on POSTs). The writes go
 through the same cores as 🔑 Serials in Telegram and the Mini App (bot.py "Serial stock cores"). Serials are customers'
-credentials: full codes leave the server in the signed-in list (shop/stock/list) and shop/stock/reveal; never in an audit
-row, a log line, an idem cache, a note or an Inbox item, never a tail in those either. The reseller password is never
+credentials: full codes leave the server in the signed-in list (shop/stock/list) and the dry run's skipped ones (owner,
+9 Dec 2026: "Dont hide passwords in the admin panel"); never in an audit row, a log line, an idem cache, a note or an
+Inbox item, never a tail in those either. The reseller password is never
 stored or logged.
 """
 
@@ -152,11 +153,11 @@ def _breakdown(plan: dict, repeated: int) -> dict:
 
 
 def _skipped_tails(plan: dict) -> list:
-    """The dry run only (never cached): which pasted codes wouldn't be added, as ••••1234."""
-    out = [{"tail": tail(c), "why": "already in this pool"} for c in plan["same_pool"]]
-    out += [{"tail": tail(o["code"]), "why": "already in " + o["label"]} for o in plan["other_pool"]]
-    out += [{"tail": tail(u["code"]), "why": "already used" + (f" (order #{u['order']})" if u["order"] else "")}
-            for u in plan["used"]]
+    """The dry run only (never cached): which pasted codes wouldn't be added, in full (+ the ••••1234 tail)."""
+    out = [{"code": c, "tail": tail(c), "why": "already in this pool"} for c in plan["same_pool"]]
+    out += [{"code": o["code"], "tail": tail(o["code"]), "why": "already in " + o["label"]} for o in plan["other_pool"]]
+    out += [{"code": u["code"], "tail": tail(u["code"]),
+             "why": "already used" + (f" (order #{u['order']})" if u["order"] else "")} for u in plan["used"]]
     return out[:50]
 
 
@@ -169,7 +170,7 @@ def _serial_id(data: dict) -> int:
 
 @route("shop/stock/add", "POST")
 async def api_stock_add(request, sess):
-    """{pool, codes, dry, idem}: dry → how the paste divides up (counts, skipped ones as ••••1234), nothing written, the
+    """{pool, codes, dry, idem}: dry → how the paste divides up (counts, the skipped codes), nothing written, the
     idem freed; else the codes are added (serial_add_core) → {added, skipped, breakdown, pools, note}."""
     data, replay = await ap._shop_action(request, sess, "stock", stepup=True)
     if replay is not None:
@@ -269,25 +270,6 @@ async def api_stock_restore(request, sess):
                          f"{_label(info['pool'])} (now {now} left)")
     return ap._done(data, {"ok": True, "id": sid, "pools": pools_payload(),
                            "note": f"Put back in {_label(info['pool'])}: {now} left."})
-
-
-# --- S3: 👁 Show one code (a fresh check, 30 per 5 minutes, audited; never through the idem cache) -------------------
-
-@route("shop/stock/reveal", "POST")
-async def api_stock_reveal(request, sess):
-    """{id}: the full code of one serial; the page drops it after 60 seconds."""
-    if "stock" not in ap.shop_actions_on():
-        raise PanelError(404, "This action is switched off.", "off")
-    ap._reveal_allowed(request, sess)
-    data = await ap._body(request)
-    sid = ap._int_id(data.get("id"))
-    s = S()
-    info, code = s.serial_info(sid), s._serial_code(sid)
-    if info is None or code is None:
-        raise PanelError(404, "That serial no longer exists.", "missing")
-    ap.audit("stock_reveal", request, sess, {"id": sid, "pool": info["pool"], "status": info["status"],
-                                             "order": info["order"]})
-    return _j({"ok": True, "code": code})
 
 
 # --- S4: the low-stock alert threshold --------------------------------------------------------------------------------

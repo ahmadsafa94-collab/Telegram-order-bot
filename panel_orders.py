@@ -1,5 +1,5 @@
 """🧾 The admin panel's Orders tab (Medic-ChatBot MAP.md G13, owner 9 Dec 2026): Pending (G13) — every unit waiting for
-delivery, grouped per order, with the Mini App's Pending Orders buttons: 📤 Deliver (template + Access), 👁 Show, 💬 Open
+delivery, grouped per order, with the Mini App's Pending Orders buttons: 📤 Deliver (template + Access), 📋 Copy, 💬 Open
 in chat, 🔁 Retry automatic registration (iMD), 🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription,
 🤖 Send to @Utdreg_bot, 📝 Note and 🗑 Delete order. Delivered (G14) — every delivered subscription with the Mini App's
 Delivered buttons: 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer, 🔁 Register again and the 🔒 iMD
@@ -10,13 +10,14 @@ check stands in for it everywhere else).
 
 Routes are panel routes (admin_panel.route: the admin host, a full sign-in, Origin + CSRF on POSTs). Every write calls the
 same bot.py function the Mini App calls ("Orders cores", MAP B7), in-process: it works while 🔒 Telegram admin is locked
-(only "Open in chat" is refused then: it continues in Telegram). Switch `orders` (ADMIN_PANEL_ACTIONS); 📤 Deliver and
-👁 Show keep `deliver` (admin_panel's shop/unit/deliver, shop/unit/reveal).
+(only "Open in chat" is refused then: it continues in Telegram). Switch `orders` (ADMIN_PANEL_ACTIONS); 📤 Deliver keeps
+`deliver` (admin_panel's shop/unit/deliver).
 
-Secrecy: the lists mask passwords, serials and codes (ap._mask_fields, ap._masked_info); the full details / delivered
-text leave the server only through a logged reveal (shop/unit/reveal, shop/orders/unit/details, shop/delivery/reveal,
-shop/sheet/rows, shop/sheet/import/preview, shop/sheet/rereg/form). Audit rows, logs and the idem cache never carry customers'
-details, delivery texts, serials, notes or reasons (lengths only): each answer that is cached is built from a whitelist.
+Secrecy (owner, 9 Dec 2026: "Dont hide passwords in the admin panel"): the lists show what the customer filled in and
+the delivered texts in full, passwords, serials and codes included (GET answers, never cached, no-store). Audit rows,
+logs and the idem cache never carry customers' details, delivery texts, serials, notes or reasons (lengths only): each
+answer that is cached is built from a whitelist. The sheet's cells still come only through its logged reveals
+(shop/sheet/rows, shop/sheet/import/preview, shop/sheet/rereg/form; the fresh check stands in for the sheet password).
 """
 
 import json
@@ -43,7 +44,7 @@ def S():
 
 def can() -> dict:
     """What Orders may do now (ADMIN_PANEL_ACTIONS): orders = Pending's buttons, delivered / sheet = G14 / G15,
-    deliver = 📤 Deliver, 👁 Show (as in Work). Not part of ap._can()."""
+    deliver = 📤 Deliver and ✏️ the iMD serial (as in Work). Not part of ap._can()."""
     on = ap.shop_actions_on()
     return {"orders": "orders" in on, "delivered": "delivered" in on, "sheet": "sheet" in on, "deliver": "deliver" in on}
 
@@ -93,12 +94,12 @@ def _books_open() -> int:
 @route("shop/orders/pending", "GET")
 async def api_orders_pending(request, sess):
     """Every unit waiting for delivery (bot.db_admin_pending, the Mini App's list): the keys the Mini App uses, what the
-    customer filled in masked, `info` dropped; + books_open, can, locked."""
+    customer filled in, in full (owner, 9 Dec 2026), `info` dropped; + books_open, can, locked."""
     items = []
     for it in S().db_admin_pending():
         row = {k: it.get(k) for k in PENDING_KEYS}
-        row["fields"] = ap._mask_fields(it.get("fields"))
-        row["prev_fields"] = ap._mask_fields(it.get("prev_fields"))
+        row["fields"] = ap._plain_fields(it.get("fields"))
+        row["prev_fields"] = ap._plain_fields(it.get("prev_fields"))
         row["addons_sent"] = [_sent_line(x) for x in it.get("addons_sent") or []]
         items.append(row)
     return _j({"ok": True, "items": items, "books_open": _books_open(), "can": can(), "locked": ap.tg_admin_locked()})
@@ -126,16 +127,15 @@ def _kind(item_id: str) -> str:
 @route("shop/orders/unit/details", "POST")
 async def api_orders_unit_details(request, sess):
     """{fid}: ✏️ Edit details' data (bot.admin_unit_details_core: the details in full + 🔀 Change subscription's part).
-    A reveal: a fresh check, 30 per 5 minutes, audited; never through the idem cache."""
-    _switch("orders")
-    ap._reveal_allowed(request, sess)
+    A fresh check (the save needs one anyway), 60 a minute; never through the idem cache. Not audited: the list shows
+    the same details (owner, 9 Dec 2026)."""
+    _fresh_post(request, sess, "orders", "unit_details")
     data = await ap._body(request)
     fid = ap._int_id(data.get("fid"))
     status, payload = S().admin_unit_details_core(fid)
     if status != 200:
         raise PanelError(status if status in (400, 404) else 409, payload.get("error") or "Not found.",
                          "missing" if status == 404 else "bad_request")
-    ap.audit("shop_reveal", request, sess, {"what": "unit_edit", "id": fid, "order": payload.get("order_id")})
     for p in payload.get("products") or []:
         p["kind"] = _kind(p.get("id"))
     payload["kind"] = _kind(payload.get("item_id") or "")
@@ -395,8 +395,8 @@ async def api_orders_delete(request, sess):
 
 
 # === Delivered (G14) ======================================================================================================
-# Every delivered subscription (bot.db_admin_delivered, the Mini App's Delivered tab), text masked; the full text comes
-# from admin_panel's logged shop/delivery/reveal when a card is opened. Switch `delivered`.
+# Every delivered subscription (bot.db_admin_delivered, the Mini App's Delivered tab), the text and the 🔒 iMD serial in
+# full (owner, 9 Dec 2026). Switch `delivered`.
 
 DELIVERED_KEYS = ("fid", "order_id", "item_id", "name", "user_id", "customer", "date", "delivery_id", "admin", "deleted",
                   "serial", "admin_note", "via", "transfer", "can_transfer", "rereg_open", "rereg", "can_reregister",
@@ -438,10 +438,9 @@ def _refused(status: int, payload: dict):
 @route("shop/delivered", "GET")
 async def api_delivered(request, sess):
     """?q=&offset=: every delivered subscription, newest first (bot.db_admin_delivered: search by "#12", name,
-    customer, ID, the text, a coworker, "admin", "deleted" / 🗑). The delivered text is masked (passwords, serials,
-    codes) and the search runs on that masked text only (a search can't probe a password); the 🔒 iMD serial is only
-    {source, ambiguous, edited, has}: its codes come with the card's logged shop/delivery/reveal. + total,
-    deleted_total, can, locked. Switch `delivered`; 60 a minute."""
+    customer, ID, the text, a coworker, "admin", "deleted" / 🗑). The delivered text and the 🔒 iMD serial are in full
+    (owner, 9 Dec 2026: "Dont hide passwords in the admin panel"), so the search runs on the full text like the Mini
+    App's. + total, deleted_total, can, locked. Switch `delivered`; 60 a minute; never cached."""
     _switch("delivered")
     if not S()._web_rate(f"apanel:delivered:{sess['id']}", 60, 60):
         raise PanelError(429, "Too many requests. Wait a minute.", "rate")
@@ -453,14 +452,11 @@ async def api_delivered(request, sess):
     except ValueError:
         offset = 0
     s = S()
-    rows, total = s.db_admin_delivered(q, offset, text_for_search=ap._masked_info)
+    rows, total = s.db_admin_delivered(q, offset)
     items = []
     for it in rows:
         row = {k: it.get(k) for k in DELIVERED_KEYS}
-        sr = it.get("serial")
-        row["serial"] = {"source": sr.get("source"), "ambiguous": bool(sr.get("ambiguous")), "edited": bool(sr.get("edited")),
-                         "has": bool(sr.get("codes"))} if sr else None
-        row["text"] = ap._masked_info(it.get("text"))
+        row["text"] = it.get("text") or ""
         row["has_text"] = bool(it.get("text"))
         items.append(row)
     return _j({"ok": True, "items": items, "total": total, "offset": offset,

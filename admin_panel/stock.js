@@ -164,7 +164,7 @@
       res.appendChild(h("ul", { class: "plan" }, planList(r).map(function (t) { return h("li", { text: t }); })));
       if (r.breakdown.odd_length) res.appendChild(msg("warn", r.breakdown.odd_length + " new code(s) aren't " + r.breakdown.usual_length +
         " characters long like the others in this pool: check you picked the right pool."));
-      if (r.skipped.length) res.appendChild(h("p", { class: "muted small", text: "Skipped: " + r.skipped.map(function (x) { return x.tail + " (" + x.why + ")"; }).join(", ") }));
+      if (r.skipped.length) res.appendChild(h("p", { class: "muted small", text: "Skipped: " + r.skipped.map(function (x) { return (x.code || x.tail) + " (" + x.why + ")"; }).join(", ") }));
       addBtn.hidden = !r.breakdown.new;
       addBtn.textContent = "Add " + r.breakdown.new + " to " + p.label;
     });
@@ -186,7 +186,7 @@
     if (row.status === "available" || row.status === "not_working") {
       var del = h("button", { class: "btn line small", type: "button", text: "🗑 Delete" });
       del.addEventListener("click", function () {
-        ui().review({ title: "Delete this serial", what: p.label + " · " + row.tail, before: row.status === "available" ? "available" : "not working",
+        ui().review({ title: "Delete this serial", what: p.label + " · " + (row.code || row.tail), before: row.status === "available" ? "available" : "not working",
           after: "deleted", route: "shop/stock/delete", body: { id: row.id, expect: row.status }, save: "Delete",
           notes: ["It can't be undone: to have it again, add the code again."] });
       });
@@ -195,7 +195,7 @@
     if (row.status === "not_working" || row.status === "held") {
       var back = h("button", { class: "btn line small", type: "button", text: "♻️ Put back" });
       back.addEventListener("click", function () {
-        ui().review({ title: "Put it back in the pool", what: p.label + " · " + row.tail, before: row.status === "held" ? "set aside" : "not working",
+        ui().review({ title: "Put it back in the pool", what: p.label + " · " + (row.code || row.tail), before: row.status === "held" ? "set aside" : "not working",
           after: "available", route: "shop/stock/restore", body: row.status === "held" ? { id: row.id, expect: "held", expect_order: row.order } : { id: row.id, expect: row.status }, save: "Put back",
           notes: row.status === "held" ? ["Only if you checked on iMD that it wasn't used. The order's next try will take a new serial; the email lock on that order ends."]
             : ["Only if you checked that it works: the next order gets it."] });
