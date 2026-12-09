@@ -151,8 +151,8 @@ def _num_or_none(v, data: dict):
     """A JSON number rounded to cents, or None; anything else is a 400 that frees the idem (review L4)."""
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
-        _bad(data, "Invalid request.")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not -10000 <= v <= 10000:
+        _bad(data, "Invalid request.")   # prices and costs are ≤ 10000; a huge JSON integer would overflow float()
     return round(float(v), 2)
 
 
@@ -539,10 +539,7 @@ async def api_cw_prices(request, sess):
     s = S()
     if not s._web_rate(f"apanel:cwprices:{sess['id']}", 60, 60):
         raise PanelError(429, "Too many requests. Wait a minute.", "rate")
-    try:
-        cid = int(request.query.get("id", ""))
-    except ValueError:
-        raise PanelError(400, "Invalid request.", "bad_request")
+    cid = ap._q_id(request)
     cw = s.db_get_coworker(cid)
     if not cw:
         raise PanelError(404, "That coworker no longer exists.", "not_found")
@@ -571,7 +568,8 @@ async def api_cw_price(request, sess):
         if cur != expect:
             return _changed(data, None, {"item": _cw_item(cw, item_id)})
         res = s.coworker_set_item_price_core(cw, item_id, price)
-    audit("shop_edit_cw_price", request, sess, {"coworker": cid, "item": item_id, "from": cur, "to": price})
+    audit("shop_edit_cw_price", request, sess, {"coworker": cid, "name": cw[1][:60], "item": item_id, "from": cur,
+                                                "to": price})
     undo = {"route": "shop/cw/price", "body": {"coworker": cid, "item_id": item_id, "price": cur, "expect": price}}
     what = f"{cw[1]} · {_name(item_id)}"
     note = (f"{what}: own price {_m(price)}" if price is not None else f"{what}: back to the default {_m(res['default'])}")
@@ -604,8 +602,8 @@ async def api_cw_default(request, sess):
     else:
         _bad(data, "Invalid request.")
     expect = data.get("expect")
-    if expect is not None and (isinstance(expect, bool) or not isinstance(expect, (int, float)) or expect != expect):
-        _bad(data, "Invalid request.")
+    if expect is not None and (isinstance(expect, bool) or not isinstance(expect, (int, float)) or not 0 <= expect <= 100):
+        _bad(data, "Invalid request.")   # a percentage (also refuses NaN and a huge integer before float())
     async with _EDIT_LOCK:
         if not s.db_get_coworker(cid):
             ap._idem_drop(data)
@@ -618,8 +616,10 @@ async def api_cw_default(request, sess):
         else:
             s.db_set_coworker_cost_pct(cid, value)
         cw = s.db_get_coworker(cid)
-    audit("shop_edit_cw_default", request, sess, {"coworker": cid, "field": field, "from": cur, "to": value})
-    undo = {"route": "shop/cw/default", "body": {"coworker": cid, "field": field, "value": cur, "expect": value}}
+    audit("shop_edit_cw_default", request, sess, {"coworker": cid, "name": cw[1][:60], "field": field, "from": cur,
+                                                  "to": value})
+    undo = None if field == "pct" and cur is None else \
+        {"route": "shop/cw/default", "body": {"coworker": cid, "field": field, "value": cur, "expect": value}}
     label = "Discount" if field == "pct" else "All Subscriptions tab"
     return _ok(data, {"default": _cw_default_now(cid), "undo": undo,
                       "note": f"{cw[1]} · {label}: {_cw_pct_text(field, cur)} → {_cw_pct_text(field, value)}. "
@@ -629,7 +629,7 @@ async def api_cw_default(request, sess):
 def _cw_revert_body(event: str, d: dict):
     s = S()
     cid = d["coworker"]
-    if not isinstance(cid, int) or not s.db_get_coworker(cid):
+    if not can_cw() or not isinstance(cid, int) or not s.db_get_coworker(cid):   # switched off: no Revert offered
         return None
     if event == "shop_edit_cw_price":
         if d["item"] not in s.MENU:
@@ -643,7 +643,7 @@ def _cw_revert_body(event: str, d: dict):
 
 
 def _cw_history_text(event: str, d: dict) -> str:
-    who = _cw_label(d.get("coworker"))
+    who = d.get("name") or _cw_label(d.get("coworker"))   # the name at the time: still readable after a delete
     if event == "shop_edit_cw_price":
         f, t = d.get("from"), d.get("to")
         return (f"Coworker {who} · {_name(d.get('item', ''))}: {'default' if f is None else _m(f)} → "

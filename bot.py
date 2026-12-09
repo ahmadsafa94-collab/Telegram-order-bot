@@ -24631,7 +24631,7 @@ def coworker_prices_view(coworker) -> dict:
         items.append({"id": i, "name": MENU[i][0], "retail": MENU[i][1], "cost": costs.get(i, 0.0), "custom": i in overrides,
                       "default": default, "price": overrides.get(i, default),
                       "section": "all" if i in PANEL_TAB_ITEM_IDS else "main"})
-    return {"name": coworker[1], "pct": coworker[3], "cost_pct": db_get_coworker_cost_pct(cid), "items": items}
+    return {"name": coworker[1], "pct": coworker[3], "cost_pct": cost_pct, "items": items}
 
 
 def _coworker_default_for(coworker, item_id: str) -> float:
@@ -24660,8 +24660,9 @@ def coworker_item_price_clean(item_id, price) -> tuple:
     if not isinstance(item_id, str) or item_id not in MENU:
         return None, "Unknown subscription."
     if price is not None:
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) \
-                or price <= 0 or price > 10000:
+        # the range first: math.isfinite() of a huge JSON integer raises OverflowError (review, 9 Dec 2026)
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or price <= 0 or price > 10000 \
+                or not math.isfinite(price):
             return None, "Enter a price between 0 and 10,000."
         price = round(float(price), 2)
         if price <= 0:   # like the Shop editor's review M1: 0.004 passed "above 0" and became a $0.00 price

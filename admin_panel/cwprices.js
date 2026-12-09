@@ -12,7 +12,7 @@
 
   function ui() { return P.shopUi; }
   function live() { return P.st.tab === "shop" && ui() && ui().S.seg === "cw"; }
-  function pctText(v) { return Number(v).toString() + "%"; }
+  function pctText(v) { return v === null || v === undefined ? "—" : Number(v).toString() + "%"; }
   function defaultLine(c) {
     return pctText(c.pct) + " off" + (c.cost_pct !== null && c.cost_pct !== undefined ? " · All Subscriptions tab: " + pctText(c.cost_pct) + " off after cost" : "");
   }
