@@ -1060,9 +1060,11 @@ PAYMENT_LINK_BASE_URL = "https://payments.suyool.com/pay/g401_MD"
 PAYPAL_LINK_URL = "https://www.paypal.com/ncp/payment/QA24N96VRQALU"
 
 # Countries offered under "Pay using local payment methods."
-LOCAL_PAYMENT_COUNTRIES = ["Lebanon", "Jordan", "India", "Ghana", "Pakistan", "Europe", "KSA", "Russia", "Ethiopia", "Armenia"]
+# The code's countries; LOCAL_PAYMENT_COUNTRIES (below, with the payment views) = these + the owner's added ones (➕ in 💳 Payments).
+LOCAL_PAYMENT_COUNTRIES_DEFAULT = ["Lebanon", "Jordan", "India", "Ghana", "Pakistan", "Europe", "KSA", "Russia", "Ethiopia",
+                                   "Armenia"]
 
-COUNTRY_FLAGS = {
+COUNTRY_FLAGS_DEFAULT = {
     "Lebanon": "🇱🇧", "Jordan": "🇯🇴", "India": "🇮🇳", "Ghana": "🇬🇭",
     "Pakistan": "🇵🇰", "Europe": "🇪🇺", "USA": "🇺🇸", "KSA": "🇸🇦", "Russia": "🇷🇺",
     "Ethiopia": "🇪🇹", "Armenia": "🇦🇲",
@@ -1070,7 +1072,7 @@ COUNTRY_FLAGS = {
 
 # 1 USD in the local currency, and the currency code to display it in.
 # "USD" as the code means no conversion is shown (paid in USD directly).
-CURRENCY_RATES = {
+CURRENCY_RATES_DEFAULT = {   # CURRENCY_RATES (below) = these + the owner's added local methods
     "Lebanon": ("USD", 1),
     "Jordan": ("JOD", 0.7066),
     "India": ("INR", 94.6666),
@@ -1272,6 +1274,8 @@ def _mini_app_payment_recap(pay_method: str, total: float) -> str:
     local_country_selected) already shows before its own I've Paid
     button. Returns '' for anything without a known recap (Stars,
     Credits, an unrecognized country) — those don't need one."""
+    if payment_hidden(pay_method):   # 👁 hidden in 💳 Payments: its details aren't given any more
+        return ""
     if pay_method == "card":
         return (
             f"💳 *Visa/Mastercard*\n\n"
@@ -1306,7 +1310,7 @@ def _mini_app_payment_recap(pay_method: str, total: float) -> str:
 
 
 # USA offers a choice of remittance apps instead of one fixed method.
-USA_PAYMENT_APPS = ["TapTap Send", "Ria", "Paysend", "Remitly", "Revolut"]
+USA_PAYMENT_APPS_DEFAULT = ["TapTap Send", "Ria", "Paysend", "Remitly", "Revolut"]   # + the owner's added apps (below)
 
 _RIA_PAYSEND_REMITLY_TEXT = (
     "1- Enter the payment app/website\n"
@@ -1378,22 +1382,122 @@ def crypto_instructions() -> str:
 # the support chatbot (/api/payment_details, the catalogue's labels), the receipt check (wallets, recipient names) and the
 # panel's Bots view). USA "Revolut" is the Europe text (one key). Every change is one row of payment_override_history.
 # Keys: local:<country> · label:<country> · usa:<app> · wallet:<USDT_BEP20|USDT_TRC20|BTC> · crypto:uids · chat:Palestine
-from collections.abc import Mapping as _Mapping   # noqa: E402
+from collections.abc import Mapping as _Mapping, Sequence as _Sequence   # noqa: E402
 
 PAYMENT_TEXT_MAX = 2000
 PAYMENT_LABEL_MAX = 80
 PAYMENT_UNDO_TG_SECONDS = 24 * 3600   # the owner's Telegram "↩️ Undo" works for a day, once
-_PAY_OVR = {"path": None, "data": None}
+_PAY_OVR = {"path": None, "data": None, "hidden": None, "custom": None}
 _PAY_WALLET_TITLES = {"USDT_BEP20": "USDT (BEP20) wallet", "USDT_TRC20": "USDT (TRC20) wallet", "BTC": "Bitcoin (BTC) wallet"}
 
+# ── 👁 Hide / Show and ➕ added payment methods (owner, 10 Dec 2026: "add a hide button which hides the payment method from
+# the salesbot and website and also the chatbot stops giving its details", then "add a + button to add new payment
+# methods"; MAP G11 💳 Payments, B3, B10). A METHOD has an id, the Mini App's own: country:<name> (a local transfer),
+# app:<name> (a money app; Revolut too, whose text is Europe's), crypto (the three wallets and the exchange UIDs are ONE
+# screen everywhere, so they hide together), card, stars, chat:Palestine (the support chat's own). Stored with the
+# edits in payment_overrides (every change a row of payment_override_history):
+#   hide:<id>   → "1" while the method is hidden (no row = shown)
+#   custom:<id> → JSON of a method the owner added: {kind local|app, name, flag, currency, rate, label, text, receipt_ids,
+#                 deleted}. Its instructions / short name are the keys local:<name> | usa:<name> and label:<name>, whose
+#                 "default" is the text it was added with, so ✏️ Edit, Reset, History and Undo work on it like on a
+#                 built-in one. A delete only marks it deleted (orders placed with it keep their method, rate and
+#                 recipients); adding the same name again brings it back.
+# Readers go through payment_hidden(method) and the views below (LOCAL_PAYMENT_COUNTRIES, USA_PAYMENT_APPS,
+# CURRENCY_RATES, COUNTRY_FLAGS = the code's + the added ones); the lists customers choose from use
+# visible_local_countries() / visible_usa_apps().
+PAY_HIDDEN_CHOOSE_TEXT = "This payment method isn't available right now, please choose another."
+PAY_HIDDEN_LATER_TEXT = "This payment method isn't available right now. Please try again later."
+PAY_HIDDEN_RECEIPT_NOTE = "If you've already paid, you can still tap I've Paid and send the receipt."
+PAY_CUSTOM_KINDS = ("local", "app")
+_PAY_FIXED_IDS = ("crypto", "card", "stars", "chat:Palestine")
+_PAY_RESERVED_NAMES = frozenset((
+    "card", "crypto", "cryptocurrency", "paypal", "stars", "telegram stars", "usa", "palestine", "postpaid", "mini app",
+    "credits", "credits (full)", "by admin", "discount code (full)", "unknown", "country_missing", "noop", "revolut",
+    "visa", "mastercard", "visa/mastercard", "bitcoin", "usdt", "other", "local"))
 
-def _payment_default(key: str):
-    """The code's value for a key, or None for an unknown key."""
+
+def _payment_custom_ok(d) -> bool:
+    return (isinstance(d, dict) and d.get("kind") in PAY_CUSTOM_KINDS and isinstance(d.get("name"), str) and d["name"]
+            and isinstance(d.get("text"), str) and isinstance(d.get("currency"), str)
+            and isinstance(d.get("rate"), (int, float)) and d["rate"] > 0)
+
+
+def _payment_load() -> None:
+    """Reads the owner's edits, hidden methods and added methods once per DB file and keeps them in memory (every write
+    goes through _payment_write_rows, which drops this so the next read is what was stored). A DB that can't be read
+    raises: a customer is never shown a default that an edit replaced, or a method the owner hid, because the table
+    couldn't be read."""
+    if _PAY_OVR["path"] == DB_PATH and _PAY_OVR["data"] is not None:
+        return
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        try:
+            rows = conn.execute("SELECT key, value FROM payment_overrides ORDER BY rowid").fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                raise
+            rows = []   # init_db hasn't run in this file yet: nothing was ever edited
+    finally:
+        conn.close()
+    custom = {}
+    for k, v in rows:
+        if k.startswith("custom:"):
+            try:
+                d = json.loads(v)
+            except ValueError:
+                continue
+            if _payment_custom_ok(d):
+                custom[k[7:]] = d
+    hidden = {k[5:] for k, v in rows if k.startswith("hide:") and v == "1"}
+    data = {k: v for k, v in rows if not k.startswith(("hide:", "custom:")) and _payment_default(k, custom) is not None}
+    _PAY_OVR.update(path=DB_PATH, data=data, hidden=hidden, custom=custom)
+
+
+def _payment_overrides() -> dict:
+    """{key: text} of the owner's edits of payment details."""
+    _payment_load()
+    return _PAY_OVR["data"]
+
+
+def _payment_customs() -> dict:
+    """{method id: definition} of the methods the owner added (deleted ones too, marked)."""
+    _payment_load()
+    return _PAY_OVR["custom"]
+
+
+def custom_methods(kind: str = None, include_deleted: bool = False) -> list:
+    return [dict(d, id=mid) for mid, d in _payment_customs().items()
+            if (kind is None or d["kind"] == kind) and (include_deleted or not d.get("deleted"))]
+
+
+def _custom_names(kind: str) -> list:
+    return [d["name"] for d in custom_methods(kind)]
+
+
+def _custom_by_name(name, include_deleted: bool = True):
+    """The added method called `name` (a local transfer or a money app), or None."""
+    if not isinstance(name, str):
+        return None
+    for mid, d in _payment_customs().items():
+        if d["name"] == name and (include_deleted or not d.get("deleted")):
+            return dict(d, id=mid)
+    return None
+
+
+def _payment_default(key: str, custom: dict = None):
+    """The code's value for a key (for an added method: what it was added with), or None for an unknown key."""
     kind, _, name = key.partition(":")
     src = {"local": LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT, "label": LOCAL_PAYMENT_METHOD_LABELS_DEFAULT,
            "usa": USA_APP_INSTRUCTIONS_DEFAULT, "wallet": CRYPTO_WALLETS_DEFAULT}.get(kind)
     if src is not None:
-        return src.get(name)
+        if name in src:
+            return src[name]
+        if kind in ("local", "label", "usa"):
+            custom = _payment_customs() if custom is None else custom
+            d = custom.get(("app:" if kind == "usa" else "country:") + name)
+            if d is not None:
+                return d["text"] if kind != "label" else (d.get("label") or d["name"])
+        return None
     if key == "crypto:uids":
         return CRYPTO_EXCHANGE_UIDS_DEFAULT
     if key == "chat:Palestine":
@@ -1402,46 +1506,61 @@ def _payment_default(key: str):
 
 
 def payment_spec() -> list:
-    """Every editable payment detail, in the panel's order: {key, kind (text|label|wallet), group, title, default}."""
+    """Every editable payment detail, in the panel's order: {key, kind (text|label|wallet), group, title, default, mid
+    (the method it belongs to), custom}. Added methods are listed after the code's, deleted ones aren't."""
     out = []
     for c in LOCAL_PAYMENT_COUNTRIES:
         flag = COUNTRY_FLAGS.get(c, "")
-        out.append({"key": f"local:{c}", "kind": "text", "group": "local", "title": f"{flag} {c}".strip()})
-        out.append({"key": f"label:{c}", "kind": "label", "group": "local", "title": f"{flag} {c}: short name".strip()})
-    for app in USA_APP_INSTRUCTIONS_DEFAULT:
-        out.append({"key": f"usa:{app}", "kind": "text", "group": "apps", "title": app})
+        custom = c not in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT
+        out.append({"key": f"local:{c}", "kind": "text", "group": "local", "title": f"{flag} {c}".strip(),
+                    "mid": f"country:{c}", "custom": custom})
+        out.append({"key": f"label:{c}", "kind": "label", "group": "local", "title": f"{flag} {c}: short name".strip(),
+                    "mid": f"country:{c}", "custom": custom})
+    for app in list(USA_APP_INSTRUCTIONS_DEFAULT) + _custom_names("app"):
+        out.append({"key": f"usa:{app}", "kind": "text", "group": "apps", "title": app, "mid": f"app:{app}",
+                    "custom": app not in USA_APP_INSTRUCTIONS_DEFAULT})
     for w in CRYPTO_WALLETS_DEFAULT:
-        out.append({"key": f"wallet:{w}", "kind": "wallet", "group": "crypto", "title": _PAY_WALLET_TITLES.get(w, w)})
-    out.append({"key": "crypto:uids", "kind": "text", "group": "crypto", "title": "Exchange UIDs (Bybit, OKX, BingX)"})
-    out.append({"key": "chat:Palestine", "kind": "text", "group": "chat", "title": "🇵🇸 Palestine (support chat only)"})
+        out.append({"key": f"wallet:{w}", "kind": "wallet", "group": "crypto", "title": _PAY_WALLET_TITLES.get(w, w),
+                    "mid": "crypto", "custom": False})
+    out.append({"key": "crypto:uids", "kind": "text", "group": "crypto", "title": "Exchange UIDs (Bybit, OKX, BingX)",
+                "mid": "crypto", "custom": False})
+    out.append({"key": "chat:Palestine", "kind": "text", "group": "chat", "title": "🇵🇸 Palestine (support chat only)",
+                "mid": "chat:Palestine", "custom": False})
     for x in out:
         x["default"] = _payment_default(x["key"])
     return out
 
 
+def payment_snapshot() -> dict:
+    """Every payment detail's effective value, every hidden method and every added method (to tell the owner what a
+    /restore changed)."""
+    out = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+    out.update({"hide:" + m: "1" for m in payment_hidden_ids()})
+    out.update({"custom:" + mid: payment_custom_json(d) for mid, d in _payment_customs().items()})
+    return out
+
+
+def payment_method_title(mid: str) -> str:
+    """A method's name as the owner sees it ("🇯🇴 Jordan", "Ria", "Crypto (all wallets)")."""
+    fixed = {"crypto": "₿ Crypto (all wallets and exchange UIDs)", "card": "💳 Visa/Mastercard (card link)",
+             "stars": "⭐ Telegram Stars", "chat:Palestine": "🇵🇸 Palestine (support chat only)"}
+    if mid in fixed:
+        return fixed[mid]
+    kind, _, name = (mid or "").partition(":")
+    if kind == "country":
+        return f"{COUNTRY_FLAGS.get(name, '')} {name}".strip()
+    if kind == "app":
+        d = _payment_customs().get(mid)
+        return f"{d.get('flag') or '📲'} {name}" if d else name
+    return mid
+
+
 def payment_title(key: str) -> str:
+    if key.startswith("hide:"):
+        return payment_method_title(key[5:])
+    if key.startswith("custom:"):
+        return payment_method_title(key[7:])
     return next((x["title"] for x in payment_spec() if x["key"] == key), key)
-
-
-def _payment_overrides() -> dict:
-    """{key: text} of the owner's edits, read once per DB file and kept in memory (every write goes through
-    payment_apply, which refreshes it). A DB that can't be read raises: a customer is never shown a default that an edit
-    replaced just because the table couldn't be read."""
-    if _PAY_OVR["path"] == DB_PATH and _PAY_OVR["data"] is not None:
-        return _PAY_OVR["data"]
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    try:
-        try:
-            rows = conn.execute("SELECT key, value FROM payment_overrides").fetchall()
-        except sqlite3.OperationalError as e:
-            if "no such table" not in str(e):
-                raise
-            rows = []   # init_db hasn't run in this file yet: nothing was ever edited
-    finally:
-        conn.close()
-    data = {k: v for k, v in rows if _payment_default(k) is not None}
-    _PAY_OVR.update(path=DB_PATH, data=data)
-    return data
 
 
 def payment_value(key: str) -> str:
@@ -1459,8 +1578,84 @@ def payment_is_edited(key: str) -> bool:
     return key in _payment_overrides()
 
 
+def payment_method_id(method):
+    """The method id of an order's payment_method / a page's or chat's method code ("Jordan" → country:Jordan, "Ria" →
+    app:Ria, "Cryptocurrency" → crypto, "Telegram Stars" → stars), an id given as is, or None (credits, pay later, by
+    admin, PayPal, unknown: never hidden here)."""
+    if not isinstance(method, str) or not method:
+        return None
+    if method in ("crypto", "card", "stars") or method.startswith(("country:", "app:", "chat:")):
+        return method
+    low = method.lower()
+    if low in ("cryptocurrency", "crypto"):
+        return "crypto"
+    if low in ("telegram stars", "stars"):
+        return "stars"
+    if low == "palestine":
+        return "chat:Palestine"
+    if method in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT:
+        return f"country:{method}"
+    if method in USA_PAYMENT_APPS_DEFAULT:
+        return f"app:{method}"
+    d = _custom_by_name(method)
+    if d is not None:
+        return d["id"]
+    # review: any spelling ("jordan" from a hand-made Mini App request) is the same method, so a hidden one stays hidden
+    for c in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT:
+        if c.lower() == low:
+            return f"country:{c}"
+    for a in USA_PAYMENT_APPS_DEFAULT:
+        if a.lower() == low:
+            return f"app:{a}"
+    for mid, d in _payment_customs().items():
+        if d["name"].lower() == low:
+            return mid
+    return None
+
+
+def payment_hidden(method) -> bool:
+    """THE hidden accessor: may a customer NOT choose this method (or be told its details) now? True while the owner
+    hid it in 💳 Payments, and for an added method he deleted. Orders already placed with it are unaffected: their
+    receipts are still taken and checked."""
+    mid = payment_method_id(method)
+    if mid is None:
+        return False
+    _payment_load()
+    if mid in _PAY_OVR["hidden"]:
+        return True
+    d = _PAY_OVR["custom"].get(mid)
+    return bool(d and d.get("deleted"))
+
+
+def payment_hideable_ids() -> list:
+    """Every method that can be hidden, in the panel's order (added ones included, deleted ones not)."""
+    return ([f"country:{c}" for c in LOCAL_PAYMENT_COUNTRIES] + [f"app:{a}" for a in USA_PAYMENT_APPS]
+            + list(_PAY_FIXED_IDS))
+
+
+def payment_hidden_ids() -> list:
+    return [m for m in payment_hideable_ids() if payment_hidden(m)]
+
+
+def visible_local_countries() -> list:
+    return [c for c in LOCAL_PAYMENT_COUNTRIES if not payment_hidden(f"country:{c}")]
+
+
+def visible_usa_apps() -> list:
+    return [a for a in USA_PAYMENT_APPS if not payment_hidden(f"app:{a}")]
+
+
+def payment_checkout_ids(hidden: set = None, web: bool = False) -> list:
+    """The methods a customer can choose at the shop's checkout (the bot / Mini App; web=True: the website, which has no
+    Stars) with `hidden` hidden (default: what is hidden now)."""
+    hidden = set(payment_hidden_ids()) if hidden is None else hidden
+    ids = [m for m in payment_hideable_ids() if m != "chat:Palestine" and not (web and m == "stars")]
+    return [m for m in ids if m not in hidden]
+
+
 class _PaymentView(_Mapping):
-    """A read-only dict over payment_value: name → effective value (iteration = the code's names, in order)."""
+    """A read-only dict over payment_value: name → effective value (iteration = the code's names, then the owner's
+    added ones, in order)."""
 
     def __init__(self, prefix: str, names, aliases: dict = None):
         self._prefix, self._names, self._aliases = prefix, names, aliases or {}
@@ -1476,7 +1671,8 @@ class _PaymentView(_Mapping):
         return payment_value(self._key(name))
 
     def __iter__(self):
-        return iter(list(self._names()) + [a for a in self._aliases if a not in self._names()])
+        names = list(self._names())
+        return iter(names + [a for a in self._aliases if a not in names])
 
     def __len__(self):
         return len(list(iter(self)))
@@ -1485,10 +1681,62 @@ class _PaymentView(_Mapping):
         return name in self._aliases or (isinstance(name, str) and name in self._names())
 
 
-LOCAL_PAYMENT_INSTRUCTIONS = _PaymentView("local", lambda: LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT)
-USA_APP_INSTRUCTIONS = _PaymentView("usa", lambda: USA_APP_INSTRUCTIONS_DEFAULT, {"Revolut": "local:Europe"})
+class _ListView(_Sequence):
+    """A read-only list computed on each read (the code's entries + the owner's added methods)."""
+
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __getitem__(self, i):
+        return self._fn()[i]
+
+    def __len__(self):
+        return len(self._fn())
+
+    def __iter__(self):
+        return iter(self._fn())
+
+    def __contains__(self, x):
+        return x in self._fn()
+
+    def __eq__(self, other):
+        return list(self._fn()) == list(other)
+
+    def __add__(self, other):
+        return list(self._fn()) + list(other)
+
+    def __repr__(self):
+        return repr(list(self._fn()))
+
+
+class _DictView(_Mapping):
+    """A read-only dict computed on each read."""
+
+    def __init__(self, fn):
+        self._fn = fn
+
+    def __getitem__(self, k):
+        return self._fn()[k]
+
+    def __iter__(self):
+        return iter(self._fn())
+
+    def __len__(self):
+        return len(self._fn())
+
+
+LOCAL_PAYMENT_COUNTRIES = _ListView(lambda: LOCAL_PAYMENT_COUNTRIES_DEFAULT + _custom_names("local"))
+USA_PAYMENT_APPS = _ListView(lambda: USA_PAYMENT_APPS_DEFAULT + _custom_names("app"))
+# rates and flags of every added method, deleted ones too (orders placed with them keep their currency)
+CURRENCY_RATES = _DictView(lambda: {**CURRENCY_RATES_DEFAULT, **{
+    d["name"]: (d["currency"], d["rate"]) for d in custom_methods(include_deleted=True)}})
+COUNTRY_FLAGS = _DictView(lambda: {**COUNTRY_FLAGS_DEFAULT, **{
+    d["name"]: d.get("flag") or "" for d in custom_methods("local", include_deleted=True)}})
+LOCAL_PAYMENT_INSTRUCTIONS = _PaymentView("local", lambda: list(LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT) + _custom_names("local"))
+USA_APP_INSTRUCTIONS = _PaymentView("usa", lambda: list(USA_APP_INSTRUCTIONS_DEFAULT) + _custom_names("app"),
+                                    {"Revolut": "local:Europe"})
 CRYPTO_WALLETS = _PaymentView("wallet", lambda: CRYPTO_WALLETS_DEFAULT)
-LOCAL_PAYMENT_METHOD_LABELS = _PaymentView("label", lambda: LOCAL_PAYMENT_METHOD_LABELS_DEFAULT)
+LOCAL_PAYMENT_METHOD_LABELS = _PaymentView("label", lambda: list(LOCAL_PAYMENT_METHOD_LABELS_DEFAULT) + _custom_names("local"))
 _RECIPIENT_DEFAULTS = {"Jordan": lambda: JORDAN_RECIPIENT_IDENTIFIERS, "KSA": lambda: KSA_RECIPIENT_IDENTIFIERS,
                        "Ethiopia": lambda: ETHIOPIA_RECIPIENT_IDENTIFIERS}
 _PAY_NAME_LINE_RE = re.compile(r"(?im)^[ \t]*(?:name|account name|recipient(?: name)?|cardholder|beneficiary|legal name)"
@@ -1525,9 +1773,19 @@ def recipient_identifiers(country: str) -> list:
     """Who a Jordan / KSA / Ethiopia receipt must be paid to, for the receipt check: the code's list while the country's
     text is the default; once the owner edited it, only what the edited text names (an old alias or name the owner took
     out is never accepted again; nothing found → no automatic approval, the admin checks it)."""
+    if country not in _RECIPIENT_DEFAULTS:   # a method the owner added (➕): the names he gave for the receipt check
+        d = _custom_by_name(country)
+        return list(d.get("receipt_ids") or []) if d else []
     if not payment_is_edited(f"local:{country}"):
         return list(_RECIPIENT_DEFAULTS[country]())
     return recipient_identifiers_for_text(country, payment_value(f"local:{country}"))
+
+
+def method_requires_recipient(payment_method) -> bool:
+    """Must a receipt for this method show one of our recipients to be approved automatically? KSA and Ethiopia, and
+    every method the owner added (an added method without recipient names never auto-approves: the admin checks it)."""
+    return payment_method in METHODS_REQUIRING_RECIPIENT_NAME or (
+        payment_method not in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT and _custom_by_name(payment_method) is not None)
 
 
 def recipient_identifiers_for_text(country: str, text: str) -> list:
@@ -1659,12 +1917,21 @@ def _payment_clean_text(v: str) -> str:
     return re.sub(r"\n{4,}", "\n\n\n", v).strip()
 
 
+def _payment_key_deleted(key: str) -> bool:
+    """A detail of an added method the owner deleted (not editable any more)."""
+    kind, _, name = key.partition(":")
+    if kind not in ("local", "label", "usa"):
+        return False
+    d = _payment_customs().get(("app:" if kind == "usa" else "country:") + name)
+    return bool(d and d.get("deleted"))
+
+
 def payment_value_clean(key, value) -> tuple:
     """(value, error) for a new value of a payment detail: None = back to the code default. The one place that decides
     what may be saved (the panel only calls this): a known key; text ≤ 2000 characters, no control characters, no HTML
     tags, Markdown Telegram accepts; a label one line ≤ 80, no formatting characters; a wallet the right shape with a
     valid checksum."""
-    if not isinstance(key, str) or _payment_default(key) is None:
+    if not isinstance(key, str) or _payment_default(key) is None or _payment_key_deleted(key):
         return None, "Unknown payment method."
     if value is None:
         return None, None
@@ -1699,6 +1966,29 @@ def payment_value_clean(key, value) -> tuple:
 
 # --- the write (the panel's 💳 Payments and the owner's Telegram ↩️ Undo) ---
 
+def _payment_write_rows(changes: list, source: str) -> list:
+    """Writes [(key, old, new)] to payment_overrides (new None = the row goes) in ONE transaction, one history row each;
+    then drops the in-memory copy so the next read is what was stored. Returns the history ids."""
+    at = datetime.utcnow().replace(microsecond=0).isoformat()
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    hids = []
+    try:
+        for key, old, new in changes:
+            if new is None:
+                conn.execute("DELETE FROM payment_overrides WHERE key = ?", (key,))
+            else:
+                conn.execute("INSERT INTO payment_overrides (key, value, updated_at) VALUES (?, ?, ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                             (key, new, at))
+            hids.append(conn.execute("INSERT INTO payment_override_history (at, key, old_value, new_value, source) "
+                                     "VALUES (?, ?, ?, ?, ?)", (at, key, old, new, source[:20])).lastrowid)
+        conn.commit()
+    finally:
+        conn.close()
+    _PAY_OVR.update(path=None, data=None)   # read back from the DB: what customers see is what was stored
+    return hids
+
+
 def payment_apply(key: str, value, expect: str, source: str = "panel") -> dict:
     """Sets (value) or resets (None) one payment detail if it still is `expect` (the value the page showed). value must
     come from payment_value_clean. Synchronous, with no await: nothing else can run between the compare and the write.
@@ -1713,24 +2003,244 @@ def payment_apply(key: str, value, expect: str, source: str = "panel") -> dict:
     old = _payment_overrides().get(key)
     if to == cur and new == old:
         return {"status": "same", "now": cur}
-    at = datetime.utcnow().replace(microsecond=0).isoformat()
-    conn = sqlite3.connect(DB_PATH, timeout=10)
-    try:
-        if new is None:
-            conn.execute("DELETE FROM payment_overrides WHERE key = ?", (key,))
-        else:
-            conn.execute("INSERT INTO payment_overrides (key, value, updated_at) VALUES (?, ?, ?) "
-                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                         (key, new, at))
-        hid = conn.execute("INSERT INTO payment_override_history (at, key, old_value, new_value, source) "
-                           "VALUES (?, ?, ?, ?, ?)", (at, key, old, new, source[:20])).lastrowid
-        conn.commit()
-    finally:
-        conn.close()
-    _PAY_OVR.update(path=None, data=None)   # read back from the DB: what customers see is what was stored
+    hid = _payment_write_rows([(key, old, new)], source)[0]
     logger.info("payment details changed: %s (%s, %d → %d characters)", key, source, len(cur), len(to))
     return {"status": "ok", "key": key, "now": payment_value(key), "from": cur, "to": to, "history_id": hid, "old": old,
             "new": new}
+
+
+def _payment_last_left(hidden: set) -> str:
+    """Why hiding / deleting would leave customers no way to pay (None when some method is still there): the bot's /
+    Mini App's checkout and the website must each keep at least one."""
+    if not payment_checkout_ids(hidden):
+        return "That's the last payment method customers can choose: show another one first, so customers can always pay."
+    if not payment_checkout_ids(hidden, web=True):
+        return ("That's the last payment method the website offers (Telegram Stars isn't on the website): show another "
+                "one first, so website customers can always pay.")
+    return None
+
+
+def payment_hide_apply(mid: str, hidden: bool, expect: bool, source: str = "panel") -> dict:
+    """Hides (hidden=True) or shows a method if its state is still `expect` (what the page showed), under the same rules
+    as an edit (synchronous: nothing runs between the compare and the write). Refuses hiding the last method customers
+    could choose (the bot / Mini App's checkout, or the website's). Returns {"status": "ok"|"changed"|"same"|"unknown"|
+    "last", "hidden", "history_id", "error"}."""
+    if not isinstance(mid, str) or mid not in payment_hideable_ids() or not isinstance(hidden, bool) \
+            or not isinstance(expect, bool):
+        return {"status": "unknown"}
+    _payment_load()
+    cur = mid in _PAY_OVR["hidden"]
+    if expect != cur:
+        return {"status": "changed", "hidden": cur}
+    if hidden == cur:
+        return {"status": "same", "hidden": cur}
+    if hidden and mid != "chat:Palestine":
+        err = _payment_last_left(set(payment_hidden_ids()) | {mid})
+        if err:
+            return {"status": "last", "error": err, "hidden": cur}
+    hid = _payment_write_rows([("hide:" + mid, "1" if cur else None, "1" if hidden else None)], source)[0]
+    logger.info("payment method %s: %s (%s)", mid, "hidden" if hidden else "shown", source)
+    return {"status": "ok", "mid": mid, "hidden": hidden, "history_id": hid}
+
+
+# --- ➕ methods the owner adds ---
+PAY_NAME_MAX = 30
+_PAY_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9 .&'()\-]{1,29}")
+PAY_RECEIPT_IDS_MAX = 20
+PAY_RATE_MAX = 10_000_000
+
+
+def _payment_text_error(v: str):
+    if not v:
+        return "Type the payment details."
+    if len(v) > PAYMENT_TEXT_MAX:
+        return f"That's too long ({len(v)} characters; at most {PAYMENT_TEXT_MAX})."
+    if re.search(r"<\s*[/!?A-Za-z]", v):
+        return "No HTML: remove the <…> tags."
+    return payment_markdown_error(v)
+
+
+def _payment_receipt_ids_clean(raw) -> tuple:
+    if isinstance(raw, str):
+        raw = re.split(r"[,\n]", raw)
+    if not isinstance(raw, list) or len(raw) > 100:
+        return None, "Invalid recipient names."
+    out = []
+    for x in raw:
+        if not isinstance(x, str):
+            return None, "Invalid recipient names."
+        v = re.sub(r"\s+", " ", re.sub(r"[*_`<>\[\]\\]", "", _payment_clean_text(x))).strip().strip(".").upper()
+        if not v:
+            continue
+        if not 4 <= len(v) <= 60:
+            return None, f"Recipient name \"{v[:60]}\": 4 to 60 characters each."
+        if v in _PAY_GENERIC_WORDS:
+            return None, f"\"{v}\" is on every receipt of a method (a bank or wallet name), not the recipient: use the account holder's name or the alias."
+        out.append(v)
+    out = list(dict.fromkeys(out))
+    if len(out) > PAY_RECEIPT_IDS_MAX:
+        return None, f"At most {PAY_RECEIPT_IDS_MAX} recipient names."
+    return out, None
+
+
+def _payment_name_taken(name: str, kind: str):
+    """Why `name` can't be the name of a new method of this kind (None when it can)."""
+    low = name.lower()
+    builtin = [*LOCAL_PAYMENT_COUNTRIES_DEFAULT, *USA_PAYMENT_APPS_DEFAULT]
+    if low in _PAY_RESERVED_NAMES or any(low == b.lower() for b in builtin):
+        return f"\"{name}\" is already a payment method (or a reserved word): choose another name."
+    for mid, d in _payment_customs().items():
+        if d["name"].lower() != low:
+            continue
+        if d.get("deleted") and d["kind"] == kind and d["name"] == name:
+            return None   # adding a deleted one again brings it back
+        return f"\"{d['name']}\" is already a payment method you added{' (deleted)' if d.get('deleted') else ''}: choose another name."
+    return None
+
+
+def payment_custom_clean(data, existing: dict = None) -> tuple:
+    """(definition, error) for a method the owner adds (existing None) or changes (existing = its definition: the kind,
+    name and the text it was added with stay; its instructions are edited like any other method's). The one place that
+    decides what may be saved."""
+    if not isinstance(data, dict):
+        return None, "Invalid request."
+    if existing is not None:
+        kind, name, text = existing["kind"], existing["name"], existing["text"]
+    else:
+        kind = data.get("kind")
+        if kind not in PAY_CUSTOM_KINDS:
+            return None, "Choose what kind of method it is (a local transfer or a money app)."
+        name = data.get("name")
+        if not isinstance(name, str):
+            return None, "Type the method's name."
+        name = re.sub(r"\s+", " ", _payment_clean_text(name)).strip()
+        if not _PAY_NAME_RE.fullmatch(name):
+            return None, (f"The name: 2 to {PAY_NAME_MAX} characters, starting with a letter; letters, digits, spaces and "
+                          ". & ' ( ) - only (it is shown on the buttons and stored on the orders).")
+        err = _payment_name_taken(name, kind)
+        if err:
+            return None, err
+        text = data.get("text")
+        if not isinstance(text, str) or len(text) > 20000:
+            return None, "Type the payment details."
+        text = _payment_clean_text(text)
+        err = _payment_text_error(text)
+        if err:
+            return None, err
+    flag = data.get("flag", existing.get("flag", "") if existing else "")
+    if not isinstance(flag, str):
+        return None, "Invalid icon."
+    flag = re.sub(r"\s+", "", _payment_clean_text(flag))
+    if len(flag) > 16 or re.search(r"[A-Za-z0-9<>*_`\[\]\\&\"']", flag):
+        return None, "The icon: one emoji (a flag), or leave it empty."
+    if kind == "app":
+        currency, rate = "USD", 1
+    else:
+        currency = data.get("currency", existing.get("currency") if existing else None)
+        currency = currency.strip().upper() if isinstance(currency, str) else ""
+        if not re.fullmatch(r"[A-Z]{3}", currency):
+            return None, "The currency: its 3-letter code (e.g. EGP, USD)."
+        rate = data.get("rate", existing.get("rate") if existing else None)
+        if isinstance(rate, str):
+            try:
+                rate = float(rate.strip().replace(",", ""))
+            except ValueError:
+                rate = None
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate != rate or not 0 < rate <= PAY_RATE_MAX:
+            return None, f"The rate: how much 1 USD is in {currency}, a number above 0."
+        rate = round(float(rate), 6)
+        if not rate > 0:   # review: a rate that rounds to 0 would make the method vanish (and every amount 0)
+            return None, f"The rate: how much 1 USD is in {currency}, a number above 0."
+        if currency == "USD" and rate != 1:
+            return None, "Paid in USD: the rate is 1."
+        if rate == int(rate):
+            rate = int(rate)
+    label = data.get("label", existing.get("label") if existing else None)
+    if kind == "local":
+        label = label if isinstance(label, str) and label.strip() else name
+        label, err = payment_value_clean("label:Lebanon", label)
+        if err:
+            return None, "The short name: " + err[0].lower() + err[1:]
+    else:
+        label = ""
+    if "receipt_ids" in data:
+        ids, err = _payment_receipt_ids_clean(data.get("receipt_ids"))
+        if err:
+            return None, err
+    elif existing is not None:
+        ids = list(existing.get("receipt_ids") or [])
+    else:
+        ids = payment_identifiers_from_text(text)[:PAY_RECEIPT_IDS_MAX]
+    return {"kind": kind, "name": name, "flag": flag, "currency": currency, "rate": rate, "label": label, "text": text,
+            "receipt_ids": ids, "deleted": False}, None
+
+
+def payment_custom_json(d) -> str:
+    return None if d is None else json.dumps({k: d[k] for k in sorted(d) if k != "id"}, ensure_ascii=False,
+                                             sort_keys=True)
+
+
+def payment_custom_id(d: dict) -> str:
+    return ("country:" if d["kind"] == "local" else "app:") + d["name"]
+
+
+def payment_open_orders_with(name: str) -> int:
+    """Orders not paid yet (or whose receipt is being checked) that use this method."""
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM orders WHERE payment_method = ? AND status IN "
+                            "('awaiting_payment', 'awaiting_receipt', 'awaiting_confirmation')", (name,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def payment_custom_add(d: dict, hidden: bool = True, source: str = "panel") -> dict:
+    """Adds a method from payment_custom_clean (or brings a deleted one of that name back with these details), hidden
+    or shown. Returns {"status": "ok"|"exists", "mid", "history_id"} (history_id = the method's row: its Undo)."""
+    mid = payment_custom_id(d)
+    _payment_load()
+    existing = _PAY_OVR["custom"].get(mid)
+    if existing is not None and not existing.get("deleted"):
+        return {"status": "exists"}
+    changes = [("custom:" + mid, payment_custom_json(existing), payment_custom_json(d))]
+    # a method added again starts from what it is added with now, not from edits made to it before its delete
+    for k in ((f"local:{d['name']}", f"label:{d['name']}") if d["kind"] == "local" else (f"usa:{d['name']}",)):
+        if k in _PAY_OVR["data"]:
+            changes.append((k, _PAY_OVR["data"][k], None))
+    was_hidden = mid in _PAY_OVR["hidden"]
+    if bool(hidden) != was_hidden:
+        changes.append(("hide:" + mid, "1" if was_hidden else None, "1" if hidden else None))
+    hids = _payment_write_rows(changes, source)
+    logger.info("payment method added: %s (%s, %s)", mid, "hidden" if hidden else "shown", source)
+    return {"status": "ok", "mid": mid, "history_id": hids[0], "hidden": bool(hidden)}
+
+
+def payment_custom_apply(mid: str, new: dict, expect: dict, source: str = "panel") -> dict:
+    """Changes an added method's definition (its icon, currency, rate, short name, recipients; or deleted: True = 🗑,
+    False = back) if it is still `expect`. A delete is refused while orders not paid yet use it, and when it would
+    leave customers no method. Returns {"status": "ok"|"changed"|"same"|"unknown"|"in_use"|"last", ...}."""
+    _payment_load()
+    cur = _PAY_OVR["custom"].get(mid)
+    if cur is None or not isinstance(new, dict):
+        return {"status": "unknown"}
+    if payment_custom_json(expect) != payment_custom_json(cur):
+        return {"status": "changed", "now": dict(cur)}
+    if payment_custom_json(new) == payment_custom_json(cur):
+        return {"status": "same", "now": dict(cur)}
+    if new.get("deleted") and not cur.get("deleted"):
+        n = payment_open_orders_with(cur["name"])
+        if n:
+            return {"status": "in_use", "count": n,
+                    "error": f"{n} order{'s' if n != 1 else ''} not paid yet use {cur['name']}: it can't be deleted until "
+                             "they are paid or cancelled. Hide it instead (customers can't choose it; those orders still "
+                             "take receipts)."}
+        if mid not in _PAY_OVR["hidden"]:
+            err = _payment_last_left(set(payment_hidden_ids()) | {mid})
+            if err:
+                return {"status": "last", "error": err}
+    hid = _payment_write_rows([("custom:" + mid, payment_custom_json(cur), payment_custom_json(new))], source)[0]
+    logger.info("payment method changed: %s (%s%s)", mid, source, ", deleted" if new.get("deleted") else "")
+    return {"status": "ok", "mid": mid, "from": dict(cur), "to": dict(new), "history_id": hid}
 
 
 def payment_history(limit: int = 50) -> list:
@@ -1756,10 +2266,14 @@ def payment_history_row(hid: int):
 
 
 def payment_undo_from_telegram(hid: int) -> tuple:
-    """The owner's "↩️ Undo" under a 💳 change message: within 24 hours, once, and only if the detail is still what that
-    change made it. Returns (ok, text for the owner, result of payment_apply or None)."""
+    """The owner's "↩️ Undo" under a 💳 change message (a detail's edit, a hide / show, an added / changed / deleted
+    method): within 24 hours, once, and only if it is still what that change made it. Returns (ok, text for the owner,
+    result or None); result["kind"] = text | hide | custom."""
     row = payment_history_row(hid)
-    if row is None or _payment_default(row["key"]) is None:
+    key = row["key"] if row else ""
+    kind = key.partition(":")[0]
+    if row is None or (kind not in ("hide", "custom") and _payment_default(key) is None) \
+            or (kind == "custom" and key[7:] not in _payment_customs()):
         return False, "That change isn't known any more.", None
     if row["undone_at"]:
         return False, "Already undone.", None
@@ -1769,19 +2283,32 @@ def payment_undo_from_telegram(hid: int) -> tuple:
         age = PAYMENT_UNDO_TG_SECONDS + 1
     if age > PAYMENT_UNDO_TG_SECONDS:
         return False, "Too late to undo from here (24 hours): use the panel's 💳 Payments → History.", None
-    default = _payment_default(row["key"])
-    made = default if row["new"] is None else row["new"]
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
         later = conn.execute("SELECT 1 FROM payment_override_history WHERE key = ? AND id > ? LIMIT 1",
-                             (row["key"], hid)).fetchone()
+                             (key, hid)).fetchone()
     finally:
         conn.close()
+    again = "Not undone: it was changed again since. Check 💳 Payments in the panel."
     if later:   # review fix: A→B, then B→A, then A→B again: this old button must not undo the newest change
-        return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
-    res = payment_apply(row["key"], row["old"], expect=made, source="telegram_undo")
-    if res["status"] == "changed":
-        return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
+        return False, again, None
+    if kind == "hide":
+        res = payment_hide_apply(key[5:], row["old"] == "1", expect=row["new"] == "1", source="telegram_undo")
+        res["kind"] = "hide"
+    elif kind == "custom":
+        made = json.loads(row["new"])
+        back = json.loads(row["old"]) if row["old"] else dict(made, deleted=True)   # undoing an add = deleting it
+        res = payment_custom_apply(key[7:], back, made, source="telegram_undo")
+        res["kind"] = "custom"
+    else:
+        default = _payment_default(key)
+        made = default if row["new"] is None else row["new"]
+        res = payment_apply(key, row["old"], expect=made, source="telegram_undo")
+        res["kind"] = "text"
+    if res["status"] in ("changed", "same"):
+        return False, again, None
+    if res["status"] != "ok":
+        return False, "Not undone: " + (res.get("error") or "that isn't possible now.") + " Use 💳 Payments in the panel.", None
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
         conn.execute("UPDATE payment_override_history SET undone_at = ? WHERE id = ?",
@@ -1789,18 +2316,74 @@ def payment_undo_from_telegram(hid: int) -> tuple:
         conn.commit()
     finally:
         conn.close()
-    return True, f"↩️ Undone: {payment_title(row['key'])} is back to what it was.", res
+    return True, f"↩️ Undone: {payment_title(key)} is back to what it was.", res
+
+
+_PAY_NOT_YOU = "\n\nNot you? Tap Undo and sign out every session in the panel."
+
+
+def _payment_note_markup(history_id: int):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"payundo:{int(history_id)}")]])
 
 
 def payment_change_message(key: str, to: str, edited: bool, history_id: int) -> tuple:
     """The owner's Telegram message for a payment change (plain text, never quiet) and its "↩️ Undo" button."""
     text = (f"💳 Payment details changed from the panel: {payment_title(key)}\n\n"
             + (to if edited else f"(back to the default)\n\n{to}")
-            + "\n\nCustomers are told to pay to this from now on. Not you? Tap Undo and sign out every session in the panel.")
+            + "\n\nCustomers are told to pay to this from now on." + _PAY_NOT_YOU)
     if len(text) > 4000:
         text = text[:3990] + "…"
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"payundo:{int(history_id)}")]])
-    return text, markup
+    return text, _payment_note_markup(history_id)
+
+
+def payment_custom_summary(d: dict) -> str:
+    """An added method in a few plain lines (the owner's messages, the panel's review)."""
+    lines = [f"{'Local transfer' if d['kind'] == 'local' else 'Money app'}: {(d.get('flag') or '') + ' ' if d.get('flag') else ''}{d['name']}"]
+    if d["kind"] == "local":
+        lines.append(f"Paid in {d['currency']}" + (f" (1 USD = {d['rate']:g} {d['currency']})" if d["currency"] != "USD" else ""))
+        lines.append(f"Short name (support chatbot): {d.get('label') or d['name']}")
+    else:
+        lines.append("Paid in USD")
+    lines.append("Receipt check: " + (", ".join(d.get("receipt_ids") or []) or "no recipient names: every receipt goes to you"))
+    return "\n".join(lines)
+
+
+def payment_method_message(event: str, mid: str, history_id: int, d: dict = None) -> tuple:
+    """The owner's Telegram message (plain text, NOT quiet) with "↩️ Undo" for a hide / show, an added, changed or deleted
+    method. event: hidden | shown | added | changed | deleted | restored."""
+    t = payment_method_title(mid)
+    body = {
+        "hidden": f"👁 Payment method hidden from the panel: {t}\n\nCustomers can't choose it or get its details (the bot, "
+                  "the Mini App, the website, the support chatbot) until you show it again. Orders already placed with it "
+                  "still take receipts, checked as before.",
+        "shown": f"👁 Payment method shown again from the panel: {t}\n\nCustomers can choose it from now on.",
+        "added": f"➕ Payment method added from the panel: {t}",
+        "changed": f"✏️ Payment method changed from the panel: {t}",
+        "deleted": f"🗑 Payment method deleted from the panel: {t}\n\nCustomers can't choose it any more. Orders placed "
+                   "with it keep it.",
+        "restored": f"↩️ Payment method back from the panel: {t}",
+    }[event]
+    if d is not None and event in ("added", "changed", "restored"):
+        body += "\n\n" + payment_custom_summary(d)
+        if event == "added":
+            body += ("\n\nHidden: customers don't see it until you show it in 💳 Payments." if payment_hidden(mid)
+                     else "\n\nCustomers can choose it from now on.") + "\n\nInstructions:\n" + d["text"]
+    text = body + _PAY_NOT_YOU
+    if len(text) > 4000:
+        text = text[:3990] + "…"
+    return text, _payment_note_markup(history_id)
+
+
+def payment_undo_audit(res: dict) -> tuple:
+    """(event, detail) of the audit row for a Telegram ↩️ Undo."""
+    if res.get("kind") == "hide":
+        return "shop_payment_hidden", {"method": res["mid"], "hidden": res["hidden"], "via": "telegram_undo"}
+    if res.get("kind") == "custom":
+        ev = "shop_payment_deleted" if res["to"].get("deleted") else "shop_payment_added" if res["from"].get("deleted") \
+            else "shop_payment_changed"
+        return ev, {"method": res["mid"], "via": "telegram_undo"}
+    return "shop_edit_payment", {"method": res["key"], "from_len": len(res["from"]), "to_len": len(res["to"]),
+                                 "reset": res["new"] is None, "via": "telegram_undo"}
 
 
 async def payment_undo_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1822,39 +2405,55 @@ async def payment_undo_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     try:
         import admin_panel as _ap
-        _ap.audit("shop_edit_payment", None, None, {"method": res["key"], "from_len": len(res["from"]),
-                                                    "to_len": len(res["to"]), "reset": res["new"] is None,
-                                                    "via": "telegram_undo"})
+        ev, detail = payment_undo_audit(res)
+        _ap.audit(ev, None, None, detail)
     except Exception:
         logger.exception("payment undo: audit row not written")
     try:
         await query.edit_message_reply_markup(reply_markup=None)
     except Exception:
         pass
+    if res["kind"] == "hide":
+        now = "Hidden: customers can't choose it." if res["hidden"] else "Shown: customers can choose it."
+    elif res["kind"] == "custom":
+        now = "Deleted." if res["to"].get("deleted") else payment_custom_summary(res["to"])
+    else:
+        now = res["to"]
     try:
-        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(text + "\n\nNow:\n" + res["to"])[:4000])
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(text + "\n\nNow:\n" + now)[:4000])
     except Exception:
         logger.exception("payment undo: confirmation not sent")
 
 
 def payment_texts_for_pages() -> dict:
     """What the Mini App and the website need (GET /api/payment_texts): the EDITED methods' Telegram-Markdown texts by
-    the page's own ids (country:<c>, app:<app>, crypto), and the rates to show the amount. A method not listed keeps the
-    page's own (default) design."""
+    the page's own ids (country:<c>, app:<app>, crypto), the methods the owner HID (hidden: their tiles go, and no
+    details are shown for them, an open order's included), the methods he ADDED (custom: id, kind, name, icon, currency,
+    rate; their texts are always in texts), and the rates to show the amount. A hidden method's text is never sent."""
     ov = _payment_overrides()
+    hidden = payment_hidden_ids()
+    hid = set(hidden)
     texts = {}
     for c in LOCAL_PAYMENT_COUNTRIES:
-        if f"local:{c}" in ov:
+        if f"country:{c}" in hid:
+            continue
+        if f"local:{c}" in ov or c not in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT:
             texts[f"country:{c}"] = LOCAL_PAYMENT_INSTRUCTIONS[c]
     for app in USA_APP_INSTRUCTIONS:
+        if f"app:{app}" in hid:
+            continue
         key = USA_APP_INSTRUCTIONS._key(app)
-        if key in ov:
+        if key in ov or app not in USA_APP_INSTRUCTIONS_DEFAULT and app != "Revolut":
             texts[f"app:{app}"] = USA_APP_INSTRUCTIONS[app]
-    if any(k.startswith("wallet:") for k in ov) or "crypto:uids" in ov:
+    if "crypto" not in hid and (any(k.startswith("wallet:") for k in ov) or "crypto:uids" in ov):
         texts["crypto"] = crypto_instructions()
-    version = hashlib.sha256(json.dumps(texts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
-    return {"ok": True, "v": version, "texts": texts,
-            "rates": {c: list(CURRENCY_RATES.get(c, ("USD", 1))) for c in LOCAL_PAYMENT_COUNTRIES}}
+    custom = [{"id": d["id"], "kind": d["kind"], "name": d["name"], "flag": d.get("flag") or "",
+               "currency": d["currency"], "rate": d["rate"]} for d in custom_methods() if d["id"] not in hid]
+    data = {"texts": texts, "hidden": hidden, "custom": custom}
+    version = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    return {"ok": True, "v": version, **data,
+            "rates": {c: list(CURRENCY_RATES.get(c, ("USD", 1))) for c in LOCAL_PAYMENT_COUNTRIES
+                      if f"country:{c}" not in hid}}
 
 
 async def http_payment_texts(request):
@@ -6250,6 +6849,15 @@ def db_get_order_lifecycle(order_id: int):
     return row or (None, None, None)
 
 
+def db_get_payment_method(order_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT payment_method FROM orders WHERE id = ?", (order_id,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
 def db_set_payment_method(order_id: int, method: str):
     conn = sqlite3.connect(DB_PATH)
     conn.execute("UPDATE orders SET payment_method = ? WHERE id = ?", (method, order_id))
@@ -9362,35 +9970,78 @@ def checkout_view(order_id: int):
         + f"\n\n*Total: {CURRENCY}{total:.2f}*\n\n"
         + PAYMENT_INSTRUCTIONS
     )
+    chosen = db_get_payment_method(order_id)
+    if payment_hidden(chosen):   # 👁 the method this order chose was hidden since (owner's rule; final review): its button
+        # is gone, so say it here: try again later, or I've Paid if already paid
+        text += f"\n\n⚠️ {chosen}: {PAY_HIDDEN_LATER_TEXT} {PAY_HIDDEN_RECEIPT_NOTE}"
 
-    buttons = [
-        [InlineKeyboardButton("── 🌍 Pay using international methods ──", callback_data="noop")],
-        [InlineKeyboardButton("⭐ Pay with Telegram Stars", callback_data=f"pay_stars:{order_id}")],
-        [InlineKeyboardButton("💳 Pay using Visa/Mastercard", callback_data=f"pay_card:{order_id}")],
-        # PayPal on hold for now — the handler (pay_paypal_start), callback
-        # registration, and AI-verification note are all still in place;
-        # re-enable by uncommenting this button.
-        # [InlineKeyboardButton("🅿️ Pay with PayPal", callback_data=f"pay_paypal:{order_id}")],
-        [InlineKeyboardButton("₿ Pay with Cryptocurrency", callback_data=f"pay_crypto:{order_id}")],
-        [InlineKeyboardButton("🏦 Ria", callback_data=f"usa_app:{order_id}:Ria")],
-        [InlineKeyboardButton("📨 Paysend", callback_data=f"usa_app:{order_id}:Paysend")],
-        [InlineKeyboardButton("🔄 Revolut", callback_data=f"usa_app:{order_id}:Revolut")],
-        [InlineKeyboardButton("📲 TapTap Send", callback_data=f"usa_app:{order_id}:TapTap Send")],
-        [InlineKeyboardButton("📲 Remitly", callback_data=f"usa_app:{order_id}:Remitly")],   # owner, 6 Dec 2026
-        [InlineKeyboardButton("── 💱 Pay in your own currency ──", callback_data="noop")],
-    ]
-    for i in range(0, len(LOCAL_PAYMENT_COUNTRIES), 2):
-        pair = LOCAL_PAYMENT_COUNTRIES[i:i + 2]
-        buttons.append([
-            InlineKeyboardButton(
-                f"{COUNTRY_FLAGS.get(country, '')} {country}", callback_data=f"local_country:{order_id}:{country}"
-            )
-            for country in pair
-        ])
+    # 👁 only the methods the owner hasn't hidden in 💳 Payments, the ones he added (➕) after the code's (owner, 10 Dec 2026)
+    app_icons = {"Ria": "🏦", "Paysend": "📨", "Revolut": "🔄", "TapTap Send": "📲", "Remitly": "📲"}
+    buttons = [[InlineKeyboardButton("── 🌍 Pay using international methods ──", callback_data="noop")]]
+    if not payment_hidden("stars"):
+        buttons.append([InlineKeyboardButton("⭐ Pay with Telegram Stars", callback_data=f"pay_stars:{order_id}")])
+    if not payment_hidden("card"):
+        buttons.append([InlineKeyboardButton("💳 Pay using Visa/Mastercard", callback_data=f"pay_card:{order_id}")])
+    # PayPal on hold for now — the handler (pay_paypal_start), callback
+    # registration, and AI-verification note are all still in place;
+    # re-enable by adding its button here:
+    # [InlineKeyboardButton("🅿️ Pay with PayPal", callback_data=f"pay_paypal:{order_id}")],
+    if not payment_hidden("crypto"):
+        buttons.append([InlineKeyboardButton("₿ Pay with Cryptocurrency", callback_data=f"pay_crypto:{order_id}")])
+    # the order of the apps as before: Ria, Paysend, Revolut, TapTap Send, Remitly (owner, 6 Dec 2026), then added ones
+    apps = visible_usa_apps()
+    ordered = [a for a in ("Ria", "Paysend", "Revolut", "TapTap Send", "Remitly") if a in apps] + \
+              [a for a in apps if a not in USA_PAYMENT_APPS_DEFAULT]
+    for app in ordered:
+        icon = app_icons.get(app) or (_custom_by_name(app) or {}).get("flag") or "📲"
+        buttons.append([InlineKeyboardButton(f"{icon} {app}", callback_data=f"usa_app:{order_id}:{app}")])
+    buttons.append([InlineKeyboardButton("── 💱 Pay in your own currency ──", callback_data="noop")])
+    buttons += _local_country_rows(order_id)
     buttons.append([InlineKeyboardButton("🌐 My Country is not Mentioned", callback_data=f"country_missing:{order_id}")])
     buttons.append([InlineKeyboardButton("✅ I've Paid", callback_data=f"paid:{order_id}")])
     buttons.append([InlineKeyboardButton("✖️ Cancel order", callback_data=f"cancel:{order_id}")])
     return text, InlineKeyboardMarkup(buttons)
+
+
+def _local_country_rows(order_id: int) -> list:
+    """The local-transfer buttons, two a row: the countries the owner hasn't hidden, his added ones after the code's."""
+    countries = visible_local_countries()
+    return [[InlineKeyboardButton(f"{COUNTRY_FLAGS.get(c, '')} {c}".strip(), callback_data=f"local_country:{order_id}:{c}")
+             for c in countries[i:i + 2]] for i in range(0, len(countries), 2)]
+
+
+async def _hidden_method_tap(query, order_id: int, method: str) -> bool:
+    """👁 A tap on a payment method the owner has hidden (an old checkout message's button): no details. True when it was
+    handled (the caller stops). The order's own method (it was chosen before the hide; owner, 10 Dec 2026): "isn't
+    available right now, please try again later", with I've Paid kept (a customer who already paid still sends the
+    receipt, checked as before) and never switched to another method; any other order: "please choose another" and the
+    checkout as it is now."""
+    if not payment_hidden(method):
+        return False
+    order = db_get_order(order_id)
+    mine = bool(order) and order[1] == query.from_user.id and order[5] in PAYABLE_ORDER_STATUSES
+    chosen = mine and payment_method_id(db_get_payment_method(order_id)) == payment_method_id(method)
+    try:
+        await query.answer(PAY_HIDDEN_LATER_TEXT if chosen else PAY_HIDDEN_CHOOSE_TEXT, show_alert=True)
+    except Exception:
+        pass
+    if not mine:
+        return True
+    try:
+        if chosen:
+            await query.edit_message_text(
+                f"*Order #{order_id}*\n\n{PAY_HIDDEN_LATER_TEXT}\n\n{PAY_HIDDEN_RECEIPT_NOTE}",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ I've Paid", callback_data=f"paid:{order_id}")],
+                    [InlineKeyboardButton("⬅️ Back", callback_data=f"back_to_checkout:{order_id}")]]))
+        else:
+            text, keyboard = checkout_view(order_id)
+            await query.edit_message_text(f"⚠️ {PAY_HIDDEN_CHOOSE_TEXT}\n\n{text}", parse_mode=ParseMode.MARKDOWN,
+                                          reply_markup=keyboard)
+    except Exception:
+        logger.exception("hidden payment method tap for order #%s", order_id)
+    return True
 
 
 async def noop_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9465,15 +10116,7 @@ async def local_pay_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _order_tap_allowed(query, db_get_order(order_id), order_id):   # owner, still unpaid (audit, 26 Nov 2026)
         return
 
-    rows = []
-    for i in range(0, len(LOCAL_PAYMENT_COUNTRIES), 2):
-        pair = LOCAL_PAYMENT_COUNTRIES[i:i + 2]
-        rows.append([
-            InlineKeyboardButton(
-                f"{COUNTRY_FLAGS.get(country, '')} {country}", callback_data=f"local_country:{order_id}:{country}"
-            )
-            for country in pair
-        ])
+    rows = _local_country_rows(order_id)
     rows.append([InlineKeyboardButton("🌐 My Country is not Mentioned", callback_data=f"country_missing:{order_id}")])
     rows.append([InlineKeyboardButton("⬅️ Back", callback_data=f"back_to_checkout:{order_id}")])
 
@@ -9584,9 +10227,11 @@ def _country_instructions_view(order_id: int, country: str):
 async def local_country_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Shows local payment instructions for the chosen country."""
     query = update.callback_query
-    await query.answer()
     _, order_id_str, country = query.data.split(":", 2)
     order_id = int(order_id_str)
+    if await _hidden_method_tap(query, order_id, country):   # 👁 hidden in 💳 Payments: no details
+        return
+    await query.answer()
     if not await _order_tap_allowed(query, db_get_order(order_id), order_id):   # owner, still unpaid (audit, 26 Nov 2026)
         return
 
@@ -9609,9 +10254,11 @@ async def usa_app_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
     these are now top-level options in checkout_view, not nested under a
     'USA' country choice anymore."""
     query = update.callback_query
-    await query.answer()
     _, order_id_str, app = query.data.split(":", 2)
     order_id = int(order_id_str)
+    if await _hidden_method_tap(query, order_id, app):   # 👁 hidden in 💳 Payments: no details
+        return
+    await query.answer()
     if not await _order_tap_allowed(query, db_get_order(order_id), order_id):   # owner, still unpaid (audit, 26 Nov 2026)
         return
 
@@ -9639,8 +10286,10 @@ async def pay_card_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Shows the step-by-step tutorial for paying by Visa/Mastercard,
     with real screenshots, before sending the customer to the payment link."""
     query = update.callback_query
-    await query.answer()
     order_id = int(query.data.split(":", 1)[1])
+    if await _hidden_method_tap(query, order_id, "card"):   # 👁 hidden in 💳 Payments: no details
+        return
+    await query.answer()
     if not await _order_tap_allowed(query, db_get_order(order_id), order_id):   # owner, still unpaid (audit, 26 Nov 2026)
         return
 
@@ -9823,8 +10472,10 @@ async def goto_getfree(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def pay_crypto(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Shows crypto wallet addresses for payment."""
     query = update.callback_query
-    await query.answer()
     order_id = int(query.data.split(":", 1)[1])
+    if await _hidden_method_tap(query, order_id, "Cryptocurrency"):   # 👁 hidden in 💳 Payments: no details
+        return
+    await query.answer()
     if not await _order_tap_allowed(query, db_get_order(order_id), order_id):   # owner, still unpaid (audit, 26 Nov 2026)
         return
     db_set_payment_method(order_id, "Cryptocurrency")
@@ -10113,8 +10764,10 @@ async def back_to_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def pay_with_stars(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Sends a native Telegram Stars invoice for the given order."""
     query = update.callback_query
-    await query.answer()
     order_id = int(query.data.split(":", 1)[1])
+    if await _hidden_method_tap(query, order_id, "stars"):   # 👁 hidden in 💳 Payments
+        return
+    await query.answer()
     order = db_get_order(order_id)
 
     if not order:
@@ -10815,7 +11468,7 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
         # reference sent to the WRONG person is still not a valid payment
         # to us.
         recipient_name_ok = True
-        if payment_method in METHODS_REQUIRING_RECIPIENT_NAME:
+        if method_requires_recipient(payment_method):   # KSA, Ethiopia and every method the owner added (➕)
             recipient_name_ok = bool(verdict.get("recipient_ok"))
 
         if amount_ok and reference_ok and wallet_ok and recipient_name_ok and not duplicate_ref and not same_receipt_order:
@@ -10939,6 +11592,19 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             "someone else by mistake."
             if payment_method == "Ethiopia" else ""
         )
+        added = None if payment_method in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT else _custom_by_name(payment_method)
+        custom_note = (   # ➕ a method the owner added in 💳 Payments (owner, 10 Dec 2026): its recipients and currency
+            f" This is a {added['name']} payment ({'a local transfer' if added['kind'] == 'local' else 'a money transfer app'}"
+            f"{', ' + added['label'] if added.get('label') and added['label'] != added['name'] else ''}), paid in "
+            f"{added['currency']}. In ADDITION to the normal amount and transaction reference checks, the receipt's "
+            f"recipient/beneficiary (name, account, phone number or alias) MUST match one of these: "
+            f"{', '.join(added.get('receipt_ids') or []) or '(none given: set recipient_ok to false)'}. Matching rules: "
+            "case-insensitive; a surname appearing anywhere in a longer full name is enough on its own; minor spelling "
+            "variants are fine. Set \"recipient_ok\" to true only if the recipient reasonably matches one of these; "
+            "false if it's a different recipient entirely or not visible. A receipt with the right amount and reference "
+            "but the WRONG recipient must NOT be looks_valid."
+            if added else ""
+        )
         card_note = (
             f" This is a card payment. It's normal for the charged amount to be "
             f"${CARD_FEE_ALLOWANCE:.0f} or so HIGHER than the required total due to the "
@@ -11015,7 +11681,7 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             f"{currency_code} (the equivalent of $1 USD) is ALWAYS a normal rounding/display "
             f"difference — treat it as a match immediately, do not deliberate about it, do not "
             f"mention it as a concern. Only a difference bigger than that actually matters.{multi_note}"
-            f"{india_note}{jordan_note}{ksa_note}{ethiopia_note}{card_note}{paypal_note}{crypto_note} "
+            f"{india_note}{jordan_note}{ksa_note}{ethiopia_note}{custom_note}{card_note}{paypal_note}{crypto_note} "
             f"{reference_requirement}\n\n"
             "Look at the image(s)/document(s) and respond with ONLY a JSON object, no other text:\n"
             '{"verdict": "looks_valid" | "looks_off" | "unclear", '
@@ -11028,7 +11694,8 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             "IMPORTANT: \"reason\" must be your final conclusion stated directly, in under 15 "
             "words. Do NOT show step-by-step reasoning, do NOT reconsider or second-guess "
             "yourself in the output — decide once, then state the conclusion.\n\n"
-            "recipient_ok matters for Jordan/CLIQ, KSA, and Ethiopia (see the notes above on what "
+            "recipient_ok matters for Jordan/CLIQ, KSA, and Ethiopia, and for a method whose note above "
+            "lists recipients (see the notes above on what "
             "to check for each) — for every other payment method just set it to false, it's "
             "ignored. Likewise, "
             "wallet_ok and crypto_currency only matter for Cryptocurrency payments — set "
@@ -11127,7 +11794,7 @@ def _ai_verdict_label(verdict: dict, payment_method: str = None) -> str:
         lines.append(f"   Currency: {verdict['crypto_currency']}")
     if "wallet_ok" in verdict and verdict.get("crypto_currency"):
         lines.append(f"   Wallet match: {'✅ yes' if verdict.get('wallet_ok') else '❌ no'}")
-    if payment_method in (NO_REFERENCE_REQUIRED_METHODS | METHODS_REQUIRING_RECIPIENT_NAME):
+    if payment_method in NO_REFERENCE_REQUIRED_METHODS or method_requires_recipient(payment_method):
         lines.append(f"   Recipient match: {'✅ yes' if verdict.get('recipient_ok') else '❌ no'}")
     refs = verdict.get("references") or []
     if refs:
@@ -11865,7 +12532,8 @@ def payment_method_display(method: str) -> str:
     country names and USA remittance app names (Ria, Paysend, etc.) show
     up as-is rather than needing an entry each."""
     label = "Card" if method == "card" else method
-    return f"{PAYMENT_METHOD_ICONS.get(method, '💵')} {label}"
+    added = None if method in PAYMENT_METHOD_ICONS else _custom_by_name(method)   # ➕ the owner's added method: its icon
+    return f"{(added or {}).get('flag') or PAYMENT_METHOD_ICONS.get(method, '💵')} {label}"
 
 
 async def admin_input_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -17633,6 +18301,8 @@ async def web_tg_order_problem(request, user_id: int, data: dict):
     methods, no Telegram-only items, and the bot must be able to deliver (or their confirmed email, with delivery
     emails on). The website's caps don't apply (owner, 1 Dec 2026)."""
     method = data.get("payment_method") if isinstance(data, dict) else None
+    if payment_hidden(method):   # 👁 hidden in 💳 Payments
+        return PAY_HIDDEN_CHOOSE_TEXT
     if method not in WEB_PAYMENT_METHODS:
         return "Choose one of the payment methods shown."
     items = data.get("items") if isinstance(data.get("items"), list) else []
@@ -18278,8 +18948,12 @@ WEB_HIDDEN_ITEMS = frozenset({"uptodate_ai_2m", "uptodate_ai_tg_1y", "uptodate_a
 # card, crypto, the money-transfer apps and every local transfer.
 # Remitly too (owner, 6 Dec 2026): a shop method (USA_PAYMENT_APPS) that the website had left out; the Mini App and the
 # bot's checkout offer it as an international method too.
-WEB_PAYMENT_METHODS = frozenset({"card", "crypto", "Cryptocurrency", "Ria", "Paysend", "Remitly", "Revolut", "TapTap Send",
-                                 "USA"} | set(LOCAL_PAYMENT_INSTRUCTIONS))
+# 👁 Only the ones the owner hasn't hidden, and the ones he added (➕ in 💳 Payments), computed on each read (owner, 10 Dec
+# 2026): the website's checkout check and its "ways to pay" (_web_config) follow a hide at once.
+WEB_PAYMENT_METHODS = _ListView(lambda: sorted(
+    ({"card"} if not payment_hidden("card") else set())
+    | ({"crypto", "Cryptocurrency"} if not payment_hidden("crypto") else set())
+    | set(visible_usa_apps()) | {"USA"} | set(visible_local_countries())))
 WEB_MAX_UNPAID_ORDERS = 3          # open web orders not paid yet (awaiting payment / receipt) per account
 WEB_ORDERS_PER_DAY = 10
 WEB_RECEIPTS_PER_HOUR = 10
@@ -18379,6 +19053,8 @@ def web_order_problem(user_id: int, data: dict):
     """Why a web customer's checkout can't be placed (None when it can): payment method not offered on the website,
     an item not sold there, too many open unpaid orders, too many orders today."""
     method = data.get("payment_method") if isinstance(data, dict) else None
+    if payment_hidden(method):   # 👁 hidden in 💳 Payments
+        return PAY_HIDDEN_CHOOSE_TEXT
     if method not in WEB_PAYMENT_METHODS:
         return "Choose one of the payment methods shown."
     items = data.get("items") if isinstance(data.get("items"), list) else []
@@ -21173,9 +21849,29 @@ def _owner_payment_method_ok(method: str) -> bool:
     return 0 < len(method) <= 40 and method.isprintable() and any(ch.isalnum() for ch in method)
 
 
-def reply_bot_payment_method_codes() -> list:
-    return (list(LOCAL_PAYMENT_COUNTRIES) + list(USA_PAYMENT_APPS) + ["card", "Cryptocurrency", "PayPal"]
-            + CHAT_ONLY_PAYMENT_METHODS)
+def reply_bot_payment_method_codes(include_hidden: bool = False) -> list:
+    """The payment method codes the support chatbot may use: the ones customers can choose now (👁 not hidden in 💳
+    Payments; the owner's added ones too). include_hidden: every method (an order created for a method hidden after its
+    details were given, or a receipt for it, is still taken)."""
+    codes = (list(LOCAL_PAYMENT_COUNTRIES) + list(USA_PAYMENT_APPS) + ["card", "Cryptocurrency", "PayPal"]
+             + CHAT_ONLY_PAYMENT_METHODS)
+    return codes if include_hidden else [c for c in codes if not payment_hidden(c)]
+
+
+def pay_hidden_chat_error(method: str) -> str:
+    """What /api/payment_details answers for a hidden method: the chatbot reads "payment method … isn't available right
+    now" (owner, 10 Dec 2026)."""
+    return (f"the payment method {method} isn't available right now: don't give its details (not from earlier messages "
+            "either); offer another method. A customer who already paid with it can still send the receipt")
+
+
+def international_payment_methods() -> list:
+    """INTERNATIONAL_PAYMENT_METHODS without the hidden ones, with the owner's added money apps (what the support chatbot
+    and the panel's Bots view list)."""
+    ids = {"Telegram Stars": "stars", "Visa/Mastercard (card payment link)": "card"}
+    out = [m for m in INTERNATIONAL_PAYMENT_METHODS
+           if not payment_hidden(ids.get(m) or ("crypto" if m.startswith("Cryptocurrency") else m))]
+    return out + [a for a in visible_usa_apps() if a not in USA_PAYMENT_APPS_DEFAULT]
 
 
 # One order holds everything a customer pays for at once (owner, 24 Nov 2026: "one order with all
@@ -21296,7 +21992,7 @@ async def http_payment_details(request):
             raise KeyError("item_id")
     except (KeyError, ValueError):
         return web.json_response({"error": "user_id, item_id (or items) and method are needed"}, status=400)
-    codes = {c.lower(): c for c in reply_bot_payment_method_codes()}
+    codes = {c.lower(): c for c in reply_bot_payment_method_codes(include_hidden=True)}
     if method.lower() not in codes:
         return web.json_response(
             {"error": "unknown payment method", "allowed": reply_bot_payment_method_codes()}, status=400
@@ -21304,6 +22000,9 @@ async def http_payment_details(request):
     method = codes[method.lower()]
     if method in CHAT_PAYMENT_METHODS_OFF:
         return web.json_response({"error": f"{method} isn't offered right now"}, status=409)
+    if payment_hidden(method):   # 👁 hidden in 💳 Payments: never its details (owner, 10 Dec 2026)
+        return web.json_response({"error": pay_hidden_chat_error(method), "unavailable": True,
+                                  "allowed": reply_bot_payment_method_codes()}, status=409)
     order_items, refusal = _reply_bot_check_items(requested, user_id)
     if refusal:
         return web.json_response(refusal[0], status=refusal[1])
@@ -21478,7 +22177,8 @@ async def http_create_order(request):
     except (ValueError, KeyError, TypeError, AttributeError):
         return web.json_response({"error": "invalid request body"}, status=400)
 
-    codes = {c.lower(): c for c in reply_bot_payment_method_codes()}
+    codes = {c.lower(): c for c in reply_bot_payment_method_codes(include_hidden=True)}   # 👁 a hidden one too, but only
+    # onto the customer's unpaid order that had already chosen it (below), or on the owner's instruction
     if payment_method.lower() in codes:
         payment_method = codes[payment_method.lower()]
     elif owner_confirmed and _owner_payment_method_ok(payment_method):
@@ -21538,6 +22238,14 @@ async def http_create_order(request):
             "SELECT id, items_json, COALESCE(credits_applied, 0), discount_code, COALESCE(on_credit, 0) FROM orders "
             "WHERE id = ?", (promo[0],)).fetchone() or existing
     conn.close()
+    if not owner_confirmed and payment_hidden(payment_method) and not (
+            existing and payment_method_id(db_get_payment_method(existing[0])) == payment_method_id(payment_method)):
+        # 👁 hidden in 💳 Payments (review, 10 Dec 2026): taken only onto the customer's own unpaid order that had already
+        # chosen it (the owner's rule for open orders); a NEW order on it is refused, so nobody starts paying a hidden
+        # (perhaps compromised) account through the chat and gets it auto-approved. The chatbot then tells the customer the
+        # team will submit it and sends the owner the receipt (he can create it with owner_confirmed).
+        return web.json_response({"error": pay_hidden_chat_error(payment_method) + " (the owner checks this payment)",
+                                  "unavailable": True}, status=409)
     if existing and not owner_confirmed:
         return await _reuse_unpaid_order(request.app["application"], user_id, existing, order_items, payment_method,
                                          given)
@@ -22155,13 +22863,13 @@ def public_catalog_data() -> dict:
             "currency": CURRENCY_RATES.get(country, ("USD", 1))[0],
             "rate_per_usd": CURRENCY_RATES.get(country, ("USD", 1))[1],
         }
-        for country in LOCAL_PAYMENT_COUNTRIES
+        for country in visible_local_countries()   # 👁 not the hidden ones; the owner's added ones too
     ]
     return (
         {
             "products": products,
             "payment_methods": {
-                "international": INTERNATIONAL_PAYMENT_METHODS,
+                "international": international_payment_methods(),
                 "local": local,
                 "how_to_pay": (
                     "Customers can order and pay in the shop bot (see the guide), or the support chat can "
@@ -35015,7 +35723,12 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
 
     items_raw  = data.get("items", [])
     pay_method = data.get("payment_method", "")
+    if not isinstance(pay_method, str):
+        pay_method = ""
 
+    if payment_hidden(pay_method):   # 👁 hidden in 💳 Payments (a page opened before the hide): refused, nothing created
+        await message.reply_text(PAY_HIDDEN_CHOOSE_TEXT)
+        return {"ok": False, "error": PAY_HIDDEN_CHOOSE_TEXT}
     if not items_raw:
         await message.reply_text("Your cart was empty.")
         return {"ok": False, "error": "Your cart was empty."}
@@ -36675,7 +37388,7 @@ async def restore_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             shutil.copy2(DB_PATH, safety_path)
 
         try:
-            pay_before = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+            pay_before = payment_snapshot()
         except Exception:
             pay_before = None
         import shutil
@@ -36686,9 +37399,10 @@ async def restore_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pay_note = ""
         try:
             db_init()   # a backup older than a table (e.g. payment_overrides) gets it, empty
-            pay_after = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+            pay_after = payment_snapshot()
             if pay_before is not None:
-                diff = [payment_title(k) for k in pay_after if pay_before.get(k) != pay_after[k]]
+                diff = [payment_title(k) for k in dict.fromkeys([*pay_after, *pay_before])
+                        if pay_before.get(k) != pay_after.get(k)]
                 if diff:
                     pay_note = ("\n\n⚠️ Payment details are now the backup's for: " + ", ".join(diff[:12])
                                 + ("…" if len(diff) > 12 else "") + ". Check the panel's 💳 Payments.")

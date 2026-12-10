@@ -2008,15 +2008,30 @@ function fetchPayTexts(){
     try{
       const r=await fetch((API_BASE||BOT_API_DEFAULT)+'/api/payment_texts',{cache:'no-store'});
       const d=await r.json();
-      if(r.ok&&d&&d.ok&&d.texts&&typeof d.texts==='object'){ PAY_LIVE=d; PAY_LIVE_AT=Date.now(); return true; }
+      if(r.ok&&d&&d.ok&&d.texts&&typeof d.texts==='object'){
+        const before=payTilesKey(); PAY_LIVE=d; PAY_LIVE_AT=Date.now();
+        if(payTilesKey()!==before) setTimeout(payTilesChanged,0);   // 👁 / ➕ the methods offered changed: redraw the tiles
+        return true;
+      }
     }catch(e){}
     return false;
   })();
   PAY_LOADING.finally(()=>{ PAY_LOADING=null; });
   return PAY_LOADING;
 }
+function payTilesKey(){ return JSON.stringify([(PAY_LIVE&&PAY_LIVE.hidden)||[],payCustom()]); }
+let PAY_TILES_DRAWN=null;
+function payTilesChanged(){   // the payment page is open and nothing is chosen yet: draw it again with the methods as they are now
+  try{
+    const g=document.getElementById('pmGrid');
+    if(g&&g.children.length&&PAY_TILES_DRAWN!==payTilesKey()&&!selPay&&typeof buildPaymentPage==='function') buildPaymentPage();
+  }catch(e){}
+}
 setTimeout(fetchPayTexts,0);
 function payEsc(x){ return String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function payCustom(){ return (PAY_LIVE&&Array.isArray(PAY_LIVE.custom))?PAY_LIVE.custom:[]; }
+function payCustomByName(n){ return payCustom().find(m=>m.name===n)||null; }
+function payFlag(c){ if(FLAGS[c]) return FLAGS[c]; const m=payCustomByName(c); return m?(m.flag||''):''; }
 // the bot's Telegram Markdown (v1) as HTML: `code` = tap to copy, *bold*, _italic_; everything else escaped text
 function payMdHtml(md){
   let out='', i=0; md=String(md||'');
@@ -2046,14 +2061,31 @@ function payOvHtml(id,t){
   if(typeof md!=='string'||!md) return null;
   if(id.startsWith('country:')){
     const c=id.slice(8), a=payAmount(c,t);
-    return '<strong>'+(FLAGS[c]||'')+' '+payEsc(c)+' — '+a+'</strong><br><br>'+payMdHtml(md)+'<br><br>Amount: <strong>'+a+'</strong>';
+    return '<strong>'+payEsc(payFlag(c))+' '+payEsc(c)+' — '+a+'</strong><br><br>'+payMdHtml(md)+'<br><br>Amount: <strong>'+a+'</strong>';
   }
-  if(id.startsWith('app:')) return '<strong>📲 '+payEsc(id.slice(4))+'</strong><br><br>'+payMdHtml(md);   // the caller adds the amount
+  if(id.startsWith('app:')){ const cm=payCustomByName(id.slice(4)); return '<strong>'+payEsc((cm&&cm.flag)||'📲')+' '+payEsc(id.slice(4))+'</strong><br><br>'+payMdHtml(md); }   // the caller adds the amount
   return payMdHtml(md)+'<br><br>Amount: <strong>$'+t.toFixed(2)+'</strong>';
 }
 function appInstr(name){ const ov=payOvHtml('app:'+name,0); return ov!==null?ov:(USA_APPS[name]||''); }
-function payNeedsTexts(id){ return id==='crypto'||id==='Cryptocurrency'||id.startsWith('country:')||id.startsWith('app:')||!!USA_APPS[id]||!!FLAGS[id]; }
+// 👁 Hide / Show and ➕ added methods (owner, 10 Dec 2026): /api/payment_texts also lists the methods the owner HID (hidden:
+// their tiles go, and no details are shown for them, an open order's included: "isn't available right now", the receipt
+// can still be sent) and the ones he ADDED (custom: id, kind, name, flag, currency, rate; their text is in texts).
+// a page id (country:Jordan, app:Ria, crypto, card, stars) for a page id or an order's payment_method ("Jordan", "Cryptocurrency")
+function payIdOf(m){
+  m=String(m||''); if(m==='Cryptocurrency') return 'crypto'; if(m==='Telegram Stars') return 'stars';
+  if(m.indexOf(':')>0||m==='crypto'||m==='card'||m==='stars') return m;
+  if(FLAGS[m]) return 'country:'+m; if(USA_APPS[m]) return 'app:'+m;
+  const c=payCustomByName(m); if(c) return c.id;
+  return m;
+}
+function payHidden(m){
+  const h=(PAY_LIVE&&Array.isArray(PAY_LIVE.hidden))?PAY_LIVE.hidden:[]; m=String(m||'');
+  return h.indexOf(payIdOf(m))>=0||(m.indexOf(':')<0&&(h.indexOf('country:'+m)>=0||h.indexOf('app:'+m)>=0));   // an added method that is hidden isn't in custom
+}
+function payNeedsTexts(id){ id=String(id||''); return id==='crypto'||id==='Cryptocurrency'||id==='card'||id==='stars'||id.startsWith('country:')||id.startsWith('app:')||!!USA_APPS[id]||!!FLAGS[id]||!!payCustomByName(id); }
 const PAY_TEXTS_FAILED='⚠️ The payment details couldn\'t be loaded. Check your connection, then tap the payment method again.';
+const PAY_HIDDEN_CHOOSE='This payment method isn\'t available right now, please choose another.';
+const PAY_HIDDEN_LATER='This payment method isn\'t available right now. Please try again later.';
 
 // ── Cart ──────────────────────────────────────────────────────────────
 let cart={};
@@ -5679,8 +5711,10 @@ function buildPaymentPage(){
    {id:'app:Revolut',ico:'🔄',img:LOGOS.revolut,lbl:'Revolut',sub:'Card transfer'},
    {id:'app:TapTap Send',ico:'📲',img:LOGOS.taptap,lbl:'TapTap Send',sub:'Money transfer'},
    {id:'app:Remitly',ico:'📲',img:LOGOS.remitly,lbl:'Remitly',sub:'Money transfer'},   // Mini App too (owner, 6 Dec 2026)
+   ...payCustom().filter(m=>m.kind==='app').map(m=>({id:m.id,ico:payEsc(m.flag||'📲'),lbl:payEsc(m.name),sub:'Money transfer'})),   // ➕ added by the owner
    ...((appliedCreditsFlag||IS_COWORKER)?[]:[{id:'credits',ico:'🎁',lbl:'My Credits',sub:'Use earned credits'}]),
-  ].filter(m=>!WEB_MODE||(m.id!=='stars'&&m.id!=='credits')).forEach(m=>{   // 🌐 no Stars, no credits on the website
+  ].filter(m=>!payHidden(m.id))   // 👁 hidden in the admin panel's 💳 Payments
+   .filter(m=>!WEB_MODE||(m.id!=='stars'&&m.id!=='credits')).forEach(m=>{   // 🌐 no Stars, no credits on the website
     const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;
     const icoHtml=m.img?`<img src="${m.img}" class="pm-logo" loading="lazy" alt="">`:m.ico;
     d.innerHTML=`<div class="ico">${icoHtml}</div><div class="lbl">${m.lbl}</div><div class="sub">${m.sub}</div>`;
@@ -5695,6 +5729,8 @@ function buildPaymentPage(){
   }
   addSectionLabel('💱 Pay in your own currency');
   Object.keys(FLAGS).map(c=>({id:`country:${c}`,ico:FLAGS[c],lbl:c,sub:'Local transfer'}))
+    .concat(payCustom().filter(m=>m.kind==='local').map(m=>({id:m.id,ico:payEsc(m.flag||'🏦'),lbl:payEsc(m.name),sub:'Local transfer'})))   // ➕
+    .filter(m=>!payHidden(m.id))   // 👁
     .concat(WEB_MODE?[]:[{id:'country_missing',ico:'🌐',lbl:'Not Listed?',sub:'Other countries'}])
     .forEach(m=>{
       const d=document.createElement('div'); d.className='pm'; d.dataset.id=m.id;
@@ -5708,6 +5744,7 @@ function buildPaymentPage(){
   }
   const sc=document.getElementById('sumCard');
   sc.innerHTML=summaryRowsHtml('Total', total);
+  PAY_TILES_DRAWN=payTilesKey();
   // (state already reset at top of buildPaymentPage)
 }
 
@@ -5726,6 +5763,11 @@ function selMethod(id,total){
       if(ok) selMethod(id,total);
       else{ det.innerHTML='<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>'; sub.style.display='none'; }
     });
+    return;
+  }
+  if(payNeedsTexts(id)&&payHidden(id)){   // 👁 hidden meanwhile (a tile drawn before): no details, no order
+    det.innerHTML='<div class="pdtl on">'+PAY_HIDDEN_CHOOSE+'</div>'; sub.style.display='none';
+    openPmDetail(id.startsWith('app:')?id.slice(4):id.startsWith('country:')?id.slice(8):'Payment Details');
     return;
   }
   if(id==='stars'){
@@ -5832,6 +5874,7 @@ let _submittingOrder=false;
 function submitOrder(){
   if(_submittingOrder) return;
   if(!selPay){showToast('Choose a payment method');return;}
+  if(payHidden(selPay)){showToast(PAY_HIDDEN_CHOOSE);return;}   // 👁 (the server refuses it too)
   if(WEB_MODE&&!webCanOrder()) return;
   let pay=selPay;
   if(selPay.startsWith('country:')) pay=selPay.slice(8);
@@ -6803,11 +6846,16 @@ function webCanOrder(){
 }
 // ── the Pay screen: instructions, payer's name, receipt upload ──
 function webPayInstrHtml(method,total){
-  if(method==='card') return cardInstrHtml(total);
   if(payNeedsTexts(method)&&!payTextsFresh()) return '<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>';   // 💳 (webOpenPay fetched them); crypto too: never the built-in wallets when an edit may have replaced them
+  // 👁 an open order whose method the owner hid since: no details (owner, 10 Dec 2026), the receipt can still be sent below
+  if(payHidden(method)) return '<div class="pdtl on" id="wpHidden">'+PAY_HIDDEN_LATER+'<br><br>If you\'ve already paid, you can still upload the receipt below.</div>';
+  if(method==='card') return cardInstrHtml(total);
   if(method==='Cryptocurrency'||method==='crypto') return cryptoInstrHtml(total);
   if(USA_APPS[method]) return '<div class="pdtl on">'+appInstr(method)+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
   if(FLAGS[method]) return '<div class="pdtl on">'+payInstr(method,total)+'</div>';
+  const cm=payCustomByName(method);   // ➕ added by the owner
+  if(cm&&cm.kind==='app') return '<div class="pdtl on">'+appInstr(method)+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
+  if(cm) return '<div class="pdtl on">'+payInstr(method,total)+'</div>';
   return '<div class="pdtl on">Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
 }
 let webPayOrder=null, webPayFiles=[];

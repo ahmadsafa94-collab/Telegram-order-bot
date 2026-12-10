@@ -604,7 +604,7 @@
   }
   function chatbotView(holder, c) {
     holder.appendChild(h("section", { class: "card stack" }, [h("h2", { text: "What the support chatbot is told" }),
-      h("p", { class: "muted small", text: "From the shop's catalogue answer (GET /api/public_catalog); the chatbot may use an answer up to 15 minutes old." }),
+      h("p", { class: "muted small", text: "From the shop's catalogue answer (GET /api/public_catalog); the chatbot may use an answer up to 5 minutes old." }),
       h("details", null, [h("summary", { text: "The guide (" + c.guide.length + " characters)" }), h("pre", { class: "itext", text: c.guide })]),
       c.toolkit ? h("details", null, [h("summary", { text: "Medical Toolkit" }), h("pre", { class: "itext", text: c.toolkit })]) : null]));
     var t = h("ul", { class: "mini" }, c.products.map(function (p) {
