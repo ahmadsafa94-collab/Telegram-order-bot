@@ -1244,6 +1244,9 @@ def _sample_into_blob(blob: dict, orders: list, mode: str) -> dict:
           o["id"], o["stage"] in ("payment", "receipt"), own, 0] for o in orders if o["stage"] != "delivered"]
     blob["d"] = d + list(blob.get("d") or [])
     blob["p"] = p + list(blob.get("p") or [])
+    oi = {str(o["id"]): [o["at"][:10], o["price"], 0] for o in orders if o["stage"] != "delivered"}
+    if oi:   # Pending Orders' cards: date and total (owner, 10 Dec 2026)
+        blob["oi"] = {**oi, **(blob.get("oi") or {})}
     return blob
 
 
@@ -1295,9 +1298,17 @@ def sample_direct(path: str, query, orders: list, flavour: str = "app"):
         o = _sample_find(orders, neg)
         if not o:
             return 404, {"error": "Not found"}
-        return 200, {"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
-                     "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending",
-                     "credentials": o["text"] if o["stage"] == "delivered" else SAMPLE_NOT_YET}
+        out = {"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
+               "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending",
+               "credentials": o["text"] if o["stage"] == "delivered" else SAMPLE_NOT_YET}
+        if o["stage"] == "delivered":   # the Mini App draws the website's delivered card too (owner, 10 Dec 2026)
+            card = s._detail_card((o["id"], o["id"], o["item"], o["text"], o["at"]), None, 0, o["item"])
+            if card:
+                card["fulfilment_id"] = o["id"]
+                if o["addon"]:   # as the website's sample card: a plan + its add-on, named with both
+                    card["title"] = f"{card['title']} + {s.addon_short_name(o['addon'])}"
+                out["card"] = card
+        return 200, out
     if path == "/api/delivery":
         neg = _sample_neg(query, "delivery_id")
         if neg is None:
@@ -1348,11 +1359,11 @@ def sample_merge(path: str, data, orders: list, flavour: str = "app"):
 # --- S4: what a pv_ token may do: GETs on this list, answered with passwords, serials and codes hidden ------------
 PREVIEW_READS = {
     "both": frozenset(("/api/my_orders", "/api/my_order_detail", "/api/my_purchase_history", "/api/my_prices",
-                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements",
+                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements", "/api/imd_help",
                        "/api/payment_texts")),   # 💳 the edited payment details (public)
     # a coworker's preview runs as the admin id with the coworker set: the routes that would let the admin id read any
     # customer's unit or delivery are not on its list
-    "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/web/orders", "/api/web/order",
+    "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/utd_problem", "/api/web/orders", "/api/web/order",
                            "/api/web/delivery", "/api/web/inbox", "/api/web/pulse")),
 }
 _BLANK_KEYS = frozenset(("username", "web_username"))   # review L3: the delivery card's login names
@@ -1378,7 +1389,7 @@ def preview_reads(mode: str) -> frozenset:
 # 🧪 What a test customer's page gets on each route of the list: a new customer's empty answers (the shapes the real
 # handlers give), then sample_merge. /api/promo and /api/imd_search name nobody (the running promo, iMD's public
 # resource search): those two go to their handler without uid / tok and without bot._PREVIEW.
-_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search", "/api/payment_texts"))
+_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search", "/api/imd_help", "/api/payment_texts"))
 
 
 def _test_empty(path: str, flavour: str):
@@ -1395,6 +1406,7 @@ def _test_empty(path: str, flavour: str):
         "/api/announcements": (200, {"ok": True, "items": [], "unseen": 0}),
         "/api/delivery": (404, {"error": "Not found"}),
         "/api/unit_details": (404, {"ok": False, "error": "Not found"}),
+        "/api/utd_problem": (200, {"ok": True, "subscriptions": [], "telegram": True}),
         "/api/web/orders": (200, {"ok": True, "orders": [], "need_details": [], "delivered": [], "unread": 0}),
         "/api/web/order": (404, {"ok": False, "error": "Order not found."}),
         "/api/web/delivery": (404, {"ok": False, "error": "Not found."}),
