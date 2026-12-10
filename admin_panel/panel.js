@@ -945,6 +945,9 @@
     (ses.sessions || []).forEach(function (s) {
       var out = h("button", { class: "btn red small", type: "button", text: s.current ? "Sign out" : "Sign out" });
       out.addEventListener("click", async function () {
+        // final review (10 Dec 2026): another trusted device would sign itself in again, so it stops being trusted too
+        if (s.other_trust && !confirm("Sign out this device? It also stops being trusted (else it would sign in again " +
+          "by itself) and next time needs Telegram and your passkey or code.")) return;
         var r = await api("POST", "sessions/revoke", { id: s.id });
         if (r.signed_out) { st.noAuto = true; return start(); }
         screenSecurity();

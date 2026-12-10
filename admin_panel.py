@@ -990,7 +990,7 @@ def _rotate(request, sess: dict, stage: str, seconds: float, **fields) -> str:
     return raw
 
 
-def _sessions_list(current_id: int) -> list:
+def _sessions_list(current_id: int, mine: tuple = ()) -> list:
     now = time.time()
     rows = _q("SELECT id, device, ip, created_at, last_seen, factor, trust_id FROM admin_sessions WHERE stage = 'full' "
               "AND revoked_at IS NULL AND expires_at > ? AND last_seen > ? ORDER BY last_seen DESC",
@@ -998,9 +998,11 @@ def _sessions_list(current_id: int) -> list:
     live = {t["id"] for t in _trusted_list()}
     out = []
     for r in rows:
-        trusted = r.pop("trust_id") in live
-        if trusted or r["last_seen"] > now - IDLE_SECONDS:
-            out.append({**r, "trusted": trusted, "current": r["id"] == current_id})
+        tid = r.pop("trust_id")
+        trusted = tid in live
+        if trusted or r["last_seen"] > now - IDLE_SECONDS:   # other_trust: signing it out also ends its trust
+            out.append({**r, "trusted": trusted, "current": r["id"] == current_id,
+                        "other_trust": trusted and r["id"] != current_id and tid not in mine})
     return out
 
 
@@ -1785,15 +1787,25 @@ async def api_enroll_totp_confirm(request, sess):
     if step is None:
         raise PanelError(400, "That code doesn't match. Check the app's newest code.", "invalid")
     _x("UPDATE admin_challenges SET used_at = ? WHERE id = ?", (time.time(), row["id"]))
+    replaced = _q("SELECT 1 FROM admin_totp WHERE id = 1", one=True) is not None
     _x("INSERT INTO admin_totp (id, secret_enc, created_at, last_step, created_session) VALUES (1, ?, ?, ?, ?) "
        "ON CONFLICT(id) DO UPDATE SET secret_enc = excluded.secret_enc, created_at = excluded.created_at, "
        "last_step = excluded.last_step, created_session = excluded.created_session",
        (_enc(secret), time.time(), step, sess["id"]))
     _x("UPDATE admin_sessions SET added_factor = 1 WHERE id = ?", (sess["id"],))
-    audit("authenticator_set", request, sess)
+    audit("authenticator_set", request, sess, {"replaced": replaced})
     if sess["stage"] == "full":
         _tell_owner(request, f"🔐 Admin panel: the authenticator app was set up again · {_when()}.", notme_session=sess["id"])
-    return _j({"ok": True, **_factors()})
+    resp = _j({"ok": True, **_factors()})
+    # final review (10 Dec 2026): replacing the authenticator is what the owner does when he fears a code leaked, and a
+    # device can be trusted with it, so it ends every trusted device too (like removing it)
+    t = _trust_revoke("authenticator replaced") if replaced else 0
+    if t:
+        audit("trust_removed", request, sess, {"all": True, "devices": t, "why": "authenticator replaced"})
+        _drop_cookie(resp, TRUST_COOKIE)
+        if sess.get("trusted"):
+            _set_cookie(resp, sess["raw"])
+    return resp
 
 
 @route("enroll/passkey/remove", "POST", ("enroll", "full"))
@@ -1880,7 +1892,7 @@ async def api_recovery_regenerate(request, sess):
 @route("sessions", "GET")
 async def api_sessions(request, sess):
     here = _trust(request)   # the trust this browser carries (its session may still have the normal limits)
-    return _j({"ok": True, "sessions": _sessions_list(sess["id"]), "trusted": _trusted_list(here["id"] if here else None),
+    return _j({"ok": True, "sessions": _sessions_list(sess["id"], (sess.get("trust_id"), here["id"] if here else None)), "trusted": _trusted_list(here["id"] if here else None),
                "this_trusted": here is not None, "long_session": bool(sess.get("trusted")),
                "max_trusted": TRUST_MAX_DEVICES})
 
@@ -1900,10 +1912,22 @@ async def api_sessions_revoke(request, sess):
     if not isinstance(sid, int) or isinstance(sid, bool):
         raise PanelError(400, "Invalid request.", "bad_request")
     _x("UPDATE admin_sessions SET grace_until = NULL WHERE id = ?", (sid,))
+    target = _q("SELECT trust_id FROM admin_sessions WHERE id = ? AND revoked_at IS NULL", (sid,), one=True)
     n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'signed out from the panel' WHERE id = ? AND "
            "revoked_at IS NULL", (time.time(), sid))
-    audit("session_revoked", request, sess, {"id": sid})
-    resp = _j({"ok": True, "signed_out": sid == sess["id"], "changed": n})
+    # final review (10 Dec 2026): another device's session on a trusted device would just sign itself in again
+    # (login/trusted), so signing it out from here also ends that device's trust (and its other sessions). A session on
+    # this browser's own trust (an older one of this device) keeps the trust: "Sign out and forget this device" ends it.
+    t = 0
+    here = _trust(request)
+    if n and sid != sess["id"] and target and target.get("trust_id") \
+            and target["trust_id"] not in (sess.get("trust_id"), (here or {}).get("id")):
+        t = _trust_revoke("signed out from the panel", trust_id=target["trust_id"])
+        if t:
+            _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'trusted device signed out' WHERE trust_id = ? "
+               "AND id != ? AND revoked_at IS NULL", (time.time(), target["trust_id"], sess["id"]))
+    audit("session_revoked", request, sess, {"id": sid, **({"trust_removed": target["trust_id"]} if t else {})})
+    resp = _j({"ok": True, "signed_out": sid == sess["id"], "changed": n, "trust_removed": bool(t)})
     if sid == sess["id"]:
         _drop_cookie(resp)
     return resp
@@ -1978,12 +2002,13 @@ async def api_trust_forget(request, sess):
     """Sign out and forget this device (owner, 10 Dec 2026): ends the trust this browser carries and every session on
     it (this one included), and drops both cookies. No fresh check: it only takes access away."""
     here = _trust(request)
-    tid = here["id"] if here else sess.get("trust_id")
+    tids = sorted({t for t in ((here or {}).get("id"), sess.get("trust_id")) if t})   # the cookie's and the session's
     n = 0
-    if tid:
+    for tid in tids:
         _trust_revoke("forgotten on the device", trust_id=tid)
-        n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'device forgotten' WHERE trust_id = ? AND "
-               "revoked_at IS NULL", (time.time(), tid))
+        n += _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'device forgotten' WHERE trust_id = ? AND "
+                "revoked_at IS NULL", (time.time(), tid))
+    tid = tids[0] if len(tids) == 1 else (tids or None)
     _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'device forgotten' WHERE id = ? AND revoked_at IS NULL",
        (time.time(), sess["id"]))
     audit("trust_forgotten", request, sess, {"trust": tid, "sessions": n})
