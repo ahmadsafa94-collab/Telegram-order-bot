@@ -1111,9 +1111,9 @@ ETHIOPIA_RECIPIENT_IDENTIFIERS = ["SEID AHMED SEID", "SEID AHMED", "AHMED SEID",
 CARD_FEE_ALLOWANCE = 5.0
 
 # Our valid receiving crypto wallets — used both in the customer-facing
-# payment instructions (CRYPTO_INSTRUCTIONS below) and to verify a
+# payment instructions (crypto_instructions() below) and to verify a
 # submitted receipt actually paid to one of these addresses.
-CRYPTO_WALLETS = {
+CRYPTO_WALLETS_DEFAULT = {   # the code defaults; CRYPTO_WALLETS (below) = the effective ones (💳 panel edits)
     "USDT_BEP20": "0xefbab9265bb3a22492e4a100c27791da385eeb37",
     "USDT_TRC20": "TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF",
     "BTC": "18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x",
@@ -1184,7 +1184,7 @@ KSA_2_PAYMENT_INSTRUCTIONS = (
 
 # Payment instructions per country. Wrapped in backticks where possible so
 # the ID/number is tap-to-copy in Telegram.
-LOCAL_PAYMENT_INSTRUCTIONS = {
+LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT = {   # the code defaults; LOCAL_PAYMENT_INSTRUCTIONS = the effective ones
     "Lebanon": (
         "Whish to Whish\n\n"
         "WhishMoney Number: (Tap to copy)\n`81666579`"
@@ -1294,7 +1294,7 @@ def _mini_app_payment_recap(pay_method: str, total: float) -> str:
             f"🅿️ Payment link: {PAYPAL_LINK_URL}"
         )
     if pay_method == "Cryptocurrency":
-        return CRYPTO_INSTRUCTIONS
+        return crypto_instructions()
     if pay_method in LOCAL_PAYMENT_INSTRUCTIONS:
         flag = COUNTRY_FLAGS.get(pay_method, "")
         return (
@@ -1330,7 +1330,7 @@ _REMITLY_TEXT = (
     "7- Purpose: Educational/Personal"
 )
 
-USA_APP_INSTRUCTIONS = {
+USA_APP_INSTRUCTIONS_DEFAULT = {   # the code defaults; USA_APP_INSTRUCTIONS = the effective ones (Revolut = Europe)
     "TapTap Send": (
         "1- Open the Taptap Send app\n"
         "2- Choose Country: Lebanon\n"
@@ -1345,25 +1345,539 @@ USA_APP_INSTRUCTIONS = {
     "Ria": _RIA_PAYSEND_REMITLY_TEXT + _MOBILE_MONEY_NOTE,
     "Paysend": _RIA_PAYSEND_REMITLY_TEXT + _MOBILE_MONEY_NOTE,
     "Remitly": _REMITLY_TEXT + _MOBILE_MONEY_NOTE,
-    "Revolut": LOCAL_PAYMENT_INSTRUCTIONS["Europe"],
 }
 
-# Crypto wallet addresses shown under "Pay with Cryptocurrency."
-CRYPTO_INSTRUCTIONS = (
-    "*Crypto Wallet Address*\n"
-    "(Tap on the wallet address to copy)\n\n"
-    f"*USDT (BEP20 Network)*\n`{CRYPTO_WALLETS['USDT_BEP20']}`\n\n"
-    f"*USDT (TRC20 Network)*\n`{CRYPTO_WALLETS['USDT_TRC20']}`\n\n"
-    f"*Bitcoin (BTC Network)*\n`{CRYPTO_WALLETS['BTC']}`\n\n"
+# The exchange UIDs shown under the wallets in "Pay with Cryptocurrency" (the code default; editable in 💳 Payments).
+CRYPTO_EXCHANGE_UIDS_DEFAULT = (
     "Bybit UID: `65577310`\n\n"
     "OKX UID: `847060953866125494`\n\n"
     "BingX UID: `10276647`"
 )
 
+
+def crypto_instructions() -> str:
+    """Crypto wallet addresses shown under "Pay with Cryptocurrency": the effective wallets and exchange UIDs (the code
+    defaults, or the owner's edits from the panel's 💳 Payments). It replaced the CRYPTO_INSTRUCTIONS constant (10 Dec
+    2026) so every place that shows it follows an edit at once."""
+    w = CRYPTO_WALLETS
+    return (
+        "*Crypto Wallet Address*\n"
+        "(Tap on the wallet address to copy)\n\n"
+        f"*USDT (BEP20 Network)*\n`{w['USDT_BEP20']}`\n\n"
+        f"*USDT (TRC20 Network)*\n`{w['USDT_TRC20']}`\n\n"
+        f"*Bitcoin (BTC Network)*\n`{w['BTC']}`\n\n"
+        f"{payment_value('crypto:uids')}"
+    )
+
+# ── 💳 Payment details: the code's defaults + the owner's edits from the admin panel ─────────────────────────────────────
+# (owner, 10 Dec 2026: "Let me be able to edit payment methods from here"; MAP G11 💳 Payments, B3.) Every payment number,
+# alias, wallet and name a customer is told to pay to is read through ONE accessor, payment_value(key): the owner's
+# edit (table payment_overrides) if there is one, else the default in the code above. LOCAL_PAYMENT_INSTRUCTIONS,
+# USA_APP_INSTRUCTIONS, CRYPTO_WALLETS and LOCAL_PAYMENT_METHOD_LABELS are read-only views over it (same keys as before,
+# so every existing reader follows an edit at once: the bot's checkout, the Mini App / website (GET /api/payment_texts),
+# the support chatbot (/api/payment_details, the catalogue's labels), the receipt check (wallets, recipient names) and the
+# panel's Bots view). USA "Revolut" is the Europe text (one key). Every change is one row of payment_override_history.
+# Keys: local:<country> · label:<country> · usa:<app> · wallet:<USDT_BEP20|USDT_TRC20|BTC> · crypto:uids · chat:Palestine
+from collections.abc import Mapping as _Mapping   # noqa: E402
+
+PAYMENT_TEXT_MAX = 2000
+PAYMENT_LABEL_MAX = 80
+PAYMENT_UNDO_TG_SECONDS = 24 * 3600   # the owner's Telegram "↩️ Undo" works for a day, once
+_PAY_OVR = {"path": None, "data": None}
+_PAY_WALLET_TITLES = {"USDT_BEP20": "USDT (BEP20) wallet", "USDT_TRC20": "USDT (TRC20) wallet", "BTC": "Bitcoin (BTC) wallet"}
+
+
+def _payment_default(key: str):
+    """The code's value for a key, or None for an unknown key."""
+    kind, _, name = key.partition(":")
+    src = {"local": LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT, "label": LOCAL_PAYMENT_METHOD_LABELS_DEFAULT,
+           "usa": USA_APP_INSTRUCTIONS_DEFAULT, "wallet": CRYPTO_WALLETS_DEFAULT}.get(kind)
+    if src is not None:
+        return src.get(name)
+    if key == "crypto:uids":
+        return CRYPTO_EXCHANGE_UIDS_DEFAULT
+    if key == "chat:Palestine":
+        return PALESTINE_PAYMENT_TEXT_DEFAULT
+    return None
+
+
+def payment_spec() -> list:
+    """Every editable payment detail, in the panel's order: {key, kind (text|label|wallet), group, title, default}."""
+    out = []
+    for c in LOCAL_PAYMENT_COUNTRIES:
+        flag = COUNTRY_FLAGS.get(c, "")
+        out.append({"key": f"local:{c}", "kind": "text", "group": "local", "title": f"{flag} {c}".strip()})
+        out.append({"key": f"label:{c}", "kind": "label", "group": "local", "title": f"{flag} {c}: short name".strip()})
+    for app in USA_APP_INSTRUCTIONS_DEFAULT:
+        out.append({"key": f"usa:{app}", "kind": "text", "group": "apps", "title": app})
+    for w in CRYPTO_WALLETS_DEFAULT:
+        out.append({"key": f"wallet:{w}", "kind": "wallet", "group": "crypto", "title": _PAY_WALLET_TITLES.get(w, w)})
+    out.append({"key": "crypto:uids", "kind": "text", "group": "crypto", "title": "Exchange UIDs (Bybit, OKX, BingX)"})
+    out.append({"key": "chat:Palestine", "kind": "text", "group": "chat", "title": "🇵🇸 Palestine (support chat only)"})
+    for x in out:
+        x["default"] = _payment_default(x["key"])
+    return out
+
+
+def payment_title(key: str) -> str:
+    return next((x["title"] for x in payment_spec() if x["key"] == key), key)
+
+
+def _payment_overrides() -> dict:
+    """{key: text} of the owner's edits, read once per DB file and kept in memory (every write goes through
+    payment_apply, which refreshes it). A DB that can't be read raises: a customer is never shown a default that an edit
+    replaced just because the table couldn't be read."""
+    if _PAY_OVR["path"] == DB_PATH and _PAY_OVR["data"] is not None:
+        return _PAY_OVR["data"]
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        try:
+            rows = conn.execute("SELECT key, value FROM payment_overrides").fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                raise
+            rows = []   # init_db hasn't run in this file yet: nothing was ever edited
+    finally:
+        conn.close()
+    data = {k: v for k, v in rows if _payment_default(k) is not None}
+    _PAY_OVR.update(path=DB_PATH, data=data)
+    return data
+
+
+def payment_value(key: str) -> str:
+    """THE accessor: the effective payment text / wallet / label for a key (the owner's edit, else the code default)."""
+    ov = _payment_overrides()
+    if key in ov:
+        return ov[key]
+    v = _payment_default(key)
+    if v is None:
+        raise KeyError(key)
+    return v
+
+
+def payment_is_edited(key: str) -> bool:
+    return key in _payment_overrides()
+
+
+class _PaymentView(_Mapping):
+    """A read-only dict over payment_value: name → effective value (iteration = the code's names, in order)."""
+
+    def __init__(self, prefix: str, names, aliases: dict = None):
+        self._prefix, self._names, self._aliases = prefix, names, aliases or {}
+
+    def _key(self, name):
+        if name in self._aliases:
+            return self._aliases[name]
+        if isinstance(name, str) and name in self._names():
+            return f"{self._prefix}:{name}"
+        raise KeyError(name)
+
+    def __getitem__(self, name):
+        return payment_value(self._key(name))
+
+    def __iter__(self):
+        return iter(list(self._names()) + [a for a in self._aliases if a not in self._names()])
+
+    def __len__(self):
+        return len(list(iter(self)))
+
+    def __contains__(self, name):
+        return name in self._aliases or (isinstance(name, str) and name in self._names())
+
+
+LOCAL_PAYMENT_INSTRUCTIONS = _PaymentView("local", lambda: LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT)
+USA_APP_INSTRUCTIONS = _PaymentView("usa", lambda: USA_APP_INSTRUCTIONS_DEFAULT, {"Revolut": "local:Europe"})
+CRYPTO_WALLETS = _PaymentView("wallet", lambda: CRYPTO_WALLETS_DEFAULT)
+LOCAL_PAYMENT_METHOD_LABELS = _PaymentView("label", lambda: LOCAL_PAYMENT_METHOD_LABELS_DEFAULT)
+_RECIPIENT_DEFAULTS = {"Jordan": lambda: JORDAN_RECIPIENT_IDENTIFIERS, "KSA": lambda: KSA_RECIPIENT_IDENTIFIERS,
+                       "Ethiopia": lambda: ETHIOPIA_RECIPIENT_IDENTIFIERS}
+_PAY_NAME_LINE_RE = re.compile(r"(?im)^[ \t]*(?:name|account name|recipient(?: name)?|cardholder|beneficiary|legal name)"
+                               r"[ \t]*:[ \t]*(.+)$")
+
+
+def payment_identifiers_from_text(text: str) -> list:
+    """The aliases and names a receipt may show for an edited local method: every `code` span (aliases, account
+    numbers, names) and every "Name: …" line, upper-cased, each name's surname too."""
+    found = []
+    for raw in re.findall(r"`([^`\n]{2,60})`", text or "") + _PAY_NAME_LINE_RE.findall(text or ""):
+        v = re.sub(r"[*_`]", "", raw).strip().strip(".").upper()
+        v = re.sub(r"\s+", " ", v)
+        # review fix: a word every receipt of the method shows anyway (`CliQ`, `JOD`, a bank's name…) or one shorter than
+        # 4 characters would let ANY recipient pass the check, so it is never a recipient identifier
+        if not 4 <= len(v) <= 60 or v in _PAY_GENERIC_WORDS or v.isdigit() and len(v) < 6:
+            continue
+        found.append(v)
+        words = [w for w in v.split(" ") if w.isalpha()]
+        if len(words) > 1 and len(words[-1]) >= 4 and words[-1] not in _PAY_GENERIC_WORDS:
+            found.append(words[-1])
+    return list(dict.fromkeys(found))[:40]
+
+
+# words that are on every receipt of a method whatever the recipient: never accepted as "the recipient" (review fix)
+_PAY_GENERIC_WORDS = frozenset((
+    "CLIQ", "CLIQ ALIAS", "ALIAS", "JOD", "SAR", "ETB", "USD", "BANK", "NAME", "IBAN", "ACCOUNT", "TRANSFER", "PAYMENT",
+    "MOBILE", "NUMBER", "WALLET", "SAFWA BANK", "ETIHAD BANK", "ORANGE MONEY", "ZAIN CASH", "UWALLET", "AL AHLI",
+    "AL AHLI BANK", "SNB", "DASHEN BANK", "DASHEN", "TELEBIRR", "STC PAY", "ORANGE", "ZAIN", "SAFWA", "ETIHAD", "MONEY",
+    "CASH"))
+
+
+def recipient_identifiers(country: str) -> list:
+    """Who a Jordan / KSA / Ethiopia receipt must be paid to, for the receipt check: the code's list while the country's
+    text is the default; once the owner edited it, only what the edited text names (an old alias or name the owner took
+    out is never accepted again; nothing found → no automatic approval, the admin checks it)."""
+    if not payment_is_edited(f"local:{country}"):
+        return list(_RECIPIENT_DEFAULTS[country]())
+    return recipient_identifiers_for_text(country, payment_value(f"local:{country}"))
+
+
+def recipient_identifiers_for_text(country: str, text: str) -> list:
+    """The receipt-check identifiers for an edited text: what the text names, plus each code-list identifier the text
+    still names (by itself or by its surname, e.g. the full legal name "WALEED KHALID AHMAD SHAQFEH" while "Shaqfeh" is
+    still in it; an alias taken out of the text is never kept)."""
+    found = payment_identifiers_from_text(text)
+    up = re.sub(r"\s+", " ", re.sub(r"[*_`]", "", text or "").upper())
+    for d in _RECIPIENT_DEFAULTS[country]():
+        last = d.split(" ")[-1]
+        if d in up or (" " in d and len(last) >= 4 and re.search(r"\b" + re.escape(last) + r"\b", up)):
+            found.append(d)
+    return list(dict.fromkeys(found))[:60]
+
+
+# --- validation ---
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _b58check(addr: str):
+    """The payload bytes of a Base58Check address with a valid checksum, else None."""
+    n = 0
+    for ch in addr:
+        i = _B58.find(ch)
+        if i < 0:
+            return None
+        n = n * 58 + i
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    raw = b"\0" * (len(addr) - len(addr.lstrip("1"))) + raw
+    if len(raw) < 5:
+        return None
+    body, check = raw[:-4], raw[-4:]
+    if hashlib.sha256(hashlib.sha256(body).digest()).digest()[:4] != check:
+        return None
+    return body
+
+
+def _bech32_ok(addr: str) -> bool:
+    """A mainnet bc1… address (bech32 for v0, bech32m for v1+) with a valid checksum and program length."""
+    if addr.lower() != addr and addr.upper() != addr:
+        return False
+    addr = addr.lower()
+    pos = addr.rfind("1")
+    if addr[:pos] != "bc" or not 14 <= len(addr) <= 74 or len(addr) - pos - 1 < 6:
+        return False
+    data = []
+    for ch in addr[pos + 1:]:
+        i = _BECH32.find(ch)
+        if i < 0:
+            return False
+        data.append(i)
+    gen = (0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
+    chk = 1
+    for v in [ord(x) >> 5 for x in "bc"] + [0] + [ord(x) & 31 for x in "bc"] + data:
+        top = chk >> 25
+        chk = (chk & 0x1ffffff) << 5 ^ v
+        for i in range(5):
+            chk ^= gen[i] if (top >> i) & 1 else 0
+    version = data[0] if data else -1
+    if not 0 <= version <= 16 or chk != (1 if version == 0 else 0x2bc830a3):
+        return False
+    acc = bits = 0
+    prog = []
+    for v in data[1:-6]:
+        acc = (acc << 5) | v
+        bits += 5
+        while bits >= 8:
+            bits -= 8
+            prog.append((acc >> bits) & 0xff)
+    if bits >= 5 or (bits and acc & ((1 << bits) - 1)):
+        return False
+    return 2 <= len(prog) <= 40 and (version != 0 or len(prog) in (20, 32))
+
+
+def payment_wallet_error(which: str, addr: str):
+    """Why a wallet address is refused, or None: BEP20 = 0x + 40 hex; TRC20 = T + 33 base58 with a valid checksum;
+    BTC = bc1… (bech32 / bech32m checksum) or a 1… / 3… base58 address with a valid checksum."""
+    if which == "USDT_BEP20":
+        return None if re.fullmatch(r"0x[0-9a-fA-F]{40}", addr) else \
+            "A BEP20 address is 0x followed by 40 hexadecimal characters (0-9, a-f)."
+    if which == "USDT_TRC20":
+        body = _b58check(addr) if re.fullmatch(r"T[1-9A-HJ-NP-Za-km-z]{33}", addr) else None
+        return None if body is not None and len(body) == 21 and body[0] == 0x41 else \
+            "A TRC20 address is T followed by 33 base58 characters, and its checksum must be right: check it for a typo."
+    if which == "BTC":
+        if addr[:3].lower() == "bc1":
+            return None if _bech32_ok(addr) else "That bc1… address isn't valid (its checksum is wrong): check it for a typo."
+        body = _b58check(addr) if re.fullmatch(r"[13][1-9A-HJ-NP-Za-km-z]{25,34}", addr) else None
+        return None if body is not None and len(body) == 21 and body[0] in (0, 5) else \
+            "A Bitcoin address starts with bc1, 1 or 3 and its checksum must be right: check it for a typo."
+    return "Unknown wallet."
+
+
+def payment_markdown_error(text: str):
+    """Why Telegram would refuse this text in its (legacy) Markdown, or None: every *, _ and ` (and ```) must be closed;
+    no [ (a link) and no backslash. Telegram refuses a whole message with a broken one, so a customer would get no payment
+    details at all."""
+    if "\\" in text:
+        return "Backslashes (\\) aren't allowed."
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith("```", i):
+            j = text.find("```", i + 3)
+            if j < 0:
+                return "A ``` block isn't closed."
+            i = j + 3
+            continue
+        c = text[i]
+        if c in "*_`":
+            j = text.find(c, i + 1)
+            if j < 0:
+                what = {"*": "bold (*)", "_": "italic (_)", "`": "tap-to-copy (`)"}[c]
+                return f"A {what} mark isn't closed: use them in pairs, like {c}this{c} (or remove it)."
+            if j == i + 1:
+                return f"Empty {c}{c}: put something between them or remove them."
+            i = j + 1
+            continue
+        if c == "[":
+            return "[ isn't allowed (Telegram reads it as a link): use ( ) instead."
+        i += 1
+    return None
+
+
+def _payment_clean_text(v: str) -> str:
+    v = v.replace("\r\n", "\n").replace("\r", "\n").replace(" ", "\n").replace(" ", "\n").replace("\t", " ")
+    v = "".join(ch for ch in v if ch == "\n" or ch == "‍" or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co"))
+    v = "\n".join(line.rstrip() for line in v.split("\n"))
+    return re.sub(r"\n{4,}", "\n\n\n", v).strip()
+
+
+def payment_value_clean(key, value) -> tuple:
+    """(value, error) for a new value of a payment detail: None = back to the code default. The one place that decides
+    what may be saved (the panel only calls this): a known key; text ≤ 2000 characters, no control characters, no HTML
+    tags, Markdown Telegram accepts; a label one line ≤ 80, no formatting characters; a wallet the right shape with a
+    valid checksum."""
+    if not isinstance(key, str) or _payment_default(key) is None:
+        return None, "Unknown payment method."
+    if value is None:
+        return None, None
+    if not isinstance(value, str) or len(value) > 20000:
+        return None, "Invalid request."
+    kind = key.partition(":")[0]
+    if kind == "wallet":
+        v = re.sub(r"\s+", "", _payment_clean_text(value))
+        if not v:
+            return None, "Type the address (or use Reset to default)."
+        err = payment_wallet_error(key.partition(":")[2], v)
+        return (None, err) if err else (v, None)
+    v = _payment_clean_text(value)
+    if kind == "label":
+        v = re.sub(r"\s+", " ", v)
+        if not v:
+            return None, "Type the short name (or use Reset to default)."
+        if len(v) > PAYMENT_LABEL_MAX:
+            return None, f"That's too long (at most {PAYMENT_LABEL_MAX} characters)."
+        if re.search(r"[<>*_`\[\]\\]", v):
+            return None, "Plain text only: no < > * _ ` [ ] \\."
+        return v, None
+    if not v:
+        return None, "Type the payment details (or use Reset to default)."
+    if len(v) > PAYMENT_TEXT_MAX:
+        return None, f"That's too long ({len(v)} characters; at most {PAYMENT_TEXT_MAX})."
+    if re.search(r"<\s*[/!?A-Za-z]", v):
+        return None, "No HTML: remove the <…> tags."
+    err = payment_markdown_error(v)
+    return (None, err) if err else (v, None)
+
+
+# --- the write (the panel's 💳 Payments and the owner's Telegram ↩️ Undo) ---
+
+def payment_apply(key: str, value, expect: str, source: str = "panel") -> dict:
+    """Sets (value) or resets (None) one payment detail if it still is `expect` (the value the page showed). value must
+    come from payment_value_clean. Synchronous, with no await: nothing else can run between the compare and the write.
+    Returns {"status": "ok"|"changed"|"same", "now", "from", "to", "history_id", "old", "new"} (old / new = the stored
+    edit before / after, None = the default)."""
+    cur = payment_value(key)
+    if expect != cur:
+        return {"status": "changed", "now": cur}
+    default = _payment_default(key)
+    new = None if value is None or value == default else value
+    to = default if new is None else new
+    old = _payment_overrides().get(key)
+    if to == cur and new == old:
+        return {"status": "same", "now": cur}
+    at = datetime.utcnow().replace(microsecond=0).isoformat()
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        if new is None:
+            conn.execute("DELETE FROM payment_overrides WHERE key = ?", (key,))
+        else:
+            conn.execute("INSERT INTO payment_overrides (key, value, updated_at) VALUES (?, ?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                         (key, new, at))
+        hid = conn.execute("INSERT INTO payment_override_history (at, key, old_value, new_value, source) "
+                           "VALUES (?, ?, ?, ?, ?)", (at, key, old, new, source[:20])).lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    _PAY_OVR.update(path=None, data=None)   # read back from the DB: what customers see is what was stored
+    logger.info("payment details changed: %s (%s, %d → %d characters)", key, source, len(cur), len(to))
+    return {"status": "ok", "key": key, "now": payment_value(key), "from": cur, "to": to, "history_id": hid, "old": old,
+            "new": new}
+
+
+def payment_history(limit: int = 50) -> list:
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        rows = conn.execute("SELECT id, at, key, old_value, new_value, source, undone_at FROM payment_override_history "
+                            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    finally:
+        conn.close()
+    return [{"id": r[0], "at": r[1], "key": r[2], "old": r[3], "new": r[4], "source": r[5], "undone_at": r[6]}
+            for r in rows]
+
+
+def payment_history_row(hid: int):
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        r = conn.execute("SELECT id, at, key, old_value, new_value, source, undone_at FROM payment_override_history "
+                         "WHERE id = ?", (hid,)).fetchone()
+    finally:
+        conn.close()
+    return None if r is None else {"id": r[0], "at": r[1], "key": r[2], "old": r[3], "new": r[4], "source": r[5],
+                                   "undone_at": r[6]}
+
+
+def payment_undo_from_telegram(hid: int) -> tuple:
+    """The owner's "↩️ Undo" under a 💳 change message: within 24 hours, once, and only if the detail is still what that
+    change made it. Returns (ok, text for the owner, result of payment_apply or None)."""
+    row = payment_history_row(hid)
+    if row is None or _payment_default(row["key"]) is None:
+        return False, "That change isn't known any more.", None
+    if row["undone_at"]:
+        return False, "Already undone.", None
+    try:
+        age = (datetime.utcnow() - datetime.fromisoformat(row["at"])).total_seconds()
+    except ValueError:
+        age = PAYMENT_UNDO_TG_SECONDS + 1
+    if age > PAYMENT_UNDO_TG_SECONDS:
+        return False, "Too late to undo from here (24 hours): use the panel's 💳 Payments → History.", None
+    default = _payment_default(row["key"])
+    made = default if row["new"] is None else row["new"]
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        later = conn.execute("SELECT 1 FROM payment_override_history WHERE key = ? AND id > ? LIMIT 1",
+                             (row["key"], hid)).fetchone()
+    finally:
+        conn.close()
+    if later:   # review fix: A→B, then B→A, then A→B again: this old button must not undo the newest change
+        return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
+    res = payment_apply(row["key"], row["old"], expect=made, source="telegram_undo")
+    if res["status"] == "changed":
+        return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        conn.execute("UPDATE payment_override_history SET undone_at = ? WHERE id = ?",
+                     (datetime.utcnow().replace(microsecond=0).isoformat(), hid))
+        conn.commit()
+    finally:
+        conn.close()
+    return True, f"↩️ Undone: {payment_title(row['key'])} is back to what it was.", res
+
+
+def payment_change_message(key: str, to: str, edited: bool, history_id: int) -> tuple:
+    """The owner's Telegram message for a payment change (plain text, never quiet) and its "↩️ Undo" button."""
+    text = (f"💳 Payment details changed from the panel: {payment_title(key)}\n\n"
+            + (to if edited else f"(back to the default)\n\n{to}")
+            + "\n\nCustomers are told to pay to this from now on. Not you? Tap Undo and sign out every session in the panel.")
+    if len(text) > 4000:
+        text = text[:3990] + "…"
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo", callback_data=f"payundo:{int(history_id)}")]])
+    return text, markup
+
+
+async def payment_undo_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """"↩️ Undo" under a 💳 change message: the owner only (the 🔒 lock's gate stops it first while Telegram admin is
+    locked); one use, within 24 hours."""
+    query = update.callback_query
+    if not query or not query.from_user or query.from_user.id != ADMIN_CHAT_ID:
+        if query:
+            await query.answer("Only the owner can do this.", show_alert=True)
+        return
+    try:
+        hid = int(query.data.split(":", 1)[1])
+    except (IndexError, ValueError):
+        await query.answer()
+        return
+    ok, text, res = payment_undo_from_telegram(hid)
+    await query.answer(text[:190], show_alert=not ok)
+    if not ok:
+        return
+    try:
+        import admin_panel as _ap
+        _ap.audit("shop_edit_payment", None, None, {"method": res["key"], "from_len": len(res["from"]),
+                                                    "to_len": len(res["to"]), "reset": res["new"] is None,
+                                                    "via": "telegram_undo"})
+    except Exception:
+        logger.exception("payment undo: audit row not written")
+    try:
+        await query.edit_message_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    try:
+        await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(text + "\n\nNow:\n" + res["to"])[:4000])
+    except Exception:
+        logger.exception("payment undo: confirmation not sent")
+
+
+def payment_texts_for_pages() -> dict:
+    """What the Mini App and the website need (GET /api/payment_texts): the EDITED methods' Telegram-Markdown texts by
+    the page's own ids (country:<c>, app:<app>, crypto), and the rates to show the amount. A method not listed keeps the
+    page's own (default) design."""
+    ov = _payment_overrides()
+    texts = {}
+    for c in LOCAL_PAYMENT_COUNTRIES:
+        if f"local:{c}" in ov:
+            texts[f"country:{c}"] = LOCAL_PAYMENT_INSTRUCTIONS[c]
+    for app in USA_APP_INSTRUCTIONS:
+        key = USA_APP_INSTRUCTIONS._key(app)
+        if key in ov:
+            texts[f"app:{app}"] = USA_APP_INSTRUCTIONS[app]
+    if any(k.startswith("wallet:") for k in ov) or "crypto:uids" in ov:
+        texts["crypto"] = crypto_instructions()
+    version = hashlib.sha256(json.dumps(texts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    return {"ok": True, "v": version, "texts": texts,
+            "rates": {c: list(CURRENCY_RATES.get(c, ("USD", 1))) for c in LOCAL_PAYMENT_COUNTRIES}}
+
+
+async def http_payment_texts(request):
+    """GET /api/payment_texts (public: the same details every customer is shown at checkout; no per-user data)."""
+    from aiohttp import web
+    try:
+        data = payment_texts_for_pages()
+    except Exception:
+        logger.exception("payment_texts: couldn't be read")
+        return web.json_response({"ok": False, "error": "unavailable"}, status=503, headers=_imd_search_cors_headers())
+    return web.json_response(data, headers={**_imd_search_cors_headers(), "Cache-Control": "no-store"})
+
+
 # India's QR code image, sent alongside the India payment instructions.
 # Upload the QR image to your repo at this exact path (assets/india_qr.jpg)
 # for it to be sent automatically.
 INDIA_QR_PATH = os.path.join(os.path.dirname(__file__), "assets", "india_qr.jpg")
+
+
+def india_qr_ok() -> bool:
+    """Send India's QR image? Only while India's text is the code default: the QR encodes that UPI ID, so once the
+    owner edited the details in 💳 Payments it could send money to a UPI ID that was replaced (review fix)."""
+    return os.path.exists(INDIA_QR_PATH) and not payment_is_edited("local:India")
 
 # Card payment tutorial screenshots, shown when a customer taps
 # "Pay using Visa/Mastercard".
@@ -1554,6 +2068,29 @@ def db_init():
             price REAL,
             duration_label TEXT,
             removed INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    # 💳 the owner's edits of payment details (G11 💳 Payments, 10 Dec 2026): key → text; none = the code's default
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS payment_overrides (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS payment_override_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            key TEXT NOT NULL,
+            old_value TEXT,
+            new_value TEXT,
+            source TEXT NOT NULL,
+            undone_at TEXT
         )
         """
     )
@@ -9041,7 +9578,7 @@ async def local_country_selected(update: Update, context: ContextTypes.DEFAULT_T
     await query.edit_message_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=keyboard)
 
     # India includes a QR code image — send it as a follow-up photo if present.
-    if country == "India" and os.path.exists(INDIA_QR_PATH):
+    if country == "India" and india_qr_ok():
         try:
             with open(INDIA_QR_PATH, "rb") as qr_file:
                 await context.bot.send_photo(chat_id=query.message.chat_id, photo=qr_file)
@@ -9278,7 +9815,7 @@ async def pay_crypto(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("✅ I've Paid", callback_data=f"paid:{order_id}")],
         [InlineKeyboardButton("⬅️ Back", callback_data=f"back_to_checkout:{order_id}")],
     ]
-    text = CRYPTO_INSTRUCTIONS + "\n\nClick *I've Paid* below after the payment is done."
+    text = crypto_instructions() + "\n\nClick *I've Paid* below after the payment is done."
     await query.edit_message_text(
         text, parse_mode=ParseMode.MARKDOWN, reply_markup=InlineKeyboardMarkup(buttons)
     )
@@ -10351,7 +10888,7 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             " This is a Jordan/CLIQ payment. CLIQ receipts often do NOT show any transaction "
             "reference number at all — that is normal for this payment method, do NOT require "
             "one. Instead, check whether the receipt shows the amount in JOD AND the recipient "
-            f"matches one of these known names/aliases: {', '.join(JORDAN_RECIPIENT_IDENTIFIERS)}. "
+            f"matches one of these known names/aliases: {', '.join(recipient_identifiers('Jordan')) or '(none)'}. "
             "Matching rules: case-insensitive; a SURNAME appearing anywhere in the recipient's "
             "full name is enough on its own (e.g. if the receipt shows \"IBRAHIM OMAR "
             "ALSALAHAT\" and \"ALSALAHAT\" is in the list, that's a match — the extra "
@@ -10363,7 +10900,7 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
         ksa_note = (
             " This is a KSA (Al Ahli Bank) payment. In ADDITION to the normal amount and "
             "transaction reference checks, the receipt's recipient/beneficiary name MUST match "
-            f"one of these: {', '.join(KSA_RECIPIENT_IDENTIFIERS)}. Matching rules: "
+            f"one of these: {', '.join(recipient_identifiers('KSA')) or '(none)'}. Matching rules: "
             "case-insensitive; a surname appearing anywhere in a longer full name is enough on "
             "its own (e.g. \"JAMEEL HEJJI ALMIZRAQ\" matches \"HEJJI\"); minor spelling variants "
             "are fine. Set \"recipient_ok\" to true only if the recipient name reasonably matches "
@@ -10375,7 +10912,7 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
         ethiopia_note = (
             " This is an Ethiopia (Dashen Bank) payment. In ADDITION to the normal amount and "
             "transaction reference checks, the receipt's recipient/beneficiary name MUST match "
-            f"one of these: {', '.join(ETHIOPIA_RECIPIENT_IDENTIFIERS)}. Matching rules: "
+            f"one of these: {', '.join(recipient_identifiers('Ethiopia')) or '(none)'}. Matching rules: "
             "case-insensitive; any part of the name appearing (e.g. \"Seid\" or \"Ahmed Seid\") "
             "is enough on its own; minor spelling variants are fine. Set \"recipient_ok\" to true "
             "only if the recipient name reasonably matches one of these; false if it's a different "
@@ -20050,7 +20587,7 @@ async def log_customer_update(update: Update, context: ContextTypes.DEFAULT_TYPE
 # own currency" (LOCAL_PAYMENT_COUNTRIES), for the reply bot to tell
 # customers which options exist. Account details are deliberately not
 # exposed here: customers get those at checkout, where receipts are verified.
-LOCAL_PAYMENT_METHOD_LABELS = {
+LOCAL_PAYMENT_METHOD_LABELS_DEFAULT = {   # the code defaults; LOCAL_PAYMENT_METHOD_LABELS = the effective ones
     "Lebanon": "Whish Money",
     "Jordan": "CliQ (Safwa Bank, Etihad Bank, Orange Money, Zain Cash, UWallet)",
     "India": "UPI",
@@ -20550,7 +21087,7 @@ async def http_submit_receipt(request):
 # Paid from Palestine (owner, 23 Nov 2026): only the support chatbot offers it (not at the shop's checkout), when a
 # customer says they want to pay from Palestine. The amount is in ILS at the day's USD rate.
 CHAT_ONLY_PAYMENT_METHODS = ["Palestine"]
-PALESTINE_PAYMENT_TEXT = (
+PALESTINE_PAYMENT_TEXT_DEFAULT = (   # the code default; payment_value("chat:Palestine") = the effective one
     "0597660180\n\n"
     "🛑🛑 سبب التحويل : تجارة او بضاعة حصرا\n\n"
     "بنك فلسطين\n"
@@ -20587,7 +21124,7 @@ def palestine_payment_text(total_usd: float, rate: float) -> tuple:
     import math
     ils = math.ceil(total_usd * rate)
     amount = f"{ils} ILS (≈{CURRENCY}{total_usd:.2f} at 1 USD = {rate:.3f} ILS)"
-    return amount, f"Amount to pay: {amount}\n\n{PALESTINE_PAYMENT_TEXT}"
+    return amount, f"Amount to pay: {amount}\n\n{payment_value('chat:Palestine')}"
 
 
 def _owner_payment_method_ok(method: str) -> bool:
@@ -20745,7 +21282,7 @@ async def http_payment_details(request):
         text = f"{method}\n\nAmount to pay: {amount}\n\n{USA_APP_INSTRUCTIONS[method]}"
     elif method == "Cryptocurrency":
         amount = f"{CURRENCY}{total:.2f}"
-        text = f"Amount to pay: {amount}\n\n{CRYPTO_INSTRUCTIONS}"
+        text = f"Amount to pay: {amount}\n\n{crypto_instructions()}"
     else:
         amount = convert_for_country(total, method) if method in LOCAL_PAYMENT_INSTRUCTIONS else f"{CURRENCY}{total:.2f}"
         text = _mini_app_payment_recap(method, total)
@@ -20758,7 +21295,7 @@ async def http_payment_details(request):
                    "price": round(_coworker_unit_price(i, user_id) * q, 2)} for i, q in order_items.items()],
         "total": total, "instructions": _plain_for_chat(text), "started": db_user_exists(user_id),
     }
-    if method == "India" and os.path.exists(INDIA_QR_PATH):
+    if method == "India" and india_qr_ok():
         # The same QR image the checkout sends after India's instructions, for the chatbot to send too.
         with open(INDIA_QR_PATH, "rb") as f:
             result["qr_image"] = base64.b64encode(f.read()).decode()
@@ -25653,6 +26190,8 @@ def build_api_app(application):
     api_app.router.add_get("/api/shop_edits", http_shop_edits)
     api_app.router.add_get("/api/my_prices", http_my_prices)
     api_app.router.add_get("/api/promo", http_promo)
+    api_app.router.add_get("/api/payment_texts", http_payment_texts)   # 💳 edited payment details (Mini App, website)
+    api_app.router.add_options("/api/payment_texts", http_promo_options)
     api_app.router.add_options("/api/promo", http_promo_options)
     api_app.router.add_post("/api/set_items_removed", http_set_items_removed)
     api_app.router.add_options("/api/set_items_removed", http_set_coworker_price_options)
@@ -36035,15 +36574,34 @@ async def restore_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             import shutil
             shutil.copy2(DB_PATH, safety_path)
 
+        try:
+            pay_before = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+        except Exception:
+            pay_before = None
         import shutil
         shutil.move(staged_path, DB_PATH)
+        # 💳 the payment details are kept in memory: read them from the restored file now, and tell the owner when the
+        # backup's differ (a backup from before an edit silently brings the old details back otherwise; review fix)
+        _PAY_OVR.update(path=None, data=None)
+        pay_note = ""
+        try:
+            db_init()   # a backup older than a table (e.g. payment_overrides) gets it, empty
+            pay_after = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+            if pay_before is not None:
+                diff = [payment_title(k) for k in pay_after if pay_before.get(k) != pay_after[k]]
+                if diff:
+                    pay_note = ("\n\n⚠️ Payment details are now the backup's for: " + ", ".join(diff[:12])
+                                + ("…" if len(diff) > 12 else "") + ". Check the panel's 💳 Payments.")
+        except Exception:
+            logger.exception("restore: payment details not re-read")
+            pay_note = "\n\n⚠️ The payment details couldn't be read from the restored database: check 💳 Payments."
 
         await query.edit_message_text(
             "✅ Database restored.\n\n"
             "Your previous database was saved alongside it as a dated safety copy "
             "(same folder as orders.db) in case you need to undo this.\n\n"
             "Restart the bot service from Railway now to make sure everything "
-            "picks up the restored data cleanly."
+            "picks up the restored data cleanly." + pay_note
         )
     except Exception as e:
         logger.exception("Restore failed")
@@ -36442,6 +37000,7 @@ def main():
     app.add_handler(CallbackQueryHandler(coworker_back, pattern=r"^coworker_back$"))
     app.add_handler(CallbackQueryHandler(coworker_pending_list, pattern=r"^coworker_pending:"))
     app.add_handler(CallbackQueryHandler(coworker_prices_page, pattern=r"^cwprices:"))
+    app.add_handler(CallbackQueryHandler(payment_undo_tap, pattern=r"^payundo:\d+$"))   # 💳 the owner's Undo (G11)
     app.add_handler(CallbackQueryHandler(coworker_price_info, pattern=r"^cwpinfo:"))
     app.add_handler(CallbackQueryHandler(coworker_price_edit_start, pattern=r"^cwpe:"))
     app.add_handler(CallbackQueryHandler(coworker_price_edit_cancel, pattern=r"^cwpx:"))

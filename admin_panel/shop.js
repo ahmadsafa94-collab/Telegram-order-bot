@@ -10,7 +10,7 @@
   var S = { seg: "editor", q: "", filter: "all", open: null, cat: null, bots: "start", total: "30", conv: { q: "", uid: null, chan: "shop" } };
   P.tabs.shop = screenShop;
 
-  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["cw", "👥 Coworker prices"], ["preview", "Preview"], ["bots", "Bots"]];
+  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["cw", "👥 Coworker prices"], ["pay", "💳 Payments"], ["preview", "Preview"], ["bots", "Bots"]];
   function screenShop() {
     var seg = h("div", { class: "seg shopseg", role: "tablist" });
     SEGS.forEach(function (p) {
@@ -23,6 +23,7 @@
     if (S.flash) { setMsg(box, S.flash[0], S.flash[1]); S.flash = null; }
     if (S.seg === "stock" && P.shopStock) return P.shopStock(body, box, screenShop);   // stock.js (G12)
     if (S.seg === "cw" && P.shopCw) return P.shopCw(body, box, screenShop);         // cwprices.js (👥 Coworker prices)
+    if (S.seg === "pay" && P.shopPay) return P.shopPay(body, box, screenShop);       // payments.js (💳 Payments)
     if (S.seg === "preview") return shopPreview(body, box);
     if (S.seg === "bots") return shopBots(body, box);
     return shopEditor(body, box);
@@ -331,7 +332,8 @@
     done.addEventListener("click", close);
   }
   P.shopItemActions = itemActions;
-  P.shopUi = { overlay: overlay, review: review, S: S };   // stock.js (G12) uses the same sheets
+  P.shopUi = { overlay: overlay, review: review, S: S, bubble: function (m) { return bubble(m); } };   // stock.js (G12),
+  // payments.js (💳 Payments) use the same sheets and bubbles
   P.shopGroupActions = groupActions;
   P.shopEditorExtras = editorExtras;
 
@@ -569,20 +571,23 @@
       var amt = h("input", { type: "text", inputmode: "decimal", value: S.total, "aria-label": "Order total in USD", maxlength: "8" });
       var go = h("button", { class: "btn line small", type: "button", text: "Show" });
       go.addEventListener("click", function () { S.total = amt.value.trim() || "30"; screenShop(); });
-      holder.appendChild(h("div", { class: "row" }, [h("label", { class: "small", text: "Order total ($)" }), amt, go]));
+      var payEdit = h("button", { class: "btn em small", type: "button", text: "✏️ Edit payment details" });
+      payEdit.addEventListener("click", function () { S.seg = "pay"; screenShop(); });
+      holder.appendChild(h("div", { class: "row" }, [h("label", { class: "small", text: "Order total ($)" }), amt, go, payEdit]));
       d.payments.forEach(function (m) { holder.appendChild(bubble(m)); });
     }
     if (S.bots === "chatbot") chatbotView(holder, d.chatbot);
   }
-  // Telegram Markdown (v1) made into DOM nodes: `code` and *bold*; everything else is plain text
-  function mdNodes(text) {
+  // Telegram Markdown (v1) made into DOM nodes: `code`, *bold* (and _italic_ for 💳 Payments' previews: ital); everything
+  // else is plain text
+  function mdNodes(text, ital) {
     var out = [], buf = "", i = 0;
     function flush() { if (buf) { out.push(document.createTextNode(buf)); buf = ""; } }
     while (i < text.length) {
       var c = text[i];
-      if (c === "`" || c === "*") {
+      if (c === "`" || c === "*" || (ital && c === "_")) {
         var j = text.indexOf(c, i + 1);
-        if (j > i + 1) { flush(); out.push(h(c === "`" ? "code" : "b", { text: text.slice(i + 1, j) })); i = j + 1; continue; }
+        if (j > i + 1) { flush(); out.push(h(c === "`" ? "code" : c === "*" ? "b" : "i", { text: text.slice(i + 1, j) })); i = j + 1; continue; }
       }
       buf += c; i++;
     }
@@ -590,7 +595,7 @@
     return out;
   }
   function bubble(m) {
-    var text = h("div", { class: "bbtext" }, mdNodes(m.text || ""));
+    var text = h("div", { class: "bbtext" }, mdNodes(m.text || "", !!m.ital));
     var kids = [h("div", { class: "bbtitle muted small", text: m.title }), h("div", { class: "bb" }, [text])];
     if (m.buttons && m.buttons.length) kids.push(h("div", { class: "bbkeys" }, m.buttons.map(function (row) {
       return h("div", { class: "bbrow" }, row.map(function (l) { return h("span", { class: "bbkey", text: l }); }));

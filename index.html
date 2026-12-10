@@ -1711,6 +1711,7 @@ const FLAGS={Lebanon:'🇱🇧',Jordan:'🇯🇴',India:'🇮🇳',Ghana:'🇬�
 const INDIA_QR_B64 = 'img/india-qr.jpg';
 
 function payInstr(c,t){
+  const ov=payOvHtml('country:'+c,t); if(ov!==null) return ov;   // 💳 edited in the admin panel
   const m={
     Lebanon:`
       <strong>📱 WhishMoney Transfer</strong><br>
@@ -1860,6 +1861,66 @@ const USA_APPS={
     4. Purpose: <strong>Personal</strong><br>
     Screenshot the confirmation`,
 };
+
+// ── 💳 Payment details edited in the admin panel (G11 💳 Payments, owner 10 Dec 2026) ──────────────
+// The owner can change any method's details from the panel. GET /api/payment_texts lists the EDITED ones (the bot's own
+// Telegram-Markdown text by this page's ids: country:<c>, app:<name>, crypto); those replace this page's built-in wording
+// above, the rest keep it. A local transfer, a money app or crypto is shown only with an answer from the last 2 minutes:
+// if it can't be fetched the page says so and never falls back to details that an edit may have replaced.
+let PAY_LIVE, PAY_LIVE_AT=0, PAY_LOADING=null;
+function payTextsFresh(){ return PAY_LIVE!==undefined && Date.now()-PAY_LIVE_AT<120000; }
+function fetchPayTexts(){
+  if(PAY_LOADING) return PAY_LOADING;
+  PAY_LOADING=(async()=>{
+    try{
+      const r=await fetch((API_BASE||BOT_API_DEFAULT)+'/api/payment_texts',{cache:'no-store'});
+      const d=await r.json();
+      if(r.ok&&d&&d.ok&&d.texts&&typeof d.texts==='object'){ PAY_LIVE=d; PAY_LIVE_AT=Date.now(); return true; }
+    }catch(e){}
+    return false;
+  })();
+  PAY_LOADING.finally(()=>{ PAY_LOADING=null; });
+  return PAY_LOADING;
+}
+setTimeout(fetchPayTexts,0);
+function payEsc(x){ return String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+// the bot's Telegram Markdown (v1) as HTML: `code` = tap to copy, *bold*, _italic_; everything else escaped text
+function payMdHtml(md){
+  let out='', i=0; md=String(md||'');
+  while(i<md.length){
+    const c=md[i];
+    if(c==='`'||c==='*'||c==='_'){
+      const j=md.indexOf(c,i+1);
+      if(j>i+1){
+        const inner=md.slice(i+1,j);
+        out+=c==='`'?'<span class="mono copyable" data-copy="'+payEsc(inner)+'" onclick="copyToClipboard(this,this.dataset.copy)">'+payEsc(inner)+'</span>'
+          :(c==='*'?'<strong>':'<em>')+payEsc(inner).replace(/\n/g,'<br>')+(c==='*'?'</strong>':'</em>');
+        i=j+1; continue;
+      }
+    }
+    out+=c==='\n'?'<br>':payEsc(c); i++;
+  }
+  return out;
+}
+function payAmount(c,t){
+  const r=PAY_LIVE&&PAY_LIVE.rates&&PAY_LIVE.rates[c];
+  if(!r||r[0]==='USD') return '$'+t.toFixed(2);
+  return (t*r[1]).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+payEsc(r[0])+' (≈$'+t.toFixed(2)+')';
+}
+// the edited text for one of this page's method ids as HTML, or null (not edited: the page's own wording)
+function payOvHtml(id,t){
+  const md=PAY_LIVE&&PAY_LIVE.texts&&PAY_LIVE.texts[id];
+  if(typeof md!=='string'||!md) return null;
+  if(id.startsWith('country:')){
+    const c=id.slice(8), a=payAmount(c,t);
+    return '<strong>'+(FLAGS[c]||'')+' '+payEsc(c)+' — '+a+'</strong><br><br>'+payMdHtml(md)+'<br><br>Amount: <strong>'+a+'</strong>';
+  }
+  if(id.startsWith('app:')) return '<strong>📲 '+payEsc(id.slice(4))+'</strong><br><br>'+payMdHtml(md);   // the caller adds the amount
+  return payMdHtml(md)+'<br><br>Amount: <strong>$'+t.toFixed(2)+'</strong>';
+}
+function appInstr(name){ const ov=payOvHtml('app:'+name,0); return ov!==null?ov:(USA_APPS[name]||''); }
+function payNeedsTexts(id){ return id==='crypto'||id==='Cryptocurrency'||id.startsWith('country:')||id.startsWith('app:')||!!USA_APPS[id]||!!FLAGS[id]; }
+const PAY_TEXTS_FAILED='⚠️ The payment details couldn\'t be loaded. Check your connection, then tap the payment method again.';
 
 // ── Cart ──────────────────────────────────────────────────────────────
 let cart={};
@@ -5045,6 +5106,7 @@ function effectiveTotal(){
   return Math.round(t*100)/100;
 }
 function buildPaymentPage(){
+  if(!payTextsFresh()) fetchPayTexts();   // 💳 the latest payment details, before a method is tapped
   // the promo as it is now (it may have ended, or the link may be older than it); then re-checked with the server
   const promoNote=syncPromoToCart();
   if(!IS_COWORKER) fetchPromo().then(()=>{ const n=syncPromoToCart(); if(n){ buildPaymentPage(); showPromoNote(n); } });
@@ -5122,11 +5184,21 @@ function buildPaymentPage(){
 
 // The card and crypto instructions (also the website's Pay screen, webPayInstrHtml)
 function cardInstrHtml(total){ return `<div class="pdtl on">1. <a href="https://payments.suyool.com/pay/g401_MD" target="_blank" style="color:var(--teal2)">Open Payment Link ↗</a><br>2. "Pay online with your card"<br>3. From: your name · Amount: <strong>$${total.toFixed(2)}</strong> · Message: empty<br>4. Enter card details and complete</div>`; }
-function cryptoInstrHtml(total){ return `<div class="pdtl on"><strong>USDT BEP20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'0xefbab9265bb3a22492e4a100c27791da385eeb37')">0xefbab9265bb3a22492e4a100c27791da385eeb37</span><br><br><strong>USDT TRC20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF')">TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF</span><br><br><strong>BTC:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x')">18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x</span><br><br><strong>Bybit UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'65577310')">65577310</span><br><strong>OKX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'847060953866125494')">847060953866125494</span><br><strong>BingX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'10276647')">10276647</span><br><br>(Tap any address/UID to copy)<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`; }
+function cryptoInstrHtml(total){ const ov=payOvHtml('crypto',total); if(ov!==null) return '<div class="pdtl on">'+ov+'</div>'; return `<div class="pdtl on"><strong>USDT BEP20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'0xefbab9265bb3a22492e4a100c27791da385eeb37')">0xefbab9265bb3a22492e4a100c27791da385eeb37</span><br><br><strong>USDT TRC20:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF')">TM8JhfHfaxNgBRs3benrTkWAz6Zprk9QmF</span><br><br><strong>BTC:</strong><br><span class="mono copyable" onclick="copyToClipboard(this,'18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x')">18rALgWKZZPMgGjVBCDBPgnnpdaj8rEQ2x</span><br><br><strong>Bybit UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'65577310')">65577310</span><br><strong>OKX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'847060953866125494')">847060953866125494</span><br><strong>BingX UID:</strong> <span class="mono copyable" onclick="copyToClipboard(this,'10276647')">10276647</span><br><br>(Tap any address/UID to copy)<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`; }
 function selMethod(id,total){
   selPay=id; selCountry=null; selApp=null;
   document.querySelectorAll('.pm').forEach(c=>c.classList.toggle('sel',c.dataset.id===id));
   const det=document.getElementById('pmDetail'), sub=document.getElementById('submitBtn');
+  if(payNeedsTexts(id)&&!payTextsFresh()){   // 💳 the latest details first (an edit in the admin panel), never stale ones
+    det.innerHTML='<div class="pdtl on">Loading the payment details…</div>'; sub.style.display='none';
+    openPmDetail(id==='crypto'?'₿ Cryptocurrency':id.startsWith('app:')?id.slice(4):id.startsWith('country:')?id.slice(8):'Payment Details');
+    fetchPayTexts().then(ok=>{
+      if(selPay!==id) return;
+      if(ok) selMethod(id,total);
+      else{ det.innerHTML='<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>'; sub.style.display='none'; }
+    });
+    return;
+  }
   if(id==='stars'){
     det.innerHTML=`<div class="pdtl on">⭐ You'll receive a Stars invoice after placing the order.</div>`;
     sub.textContent='Place Order → Pay with Stars ⭐'; sub.style.display='block';
@@ -5172,7 +5244,7 @@ function selMethod(id,total){
     sub.textContent="I've Paid ✅"; sub.style.display='block';
   }else if(id.startsWith('app:')){
     const appName=id.slice(4);
-    det.innerHTML=`<div class="pdtl on">${USA_APPS[appName]||''}<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`;
+    det.innerHTML=`<div class="pdtl on">${appInstr(appName)}<br><br>Amount: <strong>$${total.toFixed(2)}</strong></div>`;
     sub.textContent="I've Paid ✅"; sub.style.display='block';
   }
   const TITLES={postpaid:'📒 Pay later',stars:'⭐ Telegram Stars',credits:'🎁 My Credits',card:'💳 Visa/Mastercard',
@@ -6203,8 +6275,9 @@ function webCanOrder(){
 // ── the Pay screen: instructions, payer's name, receipt upload ──
 function webPayInstrHtml(method,total){
   if(method==='card') return cardInstrHtml(total);
+  if(payNeedsTexts(method)&&!payTextsFresh()) return '<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>';   // 💳 (webOpenPay fetched them); crypto too: never the built-in wallets when an edit may have replaced them
   if(method==='Cryptocurrency'||method==='crypto') return cryptoInstrHtml(total);
-  if(USA_APPS[method]) return '<div class="pdtl on">'+USA_APPS[method]+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
+  if(USA_APPS[method]) return '<div class="pdtl on">'+appInstr(method)+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
   if(FLAGS[method]) return '<div class="pdtl on">'+payInstr(method,total)+'</div>';
   return '<div class="pdtl on">Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
 }
@@ -6229,6 +6302,7 @@ async function webOpenPay(orderId){
   const d=await webApi('GET','order?order_id='+encodeURIComponent(orderId));
   if(!d.ok){ b.textContent=d.error||'Could not load the order.'; return; }
   const o=webPayOrder=d.order;
+  if(o.can_pay&&payNeedsTexts(o.payment_method)&&!payTextsFresh()) await fetchPayTexts();   // 💳 the latest payment details
   const local=(o.local_currency&&o.local_currency!=='USD')?' ('+o.local_amount.toLocaleString()+' '+o.local_currency+')':'';
   let h='<div class="card" style="margin-bottom:10px"><div id="wpItems" style="font-size:13px;line-height:1.6"></div>'
     +'<div class="sumrow" style="margin-top:6px"><div>Total</div><div class="r">$'+o.total.toFixed(2)+escHtml(local)+'</div></div></div>'
