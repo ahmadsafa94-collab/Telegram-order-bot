@@ -22830,7 +22830,9 @@ async def http_utd_problem(request):
     try:
         if request.method == "GET":
             return web.json_response(_utd_problem_options(user_id), headers=headers)
-        if _PREVIEW.get() is not None:   # 👁 a panel preview only looks (its middleware refuses POSTs before this)
+        if _PREVIEW.get() is not None or request.query.get("previewcw"):
+            # 👁 a panel preview only looks (its middleware refuses POSTs before this); an admin's Preview Shop as a
+            # coworker carries the admin's own token: never a report from it (review, 10 Dec 2026)
             raise _WebError(403, "Preview: view only. Nothing was changed.")
         if not _web_rate(f"webticket:try:{user_id}", 30, 3600):
             raise _WebError(429, _WEB_TOO_MANY)

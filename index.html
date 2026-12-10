@@ -2208,6 +2208,8 @@ if(typeof whUtdStart!=='function') window.whUtdStart=function(did){ whUtdForm((t
 // 🆘 the form's data: the website's /api/web/ticket?mode=utd, the Mini App's /api/utd_problem (the same server code)
 async function whApi(method,payload){
   if(WEB_MODE) return webApi(method,'ticket?mode=utd',payload);
+  // an admin's 👁 Preview Shop as a coworker: the token is the admin's own, so no list and no report (review, 10 Dec 2026)
+  if(PREVIEW_CW) return {ok:false,error:'Preview — view only.'};
   const reason=ordersUnavailableReason(); if(reason) return {ok:false,error:reason};
   try{
     const r=await fetch(withAuth('/api/utd_problem'),method==='GET'?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload||{})});
