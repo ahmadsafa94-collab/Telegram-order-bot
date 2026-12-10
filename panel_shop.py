@@ -58,7 +58,9 @@ def _bots_view(total: float) -> dict:
             continue
         pay.append(_bubble(f"{country} · {s.LOCAL_PAYMENT_METHOD_LABELS.get(country, '')}",
                            f"Amount to pay: {s.convert_for_country(total, country)}\n\n{how}"))
-    pay.append(_bubble("Cryptocurrency", f"Amount to pay: {s.CURRENCY}{total:.2f}\n\n{s.CRYPTO_INSTRUCTIONS}"))
+    for app in s.USA_APP_INSTRUCTIONS:   # the money apps (Revolut = the Europe text)
+        pay.append(_bubble(app, f"Amount to pay: {s.convert_for_country(total, 'USA')}\n\n{s.USA_APP_INSTRUCTIONS[app]}"))
+    pay.append(_bubble("Cryptocurrency", f"Amount to pay: {s.CURRENCY}{total:.2f}\n\n{s.crypto_instructions()}"))
     pay.append(_bubble("International methods", "\n".join("• " + m for m in s.INTERNATIONAL_PAYMENT_METHODS)))
     cat = s.public_catalog_data()
     chatbot = {
@@ -470,6 +472,152 @@ async def api_edit_history(request, sess):
             d = {}
         out.append({"id": r["id"], "at": r["at"], "event": r["event"], "text": _history_text(r["event"], d),
                     "revert": _revert_body(r["event"], d)})
+    return _j({"ok": True, "items": out})
+
+
+# --- 💳 Payments (owner, 10 Dec 2026: "Let me be able to edit payment methods from here") ------------------------------
+# Every payment detail a customer is told to pay to (bot.payment_spec(): each country's text and short name, the money
+# apps, the three wallets, the exchange UIDs, Palestine), read and written through bot.payment_value / payment_apply,
+# so the bot's checkout, the Mini App, the website, the support chatbot and the receipt check switch together, at once.
+# Each write: the switch `payedit` + a fresh check (SHOP_STEPUP_SECONDS) + idem + 30 a minute (_shop_action) + `expect` =
+# the value the page showed (else 409 changed with the value now), under the editor's lock; validation only in
+# bot.payment_value_clean. Audit shop_edit_payment {method, from_len, to_len, reset}. Unlike the editor's quiet note the
+# owner gets a NORMAL Telegram message for every change, with the new text and "↩️ Undo" (owner only, 24 hours, once).
+# Works while 🔒 Telegram admin is locked, like the editor (the panel is the trusted place; the Telegram Undo is then
+# refused by the lock's gate, the panel's Undo / History still work).
+
+PAY_EVENT = "shop_edit_payment"
+_PAY_USED_IN = {
+    "local": "The bot's checkout, the Mini App and the website (this method's details), and the support chatbot when it "
+             "takes an order in its chat.",
+    "label": "The support chatbot's list of methods (which payment options exist) and this panel. No account details.",
+    "apps": "The bot's checkout, the Mini App and the website, and the support chatbot when it takes an order.",
+    "crypto": "The bot's checkout, the Mini App and the website, the support chatbot, and the automatic receipt check "
+              "(a crypto receipt is approved automatically only when it pays one of the three wallets).",
+    "chat": "Only the support chatbot, when a customer pays from Palestine (not offered at the shop's checkout).",
+}
+
+
+def can_pay() -> bool:
+    return "payedit" in ap.shop_actions_on()
+
+
+def _pay_spec(key):
+    return next((x for x in S().payment_spec() if x["key"] == key), None)
+
+
+def _pay_item(x: dict) -> dict:
+    s = S()
+    key = x["key"]
+    item = {"key": key, "kind": x["kind"], "group": x["group"], "title": x["title"], "value": s.payment_value(key),
+            "default": x["default"], "edited": s.payment_is_edited(key), "used_in": _PAY_USED_IN.get(x["group"], "")}
+    country = key.partition(":")[2]
+    if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS:
+        item["receipt_ids"] = s.recipient_identifiers(country)
+    if key == "local:Europe":
+        item["also"] = "Also the Revolut money-app option (the same text)."
+    return item
+
+
+@route("shop/pay/list", "GET")
+async def api_pay_list(request, sess):
+    if not S()._web_rate(f"apanel:paylist:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    return _j({"ok": True, "can": {"edit": can_pay()}, "items": [_pay_item(x) for x in S().payment_spec()],
+               "limits": {"text": S().PAYMENT_TEXT_MAX, "label": S().PAYMENT_LABEL_MAX}})
+
+
+@route("shop/pay/check", "POST")
+async def api_pay_check(request, sess):
+    """Read only: is this value allowed, and what it looks like (the review sheet's after, the receipt names)."""
+    s = S()
+    if not s._web_rate(f"apanel:paycheck:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    data = await ap._body(request)
+    key = data.get("key")
+    value, error = s.payment_value_clean(key, data.get("value"))
+    if error:
+        return _j({"ok": False, "error": error}, 400)
+    x = _pay_spec(key)
+    after = x["default"] if value is None else value
+    out = {"ok": True, "value": after, "reset": value is None or value == x["default"]}
+    country = key.partition(":")[2]
+    if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS:
+        out["receipt_ids"] = (list(s._RECIPIENT_DEFAULTS[country]()) if out["reset"]
+                              else s.recipient_identifiers_for_text(country, after))
+    return _j(out)
+
+
+def _pay_note(request, key: str, res: dict) -> None:
+    """The owner's Telegram message for a payment change: NOT quiet, the new text and "↩️ Undo". Sent by a task marked as
+    his own (not an Inbox item)."""
+    bot = ap._bot(request)
+    admin = ap._admin_id()
+    if bot is None or not admin:
+        return
+    text, markup = S().payment_change_message(key, res["to"], res["new"] is not None, res["history_id"])
+
+    async def run():
+        ap.mark_from_owner(True)
+        try:
+            await bot.send_message(chat_id=admin, text=text, reply_markup=markup)
+        except Exception as e:
+            logger.warning("panel: payment change message not sent (%s)", type(e).__name__)
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
+@route("shop/pay/edit", "POST")
+async def api_pay_edit(request, sess):
+    """{key, value (text | null = back to the default), expect (the value the page showed), idem}."""
+    data, replay = await ap._shop_action(request, sess, "payedit", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    key = data.get("key")
+    value, error = s.payment_value_clean(key, data.get("value"))
+    if error:
+        _bad(data, error)
+    expect = data.get("expect")
+    if not isinstance(expect, str) or len(expect) > 20000:
+        _bad(data, "Invalid request.")
+    async with _EDIT_LOCK:
+        res = s.payment_apply(key, value, expect, "panel")
+    if res["status"] == "changed":
+        return _changed(data, None, {"key": key, "value": res["now"]})
+    if res["status"] == "same":
+        _bad(data, "That's what customers are shown already.")
+    title = s.payment_title(key)
+    audit(PAY_EVENT, request, sess, {"method": key, "from_len": len(res["from"]), "to_len": len(res["to"]),
+                                     "reset": res["new"] is None})
+    _pay_note(request, key, res)
+    undo = {"route": "shop/pay/edit", "body": {"key": key, "value": res["old"], "expect": res["to"]}}
+    return _ok(data, {"item": _pay_item(_pay_spec(key)), "undo": undo,
+                      "note": f"{title}: {'back to the default' if res['new'] is None else 'saved'}. Customers are shown "
+                              "it from now on."})
+
+
+@route("shop/pay/history", "GET")
+async def api_pay_history(request, sess):
+    s = S()
+    out = []
+    for r in s.payment_history(50):
+        x = _pay_spec(r["key"])
+        if x is None:
+            continue
+        before = x["default"] if r["old"] is None else r["old"]
+        after = x["default"] if r["new"] is None else r["new"]
+        now = s.payment_value(r["key"])
+        revert = None
+        if can_pay() and now != before:
+            revert = {"route": "shop/pay/edit", "body": {"key": r["key"], "value": r["old"], "expect": now}}
+        out.append({"id": r["id"], "at": r["at"], "key": r["key"], "title": x["title"], "source": r["source"],
+                    "before": before, "after": after, "to_default": r["new"] is None, "undone": bool(r["undone_at"]),
+                    "revert": revert})
     return _j({"ok": True, "items": out})
 
 
@@ -1211,7 +1359,8 @@ def sample_merge(path: str, data, orders: list, flavour: str = "app"):
 # --- S4: what a pv_ token may do: GETs on this list, answered with passwords, serials and codes hidden ------------
 PREVIEW_READS = {
     "both": frozenset(("/api/my_orders", "/api/my_order_detail", "/api/my_purchase_history", "/api/my_prices",
-                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements", "/api/imd_help")),
+                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements", "/api/imd_help",
+                       "/api/payment_texts")),   # 💳 the edited payment details (public)
     # a coworker's preview runs as the admin id with the coworker set: the routes that would let the admin id read any
     # customer's unit or delivery are not on its list
     "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/utd_problem", "/api/web/orders", "/api/web/order",
@@ -1240,7 +1389,7 @@ def preview_reads(mode: str) -> frozenset:
 # 🧪 What a test customer's page gets on each route of the list: a new customer's empty answers (the shapes the real
 # handlers give), then sample_merge. /api/promo and /api/imd_search name nobody (the running promo, iMD's public
 # resource search): those two go to their handler without uid / tok and without bot._PREVIEW.
-_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search", "/api/imd_help"))
+_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search", "/api/imd_help", "/api/payment_texts"))
 
 
 def _test_empty(path: str, flavour: str):
@@ -1389,7 +1538,7 @@ def preview_middleware():
 def can() -> dict:
     """What the Shop tab may do now (the switches in ADMIN_PANEL_ACTIONS)."""
     on = ap.shop_actions_on()
-    return {"edit": "shopedit" in on, "preview": "preview" in on}
+    return {"edit": "shopedit" in on, "preview": "preview" in on}   # 💳 Payments: shop/pay/list's own can
 
 
 def install(api_app) -> None:
