@@ -18623,15 +18623,20 @@ def _utd_problem_open(user_id: int, delivery_id=None, username: str = "") -> boo
                for did, user in rows)
 
 
+def _utd_problem_options(user_id: int) -> dict:
+    """The 🆘 form's list: the customer's UpToDate subscriptions (an open report marked), and whether this is a Telegram
+    customer (they are told in Telegram)."""
+    subs = [{"delivery_id": s["delivery_id"], "order_id": s["order_id"], "item_id": s["item_id"], "title": s["title"],
+             "date": s["date"], "username": s["username"], "open": _utd_problem_open(user_id, s["delivery_id"], s["username"])}
+            for s in _utd_problem_subs(user_id)]
+    return {"ok": True, "subscriptions": subs, "telegram": not is_web_user(user_id)}
+
+
 async def web_utd_problem_options(request):
     """GET /api/web/ticket?mode=utd: the form's "bought on this website" list (the customer's UpToDate subscriptions,
     an open report marked), and whether this is a Telegram login (they are told in Telegram)."""
     account = _web_verified_account(request)
-    user_id = account["user_id"]
-    subs = [{"delivery_id": s["delivery_id"], "order_id": s["order_id"], "item_id": s["item_id"], "title": s["title"],
-             "date": s["date"], "username": s["username"], "open": _utd_problem_open(user_id, s["delivery_id"], s["username"])}
-            for s in _utd_problem_subs(user_id)]
-    return _web_reply(request, {"ok": True, "subscriptions": subs, "telegram": not is_web_user(user_id)})
+    return _web_reply(request, _utd_problem_options(account["user_id"]))
 
 
 _UTD_PROBLEM_USER_RE = re.compile(r"[^\s<>\x00-\x1f\x7f]{3,100}")
@@ -18644,12 +18649,23 @@ async def web_utd_problem(request):
     handed to @Utdreg_bot and never stored, logged, emailed or shown here). Then {note?, photo}: the screenshot is
     required (one photo, the ticket screenshot's checks and limits); the ticket limits (6 an hour); one open report per
     subscription. Handed to @Utdreg_bot in the background; the customer gets the same confirmation either way."""
-    import base64 as _b64
     account = _web_verified_account(request)
     user_id = account["user_id"]
     if not _web_rate(f"webticket:try:{user_id}", 30, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
     data = await _web_body(request, limit=RECEIPT_MAX_BYTES * 4 // 3 + 64 * 1024)
+    return _web_reply(request, await _utd_problem_submit(request.app["application"], user_id, data, via="web"))
+
+
+UTD_PROBLEM_VIA_LABEL = {"web": "🌐 website", "tg_shop": "🛒 Telegram Shop"}
+
+
+async def _utd_problem_submit(application, user_id: int, data: dict, via: str = "web") -> dict:
+    """A 🆘 report of this customer (the website's form, or the same form in the Telegram Mini App's Support tab: via
+    "tg_shop", owner 10 Dec 2026): checked, made into a ticket and handed to @Utdreg_bot in the background. Raises
+    _WebError for anything the customer must fix."""
+    import base64 as _b64
+    account = {"user_id": user_id}
     source = data.get("source")
     sub, typed, typed_pass, match = None, "", "", None
     if source == "web":
@@ -18698,7 +18714,8 @@ async def web_utd_problem(request):
             tg_name = got[0] if got else None
         utd_user = sub["username"] if sub else typed
         # what the customer sees in My tickets: never the password, never a matched delivery's details
-        label = sub["title"] if sub else f"UpToDate ({typed}) · bought in Telegram"
+        label = sub["title"] if sub else (f"UpToDate ({typed}) · bought elsewhere" if via == "tg_shop"
+                                          else f"UpToDate ({typed}) · bought in Telegram")
         ticket_id = db_create_ticket(user_id, tg_name, UTD_PROBLEM_CATEGORY,
                                      subscription_item_id=sub["item_id"] if sub else None, subscription_label=label)
         conn = sqlite3.connect(DB_PATH)
@@ -18710,13 +18727,14 @@ async def web_utd_problem(request):
         _UTD_PROBLEM_BUSY.discard(user_id)
     # the match and the 🗑 lookup (a scan of deliveries) run in the background hand-over, not in the request
     report = {"ticket_id": ticket_id, "user_id": user_id, "source": source, "sub": sub, "typed": typed,
-              "typed_pass": typed_pass, "utd_user": utd_user, "tg_name": tg_name, "note": note}
-    logger.info("web: 🆘 UpToDate problem ticket #%s (%s) opened on the website", ticket_id,
-                f"delivery #{sub['delivery_id']}" if sub else "bought in Telegram")
-    request.app["application"].create_task(_utd_problem_handoff(request.app["application"], ticket_id, report, photo))
+              "typed_pass": typed_pass, "utd_user": utd_user, "tg_name": tg_name, "note": note, "via": via}
+    logger.info("web: 🆘 UpToDate problem ticket #%s (%s) opened %s", ticket_id,
+                f"delivery #{sub['delivery_id']}" if sub else ("bought elsewhere" if via == "tg_shop" else "bought in Telegram"),
+                "in the Telegram Shop" if via == "tg_shop" else "on the website")
+    application.create_task(_utd_problem_handoff(application, ticket_id, report, photo))
     told = "in Telegram" if not is_web_user(user_id) else "here and by email"
-    return _web_reply(request, {"ok": True, "ticket_id": ticket_id,
-                                "text": f"Thanks — our admins will review it and you will be notified {told}."})
+    return {"ok": True, "ticket_id": ticket_id,
+            "text": f"Thanks — our admins will review it and you will be notified {told}."}
 
 
 def _utd_problem_payload(r: dict, photo: bytes) -> dict:
@@ -18733,7 +18751,10 @@ def _utd_problem_payload(r: dict, photo: bytes) -> dict:
             "item_name": ref.get("title") or "", "utd_username": utd_user,
             # bought here: the password we delivered; bought in Telegram: only one the customer changed themselves
             "utd_password": sub["password"] if sub else "", "changed_password": r["typed_pass"] if not sub else "",
-            "customer_label": customer_label(user_id, r["tg_name"]), "telegram": not is_web_user(user_id),
+            # where the report was made (owner, 10 Dec 2026): the Telegram Shop's reports say so in the label
+            "customer_label": customer_label(user_id, r["tg_name"])
+            + (" · " + UTD_PROBLEM_VIA_LABEL["tg_shop"] if r.get("via") == "tg_shop" else ""),
+            "via": r.get("via") or "web", "telegram": not is_web_user(user_id),
             "no_subscription": sub is None and match is None,
             "match": None if sub or not match else {
                 "mine": match["user_id"] == user_id, "deleted": match["deleted"], "order_id": match["order_id"],
@@ -18789,11 +18810,12 @@ async def _utd_problem_handoff(application, ticket_id: int, report: dict, photo:
     oid, user_id = payload.get("order_id"), payload.get("user_id")
     if payload.get("source") == "telegram":
         oid = None   # a typed username: the matched order is said below, never as this customer's
-    where = (f" · 🌐 website, order #{oid}" if oid else " · 🌐 website") + \
+    via = UTD_PROBLEM_VIA_LABEL.get(report.get("via") or "web", UTD_PROBLEM_VIA_LABEL["web"])
+    where = (f" · {via}, order #{oid}" if oid else f" · {via}") + \
         (f" · 🆘 UpToDate not working: {payload.get('utd_username')}" if payload.get("utd_username") else "") + \
         f" · ⚠️ @Utdreg_bot didn't take it ({str(why)[:120]})"
     if payload.get("source") == "telegram":   # the typed password is never put here (chat_log keeps admin messages)
-        where += " · bought in Telegram" + (" (the customer typed a changed password: ask them for it)"
+        where += (" · bought elsewhere" if report.get("via") == "tg_shop" else " · bought in Telegram") + (" (the customer typed a changed password: ask them for it)"
                                             if payload.get("changed_password") else "")
         where += "\n" + _utd_problem_verify_line(payload)
     try:
@@ -22259,6 +22281,36 @@ async def http_clear_unpaid(request):
     return web.json_response({"ok": True, "count": db_cancel_unpaid_orders(user_id)}, headers=headers)
 
 
+async def http_utd_problem(request):
+    """The Mini App's Support → 🆘 "My UpToDate is not working" (owner, 10 Dec 2026: the website's Help options in the
+    Telegram Shop too): GET = the form's list (_utd_problem_options), POST = the report (_utd_problem_submit, via
+    "tg_shop"): the website's own checks, limits, ticket and @Utdreg_bot hand-over, bound to the Mini App's token."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    user_id = _verify_request_user(request)
+    if not user_id:
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    try:
+        if request.method == "GET":
+            return web.json_response(_utd_problem_options(user_id), headers=headers)
+        if _PREVIEW.get() is not None:   # 👁 a panel preview only looks (its middleware refuses POSTs before this)
+            raise _WebError(403, "Preview: view only. Nothing was changed.")
+        if not _web_rate(f"webticket:try:{user_id}", 30, 3600):
+            raise _WebError(429, _WEB_TOO_MANY)
+        data = await _web_body(request, limit=RECEIPT_MAX_BYTES * 4 // 3 + 64 * 1024)
+        body = await _utd_problem_submit(request.app["application"], user_id, data, via="tg_shop")
+    except _WebError as e:
+        return web.json_response({"ok": False, "error": e.message}, status=e.status, headers=headers)
+    return web.json_response(body, headers=headers)
+
+
+async def http_imd_help(request):
+    """GET (no login, nothing personal): the links of Support → 🔑 "I can't log in to iMD" (the website gets them in its
+    config, _web_imd_help; the Mini App asks here)."""
+    from aiohttp import web
+    return web.json_response({"ok": True, "imd_help": _web_imd_help()}, headers=_imd_search_cors_headers())
+
+
 # ── Admin Shop: Delivered Subscriptions and Pending Orders tabs ─────────
 ADMIN_PAGE = 40
 
@@ -25711,6 +25763,12 @@ def build_api_app(application):
     api_app.router.add_options("/api/bot_action", http_set_coworker_price_options)
     api_app.router.add_post("/api/clear_unpaid", http_clear_unpaid)
     api_app.router.add_options("/api/clear_unpaid", http_set_coworker_price_options)
+    # Support → 🆘 My UpToDate is not working / 🔑 I can't log in to iMD in the Mini App (owner, 10 Dec 2026)
+    api_app.router.add_get("/api/utd_problem", http_utd_problem)
+    api_app.router.add_post("/api/utd_problem", http_utd_problem)
+    api_app.router.add_options("/api/utd_problem", http_set_coworker_price_options)
+    api_app.router.add_get("/api/imd_help", http_imd_help)
+    api_app.router.add_options("/api/imd_help", http_imd_search_options)
     api_app.router.add_get("/api/admin_delivered", http_admin_delivered)
     api_app.router.add_post("/api/admin_imd_serial", http_admin_imd_serial)
     api_app.router.add_options("/api/admin_imd_serial", http_set_coworker_price_options)

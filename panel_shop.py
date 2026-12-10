@@ -1211,10 +1211,10 @@ def sample_merge(path: str, data, orders: list, flavour: str = "app"):
 # --- S4: what a pv_ token may do: GETs on this list, answered with passwords, serials and codes hidden ------------
 PREVIEW_READS = {
     "both": frozenset(("/api/my_orders", "/api/my_order_detail", "/api/my_purchase_history", "/api/my_prices",
-                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements")),
+                       "/api/promo", "/api/my_tickets", "/api/imd_search", "/api/announcements", "/api/imd_help")),
     # a coworker's preview runs as the admin id with the coworker set: the routes that would let the admin id read any
     # customer's unit or delivery are not on its list
-    "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/web/orders", "/api/web/order",
+    "customer": frozenset(("/api/delivery", "/api/unit_details", "/api/utd_problem", "/api/web/orders", "/api/web/order",
                            "/api/web/delivery", "/api/web/inbox", "/api/web/pulse")),
 }
 _BLANK_KEYS = frozenset(("username", "web_username"))   # review L3: the delivery card's login names
@@ -1240,7 +1240,7 @@ def preview_reads(mode: str) -> frozenset:
 # 🧪 What a test customer's page gets on each route of the list: a new customer's empty answers (the shapes the real
 # handlers give), then sample_merge. /api/promo and /api/imd_search name nobody (the running promo, iMD's public
 # resource search): those two go to their handler without uid / tok and without bot._PREVIEW.
-_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search"))
+_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search", "/api/imd_help"))
 
 
 def _test_empty(path: str, flavour: str):
@@ -1257,6 +1257,7 @@ def _test_empty(path: str, flavour: str):
         "/api/announcements": (200, {"ok": True, "items": [], "unseen": 0}),
         "/api/delivery": (404, {"error": "Not found"}),
         "/api/unit_details": (404, {"ok": False, "error": "Not found"}),
+        "/api/utd_problem": (200, {"ok": True, "subscriptions": [], "telegram": True}),
         "/api/web/orders": (200, {"ok": True, "orders": [], "need_details": [], "delivered": [], "unread": 0}),
         "/api/web/order": (404, {"ok": False, "error": "Order not found."}),
         "/api/web/delivery": (404, {"ok": False, "error": "Not found."}),
