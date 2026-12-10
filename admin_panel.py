@@ -58,8 +58,13 @@ TRUST_COOKIE = "__Host-ma_trust"      # a trusted device (owner, 9 Dec 2026): pa
 TRUST_SECONDS = 30 * 86400            # a trust lasts 30 days from its last use (sliding) ...
 TRUST_MAX_SECONDS = 180 * 86400       # ... but never more than 180 days from when it was made
 TRUST_MAX_DEVICES = 5                 # the oldest trusted device is dropped when a sixth is added
-TRUSTED_IDLE_SECONDS = 7 * 86400      # a session on a trusted device: 7 days idle ...
-TRUSTED_ABSOLUTE_SECONDS = 30 * 86400  # ... 30 days absolute (others keep IDLE_SECONDS / ABSOLUTE_SECONDS)
+# owner, 10 Dec 2026 ("stay logged in … without Telegram or the code every time"; branch trusted-device-2): a session
+# on a trusted device lasts as long as its trust: 30 days idle (= the trust's own sliding end), capped at the trust's
+# created_at + TRUST_MAX_SECONDS; and a live trust cookie signs straight in (factor trusted_device)
+TRUSTED_IDLE_SECONDS = 30 * 86400     # a session on a trusted device: 30 days idle ...
+TRUSTED_ABSOLUTE_SECONDS = TRUST_MAX_SECONDS   # ... at most until its trust's 180-day cap (others: IDLE/ABSOLUTE_SECONDS)
+TRUST_NOTE_SECONDS = 86400            # the "new sign-in (trusted device)" note: at most once a day per device (automatic)
+_TRUSTABLE_FACTORS = ("passkey", "passkey_trusted", "authenticator", "trusted_device")   # never a recovery / set-up code
 IDLE_SECONDS = 30 * 60
 ABSOLUTE_SECONDS = 12 * 3600
 TG_STAGE_SECONDS = 10 * 60          # Telegram done, second factor pending
@@ -206,7 +211,8 @@ CREATE TABLE IF NOT EXISTS admin_trusted_devices (
     last_used REAL,
     expires_at REAL NOT NULL,         -- slides to last use + 30 days, capped at created_at + 180 days
     revoked_at REAL,
-    revoked_why TEXT
+    revoked_why TEXT,
+    noted_at REAL                     -- the owner's last "new sign-in (trusted device)" note (≤ 1 a day, automatic)
 );
 CREATE TABLE IF NOT EXISTS admin_passkeys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -380,6 +386,7 @@ def _db():
                                  ("admin_sessions", "trust_id", "INTEGER"),
                                  ("admin_sessions", "full_at", "REAL"),
                                  ("admin_sessions", "stepup_method", "TEXT"),
+                                 ("admin_trusted_devices", "noted_at", "REAL"),
                                  ("panel_inbox", "cb", "TEXT"),   # cb: the Telegram buttons' callback data (phase 1c)
                                  ("panel_previews", "sample_json", "TEXT")):   # 🧪 the preview's sample orders
             if col not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
@@ -836,10 +843,12 @@ def _drop_cookie(resp, name: str = COOKIE) -> None:
                     samesite="Lax" if name == OAUTH_COOKIE else "Strict")
 
 
-# --- trusted devices (owner, 9 Dec 2026) ------------------------------------------------------------------------------
-# A device the owner trusted (with a fresh PASSKEY check) carries __Host-ma_trust (30 days, sliding, ≤ 180 days). On it
-# the login page offers "Sign in with passkey" alone (no Telegram, never the authenticator or a recovery code), and its
-# sessions last 7 days idle / 30 days. Only the cookie's SHA-256 is stored; bound to the User-Agent like a session.
+# --- trusted devices (owner, 9 Dec 2026; widened 10 Dec 2026, branch trusted-device-2) --------------------------------
+# A device the owner trusted (with a fresh passkey OR authenticator check, never a recovery code) carries __Host-ma_trust
+# (30 days, sliding, ≤ 180 days). Opening the panel there signs straight in (login/trusted: no Telegram, no code, no
+# passkey; factor trusted_device, no fresh check, so every write that needs one still asks for the passkey or the
+# authenticator); "Sign in with passkey" alone still works too. Its sessions last as long as the trust (30 days idle,
+# ≤ the trust's 180-day cap). Only the cookie's SHA-256 is stored; bound to the OS + browser family.
 
 def _trust_hash(raw: str) -> str:
     return _hash(raw, "trust:")
@@ -883,8 +892,10 @@ def _trusted_list(current_id: int = None) -> list:
     return [{**r, "current": r["id"] == current_id} for r in rows]
 
 
-def _passkey_factor(sess: dict) -> bool:
-    return (sess.get("factor") or "") in ("passkey", "passkey_trusted")
+def _trustable_factor(sess: dict) -> bool:
+    """A sign-in that may run on (or make) a trusted device: a passkey or authenticator one, or the device's own
+    automatic sign-in; never a recovery-code or set-up-code one (owner, 10 Dec 2026: the authenticator counts too)."""
+    return (sess.get("factor") or "") in _TRUSTABLE_FACTORS
 
 
 def _trust_slide(trust: dict, now: float = None) -> float:
@@ -897,10 +908,10 @@ def _trust_slide(trust: dict, now: float = None) -> float:
 
 
 def _trust_attach(sess: dict, trust: dict) -> None:
-    """The session runs on a trusted device: the longer limits (TRUSTED_*), counted from when it became full."""
-    if not _passkey_factor(sess):   # the long limits only for a session that signed in with a passkey
+    """The session runs on a trusted device: it lasts as long as the trust (30 days idle, ≤ the trust's 180-day cap)."""
+    if not _trustable_factor(sess):   # the long limits only for a passkey / authenticator sign-in
         return
-    exp = (sess.get("full_at") or sess.get("created_at") or time.time()) + TRUSTED_ABSOLUTE_SECONDS
+    exp = trust["created_at"] + TRUST_MAX_SECONDS
     _x("UPDATE admin_sessions SET trust_id = ?, expires_at = ? WHERE id = ?", (trust["id"], exp, sess["id"]))
     sess.update(trust_id=trust["id"], expires_at=exp, trusted=True)
 
@@ -941,7 +952,7 @@ def _session(request):
     # a session on a trusted device (its trust still live, and this browser still carrying it) gets the longer limits;
     # once the trust is gone it falls back to the normal ones (30 min idle, 12 h from when it became full)
     trust = _trust(request) if row["stage"] == "full" and row.get("trust_id") else None
-    trusted = trust is not None and trust["id"] == row["trust_id"] and _passkey_factor(row)
+    trusted = trust is not None and trust["id"] == row["trust_id"] and _trustable_factor(row)
     limit = row["expires_at"]
     if row.get("trust_id") and not trusted:
         limit = min(limit, (row.get("full_at") or row["created_at"]) + ABSOLUTE_SECONDS)
@@ -950,6 +961,8 @@ def _session(request):
         why = "not the admin"
     elif now >= limit:
         why = "expired"
+    elif row["factor"] == "trusted_device" and not trusted and not row.get("stepup_at"):
+        why = "trust ended"   # an automatic sign-in that never proved a factor lives only as long as its trust
     elif row["stage"] == "full" and now - row["last_seen"] > (TRUSTED_IDLE_SECONDS if trusted else IDLE_SECONDS):
         why = "idle"
     elif not hmac.compare_digest(row["ua_hash"] or "", _ua_hash(request)):
@@ -1335,9 +1348,11 @@ async def api_state(request, _):
     sess = _session(request)
     cfg = _tg_cfg()
     if sess is None:
-        trusted = _trust(request) is not None and bool(_factors()["passkeys"])
+        here = _trust(request) is not None
+        trusted = here and bool(_factors()["passkeys"])
+        # auto_login (owner, 10 Dec 2026): a live trusted device signs straight in (the page POSTs login/trusted)
         return _j({"ok": True, "stage": "login", "telegram": bool(cfg["client_id"] and cfg["secret"]),
-                   "trusted_device": trusted})
+                   "trusted_device": trusted, "auto_login": here and _has_factor()})
     out = {"ok": True, "csrf": _csrf(sess["raw"]), "device": sess["device"]}
     if sess.get("grace"):
         f = _factors()
@@ -1416,31 +1431,60 @@ async def api_login_passkey_verify(request, _):
     if again is None or again["id"] != trust["id"]:
         audit("trusted_login_refused", request, None, {"why": "trust ended during sign-in"}, "refused")
         raise PanelError(403, "This device isn't trusted any more. Log in with Telegram.", "not_trusted")
+    return _trusted_sign_in(request, trust, "passkey_trusted")
+
+
+def _trusted_sign_in(request, trust: dict, factor: str):
+    """A full session on a live trusted device, at once (no Telegram step). factor passkey_trusted: a passkey was just
+    checked (a fresh check, the note every time); trusted_device (owner, 10 Dec 2026): the trust cookie alone, no fresh
+    check (writes still ask for one), the owner's note at most once a day per device (always the device's first)."""
     now = time.time()
     old = request.cookies.get(COOKIE, "")   # an earlier sign-in step in this browser ends here
     if isinstance(old, str) and _TOKEN_RE.fullmatch(old):
         _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'replaced' WHERE token_hash = ? AND revoked_at IS NULL",
            (now, _hash(old)))
-    raw = _new_session(request, _admin_id(), "full", TRUSTED_ABSOLUTE_SECONDS, factor="passkey_trusted")
+    cap = trust["created_at"] + TRUST_MAX_SECONDS   # the session lasts as long as the trust, never past its cap
+    raw = _new_session(request, _admin_id(), "full", cap - now, factor=factor)
     sess = _q("SELECT * FROM admin_sessions WHERE token_hash = ?", (_hash(raw),), one=True)
-    _x("UPDATE admin_sessions SET full_at = ?, stepup_at = ?, stepup_method = 'passkey', trust_id = ? WHERE id = ?",
-       (now, now, trust["id"], sess["id"]))
+    passkey = factor == "passkey_trusted"
+    _x("UPDATE admin_sessions SET full_at = ?, stepup_at = ?, stepup_method = ?, trust_id = ? WHERE id = ?",
+       (now, now if passkey else None, "passkey" if passkey else None, trust["id"], sess["id"]))
     expires = _trust_slide(trust, now)   # sliding, capped at 180 days
-    _x("UPDATE admin_trusted_devices SET last_used = ? WHERE id = ?", (now, trust["id"]))
-    audit("login_ok", request, sess, {"factor": "passkey_trusted", "trust": trust["id"]})
-    _tell_owner(request, f"🔐 Admin panel: new sign-in (passkey, trusted device) · "
-                         f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}.\nNot "
-                         "you? Tap below (it also removes this trusted device), then switch on 🔒 Lock Telegram admin "
-                         "from the panel.", notme_session=sess["id"], notme_seconds=TRUSTED_ABSOLUTE_SECONDS)
+    note = passkey or not trust.get("noted_at") or now - trust["noted_at"] >= TRUST_NOTE_SECONDS
+    _x("UPDATE admin_trusted_devices SET last_used = ?" + (", noted_at = ?" if note else "") + " WHERE id = ?",
+       (now, now, trust["id"]) if note else (now, trust["id"]))
+    audit("login_ok", request, sess, {"factor": factor, "trust": trust["id"], "noted": bool(note)})
+    if note:
+        _tell_owner(request, f"🔐 Admin panel: new sign-in ({'passkey, ' if passkey else ''}trusted device) · "
+                             f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}."
+                             + ("" if passkey else " (Automatic sign-ins on this device: at most one note a day.)")
+                             + "\nNot you? Tap below (it also removes this trusted device), then switch on 🔒 Lock "
+                               "Telegram admin from the panel.", notme_session=sess["id"], notme_seconds=cap - now)
     S._web_rate_cleanup()
     try:
         _prune()
     except Exception:
         logger.exception("panel: prune failed")
     resp = _j({"ok": True, "stage": "ready", "csrf": _csrf(raw)})
-    _set_cookie(resp, raw, TRUSTED_ABSOLUTE_SECONDS)
+    _set_cookie(resp, raw, cap - now)
     _set_trust_cookie(resp, trust["raw"], expires - now)
     return resp
+
+
+@route("login/trusted", "POST", ())
+async def api_login_trusted(request, _):
+    """Sign straight in on a trusted device (owner, 10 Dec 2026): a live __Host-ma_trust cookie (not revoked, not
+    expired, same OS + browser family, ADMIN_CHAT_ID unchanged) and at least one way in still enrolled → a full session,
+    no Telegram, no code. 20 an hour per trusted device (others on the address can't use it up)."""
+    trust = _trust(request)
+    if trust is None or not _has_factor():
+        if request.cookies.get(TRUST_COOKIE):
+            audit("trusted_login_refused", request, None, {"why": "no trusted device", "via": "auto"}, "refused")
+        raise PanelError(403, "This device isn't trusted. Log in with Telegram.", "not_trusted")
+    if not S._web_rate(f"apanel:tauto:{trust['id']}", 20, 3600):
+        audit("login_rate_limited", request, None, {"path": "trusted_auto", "trust": trust["id"]}, "refused")
+        raise PanelError(429, "Too many sign-in attempts. Try again later.", "busy")
+    return _trusted_sign_in(request, trust, "trusted_device")
 
 
 def _back(fragment: str = ""):
@@ -1522,13 +1566,14 @@ def _promote(request, sess, factor: str, extra: dict = None):
     _tell_owner(request, f"🔐 Admin panel: new sign-in ({factor}) · {_device(request.headers.get('User-Agent', ''))} · "
                          f"{_when()} · network {_ip(request)}.\nNot you? Tap below, then switch on 🔒 Lock Telegram "
                          "admin from the panel.", notme_session=sess["id"],
-                notme_seconds=TRUSTED_ABSOLUTE_SECONDS if sess.get("trusted") else None)
+                notme_seconds=max(0, sess["expires_at"] - time.time()) if sess.get("trusted") else None)
     S._web_rate_cleanup()
     try:
         _prune()
     except Exception:
         logger.exception("panel: prune failed")
-    offer = factor == "passkey" and trust is None   # the one-time "Trust this device?" after a passkey sign-in
+    # the one-time "Trust this device?" after a passkey or (owner, 10 Dec 2026) authenticator sign-in; never a recovery code
+    offer = factor in ("passkey", "authenticator") and trust is None
     resp = _j({"ok": True, "stage": "ready", "csrf": _csrf(raw), "offer_trust": offer, **(extra or {})})
     _set_cookie(resp, raw, _session_cookie_age(sess))
     return resp
@@ -1763,7 +1808,7 @@ async def api_passkey_remove(request, sess):
         raise PanelError(409, "That's your only way in: add another passkey or the authenticator first.", "last")
     _x("DELETE FROM admin_passkeys WHERE id = ?", (pid,))
     audit("passkey_removed", request, sess, {"id": pid})
-    t = _trust_revoke("passkey removed")   # a trusted device signs in with a passkey: every trust goes with one
+    t = _trust_revoke("passkey removed")   # removing a way in ends every trusted device (they sign in on their own)
     if t:
         audit("trust_removed", request, sess, {"all": True, "devices": t, "why": "passkey removed"})
     resp = _j({"ok": True, **_factors()})
@@ -1781,7 +1826,16 @@ async def api_totp_remove(request, sess):
         raise PanelError(409, "That's your only way in: add a passkey first.", "last")
     _x("DELETE FROM admin_totp WHERE id = 1")
     audit("authenticator_removed", request, sess)
-    return _j({"ok": True, **_factors()})
+    # owner, 10 Dec 2026: a device can now be trusted with the authenticator, so removing it ends every trust too
+    t = _trust_revoke("authenticator removed")
+    if t:
+        audit("trust_removed", request, sess, {"all": True, "devices": t, "why": "authenticator removed"})
+    resp = _j({"ok": True, **_factors()})
+    if t:
+        _drop_cookie(resp, TRUST_COOKIE)
+        if sess.get("trusted"):
+            _set_cookie(resp, sess["raw"])
+    return resp
 
 
 @route("enroll/finish", "POST", ("enroll",))
@@ -1857,12 +1911,15 @@ async def api_sessions_revoke(request, sess):
 
 @route("trust/add", "POST")
 async def api_trust_add(request, sess):
-    """Trust this device: needs a passkey check in the last STEPUP_SECONDS (an authenticator or recovery code isn't
-    enough). Sets __Host-ma_trust (30 days); at most TRUST_MAX_DEVICES, the oldest dropped."""
-    if sess.get("stepup_method") != "passkey" or time.time() - (sess["stepup_at"] or 0) > STEPUP_SECONDS:
-        raise PanelError(403, "Confirm it's you with your passkey first.", "stepup_passkey")
-    if not _factors()["passkeys"]:
-        raise PanelError(409, "Add a passkey first: a trusted device signs in with a passkey.", "no_passkey")
+    """Trust this device: needs a passkey or (owner, 10 Dec 2026) authenticator check in the last STEPUP_SECONDS, in a
+    sign-in that used one of them (never a recovery-code / set-up-code sign-in: that is the lost-phone path). Sets
+    __Host-ma_trust (30 days, sliding, ≤ 180); at most TRUST_MAX_DEVICES, the oldest dropped."""
+    if not _trustable_factor(sess):
+        raise PanelError(403, "A sign-in with a recovery or set-up code can't trust a device. Sign in again with "
+                              "your passkey or authenticator.", "untrustable")
+    if sess.get("stepup_method") not in ("passkey", "authenticator") or \
+            time.time() - (sess["stepup_at"] or 0) > STEPUP_SECONDS:
+        raise PanelError(403, "Confirm it's you first.", "stepup")
     data = await _body(request)
     label = re.sub(r"[\x00-\x1f\x7f<>]", "", str(data.get("label") or "")).strip()[:40] \
         or _device(request.headers.get("User-Agent", ""))
@@ -1886,8 +1943,8 @@ async def api_trust_add(request, sess):
     _trust_attach(sess, trust)
     audit("device_trusted", request, sess, {"label": label, "trust": trust["id"], "dropped": len(dropped)})
     _tell_owner(request, f"🔐 Admin panel: a device is now trusted ({label}) · "
-                         f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}. It can "
-                         "sign in with a passkey alone for 30 days.", notme_session=sess["id"],
+                         f"{_device(request.headers.get('User-Agent', ''))} · {_when()} · network {_ip(request)}. It stays "
+                         "signed in (up to 6 months) until you remove it in Security.", notme_session=sess["id"],
                 notme_seconds=TRUSTED_ABSOLUTE_SECONDS)
     resp = _j({"ok": True, "trusted": _trusted_list(trust["id"])})
     _set_trust_cookie(resp, raw, TRUST_SECONDS)
@@ -1913,6 +1970,26 @@ async def api_trust_remove(request, sess):
         sess["trusted"] = False
         _drop_cookie(resp, TRUST_COOKIE)
         _set_cookie(resp, sess["raw"])   # a browser-session cookie again
+    return resp
+
+
+@route("trust/forget", "POST")
+async def api_trust_forget(request, sess):
+    """Sign out and forget this device (owner, 10 Dec 2026): ends the trust this browser carries and every session on
+    it (this one included), and drops both cookies. No fresh check: it only takes access away."""
+    here = _trust(request)
+    tid = here["id"] if here else sess.get("trust_id")
+    n = 0
+    if tid:
+        _trust_revoke("forgotten on the device", trust_id=tid)
+        n = _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'device forgotten' WHERE trust_id = ? AND "
+               "revoked_at IS NULL", (time.time(), tid))
+    _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'device forgotten' WHERE id = ? AND revoked_at IS NULL",
+       (time.time(), sess["id"]))
+    audit("trust_forgotten", request, sess, {"trust": tid, "sessions": n})
+    resp = _j({"ok": True, "signed_out": True})
+    _drop_cookie(resp)
+    _drop_cookie(resp, TRUST_COOKIE)
     return resp
 
 
