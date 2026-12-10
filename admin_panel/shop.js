@@ -370,11 +370,11 @@
     var bar = h("div", { class: "pvbar" }, [h("span", { class: "small muted", id: "pvLabel", text: "Opening…" }), reload]);
     holder.appendChild(bar);
     holder.appendChild(h("p", { class: "muted small", text: "View only: nothing you tap in it can order, pay, send or change anything. Prices and edits are as they are now." }));
-    if (pv.mode !== "visitor" && !pv.subject) { bar.firstChild.textContent = "Choose who to preview as."; return; }
+    if (pv.mode !== "visitor" && pv.mode !== "test" && !pv.subject) { bar.firstChild.textContent = "Choose who to preview as."; return; }
     var open = pv.sample && pv.mode !== "visitor"
       ? function () { return api("POST", "shop/preview/sample", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject, samples: pv.sample }); }
       : function () { return api("POST", "shop/preview/open", { mode: pv.mode, flavour: pv.flavour, subject: pv.subject }); };
-    var r = pv.mode === "visitor" ? await open() : await P.withStepUp(open);
+    var r = pv.mode === "visitor" || pv.mode === "test" ? await open() : await P.withStepUp(open);   // 🧪 test: nobody's data, no fresh check
     if (!live() || S.seg !== "preview") return;
     if (!r || !r.ok) { bar.replaceChild(h("span", { class: "small", text: "" }), bar.firstChild); holder.appendChild(msg(r && r.code === "web_off" ? "warn" : "err", (r && r.error) || "The preview couldn't be opened.")); return; }
     document.getElementById("pvLabel").textContent = "👁 " + r.label;
@@ -398,11 +398,12 @@
   function sampleControl(body, cfg, pv) {
     var card = h("div", { class: "card stack", id: "pvSample" }, [h("b", { text: "🧪 Sample order" })]);
     body.appendChild(card);
-    if (pv.mode === "visitor") {
-      card.appendChild(h("p", { class: "muted small", text: "A visitor has no orders: choose a customer or a coworker above to see a sample order in their Shop." }));
-      return;
-    }
-    if (!pv.subject) { card.appendChild(h("p", { class: "muted small", text: "Choose who to preview as, then add a sample order." })); return; }
+    // 🧪 (owner, 10 Dec 2026: "Show it without choosing a real customer"): without a chosen customer / coworker the
+    // sample goes to the 🧪 Test customer (a made-up, empty account): "Show in preview" switches to it
+    var toTest = pv.mode === "visitor" || pv.mode === "test" || !pv.subject;
+    card.appendChild(h("p", { class: "muted small", text: toTest
+      ? "Shown to the 🧪 Test customer: a made-up account with no orders, so only the sample shows. No real customer's data."
+      : "Shown in " + pv.subjectLabel + "'s page." }));
     card.appendChild(h("p", { class: "muted small", text: "A made-up order shown only in this preview: nothing is saved, sent, counted or seen by anyone else. Logins are fake (sample.user / Sample-1234)." }));
     var items = cfg.items || [];
     if (!items.length) { card.appendChild(h("p", { class: "muted small", text: "No subscription is on sale." })); return; }
@@ -446,7 +447,10 @@
     var more = h("button", { class: "btn line small", type: "button", text: "➕ A second one", id: "pvSampleMore" });
     more.addEventListener("click", function () { if (pv.draft.length < 2) { pv.draft.push({ item: pv.draft[0].item, stage: "payment" }); drawRows(); } });
     var go = h("button", { class: "btn small", type: "button", text: "Show in preview", id: "pvSampleShow" });
-    go.addEventListener("click", function () { pv.sample = pv.draft.map(function (e) { return Object.assign({}, e); }); screenShop(); });
+    go.addEventListener("click", function () {
+      if (toTest && pv.mode !== "test") { pv.mode = "test"; pv.subject = null; pv.subjectLabel = ""; }
+      pv.sample = pv.draft.map(function (e) { return Object.assign({}, e); }); screenShop();
+    });
     var btns = h("div", { class: "row" }, [more, go]);
     if (pv.sample) {
       var clear = h("button", { class: "btn line small", type: "button", text: "Clear", id: "pvSampleClear" });
@@ -464,7 +468,7 @@
   }
 
   // --- Preview as a customer / a coworker (S4): a fresh check, then their own Shop, view only, passwords hidden ------
-  var WHO = [["visitor", "A visitor"], ["customer", "A customer"], ["coworker", "A coworker"]];
+  var WHO = [["visitor", "A visitor"], ["customer", "A customer"], ["coworker", "A coworker"], ["test", "🧪 Test customer"]];
   function previewWho(body, box, pv) {
     var chips = h("div", { class: "chips" });
     WHO.forEach(function (w) {
@@ -474,6 +478,10 @@
     });
     body.appendChild(chips);
     if (pv.mode === "visitor" || pv.flavour === "toolkit") return;
+    if (pv.mode === "test") {
+      body.appendChild(h("p", { class: "muted small", text: "A made-up customer, logged in, with no orders, tickets or messages. No real customer's data. Add a sample order below." }));
+      return;
+    }
     var row = h("div", { class: "stack" });
     body.appendChild(row);
     if (pv.subject) {

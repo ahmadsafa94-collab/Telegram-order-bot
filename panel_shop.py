@@ -666,7 +666,15 @@ TOKEN_SECONDS = 15 * 60
 MAX_LIVE = 5
 PV_PREFIX = "pv_"
 FLAVOURS = ("site", "app")
-MODES = ("visitor", "customer", "coworker")
+MODES = ("visitor", "customer", "coworker", "test")
+# 🧪 "test" (owner, 10 Dec 2026: "Show it without choosing a real customer"): a made-up, empty logged-in customer. Its
+# pv_ token stands for nobody: preview_middleware answers its whole list itself (empty data + the preview's sample
+# orders, _test_answer) and never calls the shop's handlers with any id, so no real order, ticket, inbox, price or
+# history can show. TEST_UID is what the page is given as its uid: negative, so never a Telegram user nor a web
+# customer (WEB_UID_BASE and above), and never sent to a handler.
+TEST_UID = -1
+TEST_LABEL = "🧪 test customer"
+TEST_NAME, TEST_EMAIL = "Test customer", "test@example.com"
 
 
 def _h(raw: str) -> str:
@@ -722,6 +730,8 @@ def _preview_label(mode: str, flavour: str, subject) -> str:
     where = "Website" if flavour == "site" else "Telegram Shop"
     if mode == "visitor":
         return f"{where} · a visitor"
+    if mode == "test":
+        return TEST_LABEL   # the strip: "👁 Preview · 🧪 test customer · view only"
     return f"{where} · {mode} {subject}"
 
 
@@ -733,7 +743,7 @@ async def api_preview_open(request, sess):
 
 @route("shop/preview/sample", "POST")
 async def api_preview_sample(request, sess):
-    """🧪 {mode: customer|coworker, flavour, subject, samples: [{item, stage, addon?}] (1–2)} → {url}: a preview like
+    """🧪 {mode: customer|coworker|test, flavour, subject, samples: [{item, stage, addon?}] (1–2)} → {url}: a preview like
     shop/preview/open whose ticket carries made-up orders, shown only in that preview (see "Sample orders" below)."""
     return await _open_preview(request, sess, await ap._body(request), sample=True)
 
@@ -749,7 +759,9 @@ async def _open_preview(request, sess, data, sample: bool):
                          "bad_request")
     s = S()
     subject = None
-    if mode != "visitor":
+    # 🧪 test (10 Dec 2026): no subject and no fresh check, as a visitor: it shows no customer's data at all (the
+    # fresh check guards a real customer's / coworker's page); the rate limit, ≤ 5 live, the audit stay
+    if mode not in ("visitor", "test"):
         subject, flavour = _preview_subject(sess, mode, data.get("subject"), flavour)
     samples = _sample_clean(data.get("samples"), flavour) if sample else None
     if flavour == "site" and not s._web_enabled():
@@ -783,6 +795,8 @@ async def _open_preview(request, sess, data, sample: bool):
         audit("preview_open", request, sess, {"mode": mode, "flavour": flavour, "subject": subject})
     site = s._web_site_url()
     label = _preview_label(mode, flavour, subject) + (" · 🧪 sample order" if samples else "")
+    if mode == "test":
+        label = ("Website" if flavour == "site" else "Telegram Shop") + " · " + label
     return _j({"ok": True, "url": f"{site}/preview-{flavour}#t={ticket}", "origin": ap._url_origin(site),
                "label": label, "flavour": flavour, "mode": mode, "sample": len(samples or [])})
 
@@ -889,10 +903,14 @@ async def http_preview_open(request):
         return _pv_json({"ok": False, "error": "This preview has expired."}, 401)
     orders = _sample_orders_safe(row) if row["mode"] != "visitor" else []
     payload = {"ok": True, "mode": row["mode"], "flavour": row["flavour"],
-               "label": _preview_label(row["mode"], row["flavour"], row["subject"]) + (" · 🧪 sample order" if orders else ""),
+               "label": _preview_label(row["mode"], row["flavour"], row["subject"])
+               + (" · 🧪 sample order" if orders and row["mode"] != "test" else ""),
                "uid": "", "tok": "", "web": None}
     if row["mode"] == "visitor":
         payload["subs"] = _visitor_subs(row["flavour"])
+    elif row["mode"] == "test":
+        payload.update(_test_payload(row["flavour"], token))
+        _sample_into_blob(payload["subs"], orders, row["mode"])
     else:
         payload.update(_subject_payload(row, token))
         _sample_into_blob(payload.get("subs"), orders, row["mode"])   # 🧪 only this preview's blob
@@ -909,6 +927,20 @@ def _clean_blob(data: dict) -> dict:
 def _mask_email(email: str) -> str:
     name, at, domain = (email or "").partition("@")
     return (name[:1] + "•••" + at + domain) if at else ""
+
+
+def _test_payload(flavour: str, token: str) -> dict:
+    """🧪 A test customer's page: the public catalogue (as a visitor's) with a customer's empty fields; on the website a
+    logged-in, verified made-up account ("Test customer", test@example.com)."""
+    s = S()
+    blob = _clean_blob(s._web_public_shop_data())
+    blob.update({"d": [], "p": [], "cr": 0, "cw": 0, "cwp": {}, "cwid": 0, "an": 0})
+    out = {"uid": str(TEST_UID), "tok": token, "subs": blob}
+    if flavour == "site":
+        out["subs"] = s._web_shop_data(blob)
+        out["web"] = {"ok": True, "uid": TEST_UID, "email": TEST_EMAIL, "verified": True, "name": TEST_NAME,
+                      "methods": {}, "unread": 0, "preview": True}
+    return out
 
 
 def _subject_payload(row, token) -> dict:
@@ -1058,7 +1090,7 @@ def _sample_into_blob(blob: dict, orders: list, mode: str) -> dict:
     """The Shop's subs blob (Mini App: d = delivered rows, p = pending rows) with the sample orders first."""
     if not orders or not isinstance(blob, dict):
         return blob
-    own = 1 if mode == "customer" else 0   # as _shop_url: a coworker preview's rows are view only
+    own = 1 if mode in ("customer", "test") else 0   # as _shop_url: a coworker preview's rows are view only
     d = [[o["name"], o["at"][:10], 1, o["id"], o["id"], o["id"]] for o in orders if o["stage"] == "delivered"]
     p = [[o["name"], ("awaiting_delivery" if o["stage"] == "preparing" else _SAMPLE_ORDER_STATUS[o["stage"]]), o["id"],
           o["id"], o["stage"] in ("payment", "receipt"), own, 0] for o in orders if o["stage"] != "delivered"]
@@ -1191,7 +1223,57 @@ def _hide_logins(text: str) -> str:
 
 
 def preview_reads(mode: str) -> frozenset:
-    return PREVIEW_READS["both"] | (PREVIEW_READS["customer"] if mode == "customer" else frozenset())
+    return PREVIEW_READS["both"] | (PREVIEW_READS["customer"] if mode in ("customer", "test") else frozenset())
+
+
+# 🧪 What a test customer's page gets on each route of the list: a new customer's empty answers (the shapes the real
+# handlers give), then sample_merge. /api/promo and /api/imd_search name nobody (the running promo, iMD's public
+# resource search): those two go to their handler without uid / tok and without bot._PREVIEW.
+_TEST_PUBLIC = frozenset(("/api/promo", "/api/imd_search"))
+
+
+def _test_empty(path: str, flavour: str):
+    s = S()
+    if path.startswith("/api/web/") and flavour != "site":
+        return 404, {"ok": False, "error": "Not found."}
+    chat = {"chat_unread": 0} if s._web_chat_enabled() else {}
+    return {
+        "/api/my_orders": (200, {"orders": []}),
+        "/api/my_order_detail": (404, {"error": "Not found"}),
+        "/api/my_purchase_history": (200, {k: {"count": 0, "total": 0.0} for k in ("day", "month", "year", "lifetime")}),
+        "/api/my_prices": (200, {"ok": True, "prices": {}}),
+        "/api/my_tickets": (200, {"ok": True, "tickets": []}),
+        "/api/announcements": (200, {"ok": True, "items": [], "unseen": 0}),
+        "/api/delivery": (404, {"error": "Not found"}),
+        "/api/unit_details": (404, {"ok": False, "error": "Not found"}),
+        "/api/web/orders": (200, {"ok": True, "orders": [], "need_details": [], "delivered": [], "unread": 0}),
+        "/api/web/order": (404, {"ok": False, "error": "Order not found."}),
+        "/api/web/delivery": (404, {"ok": False, "error": "Not found."}),
+        "/api/web/inbox": (200, {"ok": True, "messages": [], "unread": 0, **chat}),
+        "/api/web/pulse": (200, {"ok": True, "unread": 0, "ann_unread": 0, **chat}),
+    }.get(path, (403, {"ok": False, "error": "Preview: view only. Nothing was changed.", "preview": True}))
+
+
+async def _test_answer(request, handler, row):
+    """🧪 A test customer's GET on the list: answered here (never a handler with an id), the sample orders added."""
+    from aiohttp import web
+    from multidict import MultiDict
+    orders = _sample_orders_safe(row)
+    if request.path in _TEST_PUBLIC:
+        query = MultiDict(request.rel_url.query)
+        for k in ("uid", "tok", "previewcw", "mark"):
+            query.popall(k, None)
+        resp = await handler(request.clone(rel_url=request.rel_url.with_query(query)))
+        try:
+            status, data = resp.status, mask(json.loads(resp.body))
+        except (ValueError, TypeError, AttributeError):
+            return _pv_refuse(500, "Something went wrong.")
+    else:
+        status, data = sample_direct(request.path, request.query, orders, row["flavour"]) or \
+            _test_empty(request.path, row["flavour"])
+        if status == 200:
+            data = sample_merge(request.path, data, orders, row["flavour"])
+    return web.json_response(data, status=status, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def mask(obj, key: str = ""):
@@ -1258,6 +1340,8 @@ def preview_middleware():
             return _pv_refuse(401, "This preview has expired: press Reload in the panel.")
         if request.method != "GET" or request.path not in preview_reads(row["mode"]):
             return _pv_refuse(403, "Preview: view only. Nothing was changed.")
+        if row["mode"] == "test":   # 🧪 a made-up customer: nobody's data, answered here
+            return await _test_answer(request, handler, row)
         s = S()
         who = row["subject"] if row["mode"] == "customer" else s.ADMIN_CHAT_ID
         query = MultiDict(request.rel_url.query)
