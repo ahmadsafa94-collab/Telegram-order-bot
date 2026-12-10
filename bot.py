@@ -21629,6 +21629,8 @@ def _preview_user(uid_str: str, token: str):
     pv = _PREVIEW.get()
     if not pv or not isinstance(token, str) or not hmac.compare_digest(pv["token"].encode(), token.encode()):
         return None
+    if pv.get("mode") not in ("customer", "coworker"):   # 🧪 a test customer's token is nobody (10 Dec 2026)
+        return None
     who = pv["subject"] if pv["mode"] == "customer" else ADMIN_CHAT_ID
     return who if str(uid_str) == str(who) else None
 
