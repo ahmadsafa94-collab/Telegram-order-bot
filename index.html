@@ -6275,8 +6275,8 @@ function webCanOrder(){
 // ── the Pay screen: instructions, payer's name, receipt upload ──
 function webPayInstrHtml(method,total){
   if(method==='card') return cardInstrHtml(total);
+  if(payNeedsTexts(method)&&!payTextsFresh()) return '<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>';   // 💳 (webOpenPay fetched them); crypto too: never the built-in wallets when an edit may have replaced them
   if(method==='Cryptocurrency'||method==='crypto') return cryptoInstrHtml(total);
-  if(payNeedsTexts(method)&&!payTextsFresh()) return '<div class="pdtl on">'+PAY_TEXTS_FAILED+'</div>';   // 💳 (webOpenPay fetched them)
   if(USA_APPS[method]) return '<div class="pdtl on">'+appInstr(method)+'<br><br>Amount: <strong>$'+total.toFixed(2)+'</strong></div>';
   if(FLAGS[method]) return '<div class="pdtl on">'+payInstr(method,total)+'</div>';
   return '<div class="pdtl on">Amount: <strong>$'+total.toFixed(2)+'</strong></div>';

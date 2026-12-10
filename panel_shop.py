@@ -544,7 +544,7 @@ async def api_pay_check(request, sess):
     country = key.partition(":")[2]
     if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS:
         out["receipt_ids"] = (list(s._RECIPIENT_DEFAULTS[country]()) if out["reset"]
-                              else s.payment_identifiers_from_text(after))
+                              else s.recipient_identifiers_for_text(country, after))
     return _j(out)
 
 

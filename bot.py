@@ -1502,13 +1502,23 @@ def payment_identifiers_from_text(text: str) -> list:
     for raw in re.findall(r"`([^`\n]{2,60})`", text or "") + _PAY_NAME_LINE_RE.findall(text or ""):
         v = re.sub(r"[*_`]", "", raw).strip().strip(".").upper()
         v = re.sub(r"\s+", " ", v)
-        if not 2 <= len(v) <= 60:
+        # review fix: a word every receipt of the method shows anyway (`CliQ`, `JOD`, a bank's name…) or one shorter than
+        # 4 characters would let ANY recipient pass the check, so it is never a recipient identifier
+        if not 4 <= len(v) <= 60 or v in _PAY_GENERIC_WORDS or v.isdigit() and len(v) < 6:
             continue
         found.append(v)
         words = [w for w in v.split(" ") if w.isalpha()]
-        if len(words) > 1 and len(words[-1]) >= 3:
+        if len(words) > 1 and len(words[-1]) >= 4 and words[-1] not in _PAY_GENERIC_WORDS:
             found.append(words[-1])
     return list(dict.fromkeys(found))[:40]
+
+
+# words that are on every receipt of a method whatever the recipient: never accepted as "the recipient" (review fix)
+_PAY_GENERIC_WORDS = frozenset((
+    "CLIQ", "CLIQ ALIAS", "ALIAS", "JOD", "SAR", "ETB", "USD", "BANK", "NAME", "IBAN", "ACCOUNT", "TRANSFER", "PAYMENT",
+    "MOBILE", "NUMBER", "WALLET", "SAFWA BANK", "ETIHAD BANK", "ORANGE MONEY", "ZAIN CASH", "UWALLET", "AL AHLI",
+    "AL AHLI BANK", "SNB", "DASHEN BANK", "DASHEN", "TELEBIRR", "STC PAY", "ORANGE", "ZAIN", "SAFWA", "ETIHAD", "MONEY",
+    "CASH"))
 
 
 def recipient_identifiers(country: str) -> list:
@@ -1517,7 +1527,20 @@ def recipient_identifiers(country: str) -> list:
     out is never accepted again; nothing found → no automatic approval, the admin checks it)."""
     if not payment_is_edited(f"local:{country}"):
         return list(_RECIPIENT_DEFAULTS[country]())
-    return payment_identifiers_from_text(payment_value(f"local:{country}"))
+    return recipient_identifiers_for_text(country, payment_value(f"local:{country}"))
+
+
+def recipient_identifiers_for_text(country: str, text: str) -> list:
+    """The receipt-check identifiers for an edited text: what the text names, plus each code-list identifier the text
+    still names (by itself or by its surname, e.g. the full legal name "WALEED KHALID AHMAD SHAQFEH" while "Shaqfeh" is
+    still in it; an alias taken out of the text is never kept)."""
+    found = payment_identifiers_from_text(text)
+    up = re.sub(r"\s+", " ", re.sub(r"[*_`]", "", text or "").upper())
+    for d in _RECIPIENT_DEFAULTS[country]():
+        last = d.split(" ")[-1]
+        if d in up or (" " in d and len(last) >= 4 and re.search(r"\b" + re.escape(last) + r"\b", up)):
+            found.append(d)
+    return list(dict.fromkeys(found))[:60]
 
 
 # --- validation ---
@@ -1748,6 +1771,14 @@ def payment_undo_from_telegram(hid: int) -> tuple:
         return False, "Too late to undo from here (24 hours): use the panel's 💳 Payments → History.", None
     default = _payment_default(row["key"])
     made = default if row["new"] is None else row["new"]
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        later = conn.execute("SELECT 1 FROM payment_override_history WHERE key = ? AND id > ? LIMIT 1",
+                             (row["key"], hid)).fetchone()
+    finally:
+        conn.close()
+    if later:   # review fix: A→B, then B→A, then A→B again: this old button must not undo the newest change
+        return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
     res = payment_apply(row["key"], row["old"], expect=made, source="telegram_undo")
     if res["status"] == "changed":
         return False, "Not undone: it was changed again since. Check 💳 Payments in the panel.", None
@@ -1841,6 +1872,12 @@ async def http_payment_texts(request):
 # Upload the QR image to your repo at this exact path (assets/india_qr.jpg)
 # for it to be sent automatically.
 INDIA_QR_PATH = os.path.join(os.path.dirname(__file__), "assets", "india_qr.jpg")
+
+
+def india_qr_ok() -> bool:
+    """Send India's QR image? Only while India's text is the code default: the QR encodes that UPI ID, so once the
+    owner edited the details in 💳 Payments it could send money to a UPI ID that was replaced (review fix)."""
+    return os.path.exists(INDIA_QR_PATH) and not payment_is_edited("local:India")
 
 # Card payment tutorial screenshots, shown when a customer taps
 # "Pay using Visa/Mastercard".
@@ -9541,7 +9578,7 @@ async def local_country_selected(update: Update, context: ContextTypes.DEFAULT_T
     await query.edit_message_text(text, parse_mode=ParseMode.MARKDOWN, reply_markup=keyboard)
 
     # India includes a QR code image — send it as a follow-up photo if present.
-    if country == "India" and os.path.exists(INDIA_QR_PATH):
+    if country == "India" and india_qr_ok():
         try:
             with open(INDIA_QR_PATH, "rb") as qr_file:
                 await context.bot.send_photo(chat_id=query.message.chat_id, photo=qr_file)
@@ -21258,7 +21295,7 @@ async def http_payment_details(request):
                    "price": round(_coworker_unit_price(i, user_id) * q, 2)} for i, q in order_items.items()],
         "total": total, "instructions": _plain_for_chat(text), "started": db_user_exists(user_id),
     }
-    if method == "India" and os.path.exists(INDIA_QR_PATH):
+    if method == "India" and india_qr_ok():
         # The same QR image the checkout sends after India's instructions, for the chatbot to send too.
         with open(INDIA_QR_PATH, "rb") as f:
             result["qr_image"] = base64.b64encode(f.read()).decode()
@@ -36537,15 +36574,34 @@ async def restore_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
             import shutil
             shutil.copy2(DB_PATH, safety_path)
 
+        try:
+            pay_before = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+        except Exception:
+            pay_before = None
         import shutil
         shutil.move(staged_path, DB_PATH)
+        # 💳 the payment details are kept in memory: read them from the restored file now, and tell the owner when the
+        # backup's differ (a backup from before an edit silently brings the old details back otherwise; review fix)
+        _PAY_OVR.update(path=None, data=None)
+        pay_note = ""
+        try:
+            db_init()   # a backup older than a table (e.g. payment_overrides) gets it, empty
+            pay_after = {x["key"]: payment_value(x["key"]) for x in payment_spec()}
+            if pay_before is not None:
+                diff = [payment_title(k) for k in pay_after if pay_before.get(k) != pay_after[k]]
+                if diff:
+                    pay_note = ("\n\n⚠️ Payment details are now the backup's for: " + ", ".join(diff[:12])
+                                + ("…" if len(diff) > 12 else "") + ". Check the panel's 💳 Payments.")
+        except Exception:
+            logger.exception("restore: payment details not re-read")
+            pay_note = "\n\n⚠️ The payment details couldn't be read from the restored database: check 💳 Payments."
 
         await query.edit_message_text(
             "✅ Database restored.\n\n"
             "Your previous database was saved alongside it as a dated safety copy "
             "(same folder as orders.db) in case you need to undo this.\n\n"
             "Restart the bot service from Railway now to make sure everything "
-            "picks up the restored data cleanly."
+            "picks up the restored data cleanly." + pay_note
         )
     except Exception as e:
         logger.exception("Restore failed")
