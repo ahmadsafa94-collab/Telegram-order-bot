@@ -52,16 +52,17 @@ def _bots_view(total: float) -> dict:
     menu = _bubble("Order in the chat (the Buy menu without the Mini App)", "Tap an item below to add it to your order.",
                    s.menu_keyboard())
     pay = []
+    hid = lambda m: " · 👁 hidden: customers don't see it" if s.payment_hidden(m) else ""   # 👁 (owner, 10 Dec 2026)
     for country in s.LOCAL_PAYMENT_COUNTRIES:
         how = s.LOCAL_PAYMENT_INSTRUCTIONS.get(country)
         if not how:
             continue
-        pay.append(_bubble(f"{country} · {s.LOCAL_PAYMENT_METHOD_LABELS.get(country, '')}",
+        pay.append(_bubble(f"{country} · {s.LOCAL_PAYMENT_METHOD_LABELS.get(country, '')}{hid(country)}",
                            f"Amount to pay: {s.convert_for_country(total, country)}\n\n{how}"))
     for app in s.USA_APP_INSTRUCTIONS:   # the money apps (Revolut = the Europe text)
-        pay.append(_bubble(app, f"Amount to pay: {s.convert_for_country(total, 'USA')}\n\n{s.USA_APP_INSTRUCTIONS[app]}"))
-    pay.append(_bubble("Cryptocurrency", f"Amount to pay: {s.CURRENCY}{total:.2f}\n\n{s.crypto_instructions()}"))
-    pay.append(_bubble("International methods", "\n".join("• " + m for m in s.INTERNATIONAL_PAYMENT_METHODS)))
+        pay.append(_bubble(app + hid(app), f"Amount to pay: {s.convert_for_country(total, 'USA')}\n\n{s.USA_APP_INSTRUCTIONS[app]}"))
+    pay.append(_bubble("Cryptocurrency" + hid("crypto"), f"Amount to pay: {s.CURRENCY}{total:.2f}\n\n{s.crypto_instructions()}"))
+    pay.append(_bubble("International methods", "\n".join("• " + m for m in s.international_payment_methods())))
     cat = s.public_catalog_data()
     chatbot = {
         "guide": str(cat.get("guide", ""))[:20000],
@@ -510,9 +511,10 @@ def _pay_item(x: dict) -> dict:
     s = S()
     key = x["key"]
     item = {"key": key, "kind": x["kind"], "group": x["group"], "title": x["title"], "value": s.payment_value(key),
-            "default": x["default"], "edited": s.payment_is_edited(key), "used_in": _PAY_USED_IN.get(x["group"], "")}
+            "default": x["default"], "edited": s.payment_is_edited(key), "used_in": _PAY_USED_IN.get(x["group"], ""),
+            "mid": x.get("mid"), "custom": bool(x.get("custom")), "hidden": s.payment_hidden(x.get("mid"))}
     country = key.partition(":")[2]
-    if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS:
+    if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS or x.get("custom") and x["kind"] == "text":
         item["receipt_ids"] = s.recipient_identifiers(country)
     if key == "local:Europe":
         item["also"] = "Also the Revolut money-app option (the same text)."
@@ -524,7 +526,8 @@ async def api_pay_list(request, sess):
     if not S()._web_rate(f"apanel:paylist:{sess['id']}", 60, 60):
         raise PanelError(429, "Too many requests. Wait a minute.", "rate")
     return _j({"ok": True, "can": {"edit": can_pay()}, "items": [_pay_item(x) for x in S().payment_spec()],
-               "limits": {"text": S().PAYMENT_TEXT_MAX, "label": S().PAYMENT_LABEL_MAX}})
+               "methods": _pay_methods(),
+               "limits": {"text": S().PAYMENT_TEXT_MAX, "label": S().PAYMENT_LABEL_MAX, "name": S().PAY_NAME_MAX}})
 
 
 @route("shop/pay/check", "POST")
@@ -548,14 +551,13 @@ async def api_pay_check(request, sess):
     return _j(out)
 
 
-def _pay_note(request, key: str, res: dict) -> None:
-    """The owner's Telegram message for a payment change: NOT quiet, the new text and "↩️ Undo". Sent by a task marked as
-    his own (not an Inbox item)."""
+def _pay_send(request, text: str, markup) -> None:
+    """The owner's Telegram message for a payment change: NOT quiet, with "↩️ Undo". Sent by a task marked as his own
+    (not an Inbox item)."""
     bot = ap._bot(request)
     admin = ap._admin_id()
     if bot is None or not admin:
         return
-    text, markup = S().payment_change_message(key, res["to"], res["new"] is not None, res["history_id"])
 
     async def run():
         ap.mark_from_owner(True)
@@ -569,6 +571,10 @@ def _pay_note(request, key: str, res: dict) -> None:
         task.add_done_callback(_TASKS.discard)
     except RuntimeError:
         pass
+
+
+def _pay_note(request, key: str, res: dict) -> None:
+    _pay_send(request, *S().payment_change_message(key, res["to"], res["new"] is not None, res["history_id"]))
 
 
 @route("shop/pay/edit", "POST")
@@ -601,11 +607,55 @@ async def api_pay_edit(request, sess):
                               "it from now on."})
 
 
+def _pay_method_history(r: dict):
+    """A hide / show or an added method's change in 💳 History, with its Revert (the same routes as the page's)."""
+    s = S()
+    key = r["key"]
+    if key.startswith("hide:"):
+        mid = key[5:]
+        if mid not in s.payment_hideable_ids():
+            return None
+        before, after = r["old"] == "1", r["new"] == "1"
+        s._payment_load()
+        now = mid in s._PAY_OVR["hidden"]
+        revert = None
+        if can_pay() and now != before:
+            revert = {"route": "shop/pay/hide", "body": {"method": mid, "hidden": before, "expect": now}}
+        return {"id": r["id"], "at": r["at"], "key": key, "title": s.payment_method_title(mid), "source": r["source"],
+                "before": "Hidden" if before else "Shown", "after": "Hidden" if after else "Shown",
+                "label": "hidden" if after else "shown", "undone": bool(r["undone_at"]), "revert": revert}
+    mid = key[7:]
+    cur = s._payment_customs().get(mid)
+    if cur is None:
+        return None
+    try:
+        old = json.loads(r["old"]) if r["old"] else None
+        new = json.loads(r["new"]) if r["new"] else None
+    except ValueError:
+        return None
+    desc = lambda d: "(none)" if d is None else ("Deleted" if d.get("deleted") else s.payment_custom_summary(d))
+    label = ("added" if old is None or old.get("deleted") and not (new or {}).get("deleted") else
+             "deleted" if (new or {}).get("deleted") else "settings changed")
+    target = dict(old, deleted=bool(old.get("deleted"))) if old else dict(cur, deleted=True)
+    revert = None
+    if can_pay() and s.payment_custom_json(target) != s.payment_custom_json(cur):
+        revert = {"route": "shop/pay/method", "body": {"id": mid, "def": _pay_custom_view(target),
+                                                       "expect": _pay_custom_view(cur)}}
+    return {"id": r["id"], "at": r["at"], "key": key, "title": s.payment_method_title(mid), "source": r["source"],
+            "before": desc(old), "after": desc(new), "label": label, "undone": bool(r["undone_at"]), "revert": revert}
+
+
 @route("shop/pay/history", "GET")
 async def api_pay_history(request, sess):
     s = S()
     out = []
     for r in s.payment_history(50):
+        kind = r["key"].partition(":")[0]
+        if kind in ("hide", "custom"):
+            row = _pay_method_history(r)
+            if row:
+                out.append(row)
+            continue
         x = _pay_spec(r["key"])
         if x is None:
             continue
@@ -619,6 +669,238 @@ async def api_pay_history(request, sess):
                     "before": before, "after": after, "to_default": r["new"] is None, "undone": bool(r["undone_at"]),
                     "revert": revert})
     return _j({"ok": True, "items": out})
+
+
+# --- 👁 Hide / Show and ➕ added methods (owner, 10 Dec 2026: "add a hide button which hides the payment method from the
+# salesbot and website and also the chatbot stops giving its details"; "add a + button to add new payment methods") -----
+# The same safety as an edit: the switch `payedit` + a fresh check + idem + 30 a minute (_shop_action) + `expect` (409
+# changed) under the editor's lock, the cores in bot.py (payment_hide_apply, payment_custom_clean / _add / _apply), a
+# NORMAL Telegram message with "↩️ Undo", `undo` in the answer and History → Revert. Audit shop_payment_hidden {method,
+# hidden}, shop_payment_added {method[, restored]}, shop_payment_changed {method}, shop_payment_deleted {method}.
+_PAY_GROUP = {"country": "local", "app": "apps", "crypto": "crypto", "card": "intl", "stars": "intl", "chat": "chat"}
+
+
+def _pay_custom_view(d: dict) -> dict:
+    return {k: d.get(k) for k in ("kind", "name", "flag", "currency", "rate", "label", "receipt_ids", "deleted")}
+
+
+def _pay_methods() -> list:
+    """Every method the owner can hide (his added ones too), in the panel's order, with its state."""
+    s = S()
+    out = []
+    for mid in s.payment_hideable_ids():
+        d = s._payment_customs().get(mid)
+        item = {"id": mid, "title": s.payment_method_title(mid), "group": _PAY_GROUP[mid.partition(":")[0]],
+                "hidden": s.payment_hidden(mid), "custom": d is not None}
+        if d is not None:
+            item["def"] = _pay_custom_view(d)
+            item["open_orders"] = s.payment_open_orders_with(d["name"])
+        if mid == "app:Revolut":
+            item["note"] = "Its details are the 🇪🇺 Europe text (edit them there); hiding Revolut hides only this option."
+        elif mid == "card":
+            item["note"] = "The card payment link (not editable here)."
+        elif mid == "stars":
+            item["note"] = "Telegram Stars in the bot and the Mini App (the website has no Stars)."
+        elif mid == "crypto":
+            item["note"] = "The three wallets and the exchange UIDs are one screen everywhere: they hide together."
+        out.append(item)
+    return out
+
+
+def _pay_hide_review(mid: str, hidden: bool) -> dict:
+    s = S()
+    d = s._payment_customs().get(mid)
+    name = d["name"] if d else {"crypto": "Cryptocurrency", "card": "card", "stars": "Telegram Stars",
+                               "chat:Palestine": "Palestine"}.get(mid, mid.partition(":")[2])
+    n = s.payment_open_orders_with(name)
+    return {"title": s.payment_method_title(mid), "open_orders": n}
+
+
+@route("shop/pay/hide_check", "POST")
+async def api_pay_hide_check(request, sess):
+    """Read only: may this method be hidden / shown now (the last-method rule), and how many open orders use it."""
+    s = S()
+    if not s._web_rate(f"apanel:paycheck:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    data = await ap._body(request)
+    mid, hidden = data.get("method"), data.get("hidden")
+    if not isinstance(mid, str) or mid not in s.payment_hideable_ids() or not isinstance(hidden, bool):
+        return _j({"ok": False, "error": "Unknown payment method."}, 400)
+    if hidden and mid != "chat:Palestine":
+        err = s._payment_last_left(set(s.payment_hidden_ids()) | {mid})
+        if err:
+            return _j({"ok": False, "error": err}, 400)
+    return _j({"ok": True, **_pay_hide_review(mid, hidden)})
+
+
+@route("shop/pay/hide", "POST")
+async def api_pay_hide(request, sess):
+    """{method (id), hidden (bool), expect (the state the page showed), idem}."""
+    data, replay = await ap._shop_action(request, sess, "payedit", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    mid, hidden, expect = data.get("method"), data.get("hidden"), data.get("expect")
+    if not isinstance(mid, str) or mid not in s.payment_hideable_ids() or not isinstance(hidden, bool) \
+            or not isinstance(expect, bool):
+        _bad(data, "Unknown payment method.")
+    async with _EDIT_LOCK:
+        res = s.payment_hide_apply(mid, hidden, expect, "panel")
+    if res["status"] == "changed":
+        return _changed(data, None, {"method": mid, "hidden": res["hidden"]})
+    if res["status"] == "same":
+        _bad(data, "It is already " + ("hidden." if hidden else "shown."))
+    if res["status"] != "ok":
+        _bad(data, res.get("error") or "That isn't possible.")
+    audit("shop_payment_hidden", request, sess, {"method": mid, "hidden": hidden})
+    _pay_send(request, *s.payment_method_message("hidden" if hidden else "shown", mid, res["history_id"]))
+    title = s.payment_method_title(mid)
+    undo = {"route": "shop/pay/hide", "body": {"method": mid, "hidden": not hidden, "expect": hidden}}
+    return _ok(data, {"methods": _pay_methods(), "undo": undo,
+                      "note": f"{title}: " + ("hidden. Customers can't choose it or get its details until you show it again."
+                                              if hidden else "shown. Customers can choose it from now on.")})
+
+
+def _pay_add_preview(d: dict) -> dict:
+    """How customers will see an added method: the bot's message (with $30.00 as the amount) and the button."""
+    s = S()
+    amount = (s.convert_for_country(30.0, "USA") if d["kind"] == "app" else
+              (f"{s.CURRENCY}30.00" if d["currency"] == "USD" else
+               f"{30.0 * d['rate']:,.2f} {d['currency']} (≈{s.CURRENCY}30.00)"))
+    flag = d.get("flag") or ("📲" if d["kind"] == "app" else "")
+    title = f"{flag} {d['name']}".strip()
+    return {"button": title, "group": "🌍 international methods" if d["kind"] == "app" else "💱 Pay in your own currency",
+            "message": f"Payment instructions — {title}\n\nAmount to pay: {amount}\n\n{d['text']}",
+            "summary": s.payment_custom_summary(d)}
+
+
+@route("shop/pay/add_check", "POST")
+async def api_pay_add_check(request, sess):
+    """Read only: the same rules as ➕ Add, and how customers will see it (the review sheet)."""
+    s = S()
+    if not s._web_rate(f"apanel:paycheck:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    data = await ap._body(request)
+    d, error = s.payment_custom_clean(data)
+    if error:
+        return _j({"ok": False, "error": error}, 400)
+    return _j({"ok": True, "def": _pay_custom_view(d), "preview": _pay_add_preview(d)})
+
+
+@route("shop/pay/add", "POST")
+async def api_pay_add(request, sess):
+    """{kind local|app, name, flag, currency, rate, label, text, receipt_ids, hidden (default true), idem}."""
+    data, replay = await ap._shop_action(request, sess, "payedit", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    d, error = s.payment_custom_clean(data)
+    if error:
+        _bad(data, error)
+    hidden = data.get("hidden", True)
+    if not isinstance(hidden, bool):
+        _bad(data, "Invalid request.")
+    async with _EDIT_LOCK:
+        if len(s.custom_methods()) >= 40:
+            _bad(data, "At most 40 added payment methods: delete one you don't use first.")
+        res = s.payment_custom_add(d, hidden, "panel")
+    if res["status"] != "ok":
+        _bad(data, f"\"{d['name']}\" is already a payment method.")
+    mid = res["mid"]
+    audit("shop_payment_added", request, sess, {"method": mid, "hidden": hidden})
+    _pay_send(request, *s.payment_method_message("added", mid, res["history_id"], d))
+    cur = s._payment_customs()[mid]
+    undo = {"route": "shop/pay/method", "body": {"id": mid, "def": {**_pay_custom_view(cur), "deleted": True},
+                                                 "expect": _pay_custom_view(cur)}}
+    return _ok(data, {"methods": _pay_methods(), "undo": undo, "id": mid,
+                      "note": f"{d['name']} added" + (" (hidden: customers don't see it until you show it)." if hidden
+                                                     else ". Customers can choose it from now on.")})
+
+
+def _pay_def_from(body, cur: dict):
+    """A full definition from a {flag, currency, rate, label, receipt_ids, deleted} body for an added method (kind, name
+    and the text it was added with stay)."""
+    s = S()
+    if not isinstance(body, dict):
+        return None, "Invalid request."
+    d, error = s.payment_custom_clean({k: body[k] for k in ("flag", "currency", "rate", "label", "receipt_ids")
+                                       if k in body}, existing=cur)
+    if error:
+        return None, error
+    deleted = body.get("deleted", cur.get("deleted", False))
+    if not isinstance(deleted, bool):
+        return None, "Invalid request."
+    d["deleted"] = deleted
+    return d, None
+
+
+def _pay_expect(s, raw, cur: dict):
+    """The definition the page showed, completed with the text it was added with (the page doesn't send it back)."""
+    if not isinstance(raw, dict):
+        return None
+    return {**raw, "text": cur["text"]}
+
+
+@route("shop/pay/method_check", "POST")
+async def api_pay_method_check(request, sess):
+    s = S()
+    if not s._web_rate(f"apanel:paycheck:{sess['id']}", 60, 60):
+        raise PanelError(429, "Too many requests. Wait a minute.", "rate")
+    data = await ap._body(request)
+    cur = s._payment_customs().get(data.get("id")) if isinstance(data.get("id"), str) else None
+    if cur is None:
+        return _j({"ok": False, "error": "Only a method you added can be changed or deleted here."}, 400)
+    d, error = _pay_def_from(data.get("def"), cur)
+    if error:
+        return _j({"ok": False, "error": error}, 400)
+    out = {"ok": True, "def": _pay_custom_view(d), "preview": _pay_add_preview(d),
+           "open_orders": s.payment_open_orders_with(cur["name"])}
+    if d["deleted"] and not cur.get("deleted") and out["open_orders"]:
+        out = {"ok": False, "error": f"{out['open_orders']} order(s) not paid yet use {cur['name']}: it can't be deleted "
+                                     "until they are paid or cancelled. Hide it instead."}
+        return _j(out, 400)
+    return _j(out)
+
+
+@route("shop/pay/method", "POST")
+async def api_pay_method(request, sess):
+    """{id, def: {flag, currency, rate, label, receipt_ids, deleted}, expect (the definition the page showed), idem}: an
+    added method's settings, 🗑 delete (deleted: true; refused while orders not paid yet use it) or back (false)."""
+    data, replay = await ap._shop_action(request, sess, "payedit", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    mid = data.get("id")
+    cur = s._payment_customs().get(mid) if isinstance(mid, str) else None
+    if cur is None:
+        _bad(data, "Only a method you added can be changed or deleted here.")
+    d, error = _pay_def_from(data.get("def"), cur)
+    if error:
+        _bad(data, error)
+    async with _EDIT_LOCK:
+        cur = s._payment_customs().get(mid)
+        res = s.payment_custom_apply(mid, d, _pay_expect(s, data.get("expect"), cur), "panel")
+    if res["status"] == "changed":
+        return _changed(data, None, {"id": mid, "def": _pay_custom_view(res["now"])})
+    if res["status"] == "same":
+        _bad(data, "Nothing changed.")
+    if res["status"] != "ok":
+        _bad(data, res.get("error") or "That isn't possible.")
+    was, now = bool(res["from"].get("deleted")), bool(d["deleted"])
+    if now and not was:
+        ev, event, note = "shop_payment_deleted", "deleted", f"{cur['name']} deleted. Orders placed with it keep it."
+        detail = {"method": mid}
+    elif was and not now:
+        ev, event, note = "shop_payment_added", "restored", f"{cur['name']} is back."
+        detail = {"method": mid, "restored": True}
+    else:
+        ev, event, note = "shop_payment_changed", "changed", f"{cur['name']}: saved."
+        detail = {"method": mid}
+    audit(ev, request, sess, detail)
+    _pay_send(request, *s.payment_method_message(event, mid, res["history_id"], d))
+    undo = {"route": "shop/pay/method", "body": {"id": mid, "def": _pay_custom_view(res["from"]),
+                                                 "expect": _pay_custom_view(d)}}
+    return _ok(data, {"methods": _pay_methods(), "undo": undo, "note": note})
 
 
 # --- 👥 Coworker prices (owner, 9 Dec 2026: "Add the option to add coworkers prices as well") ---------------------------
