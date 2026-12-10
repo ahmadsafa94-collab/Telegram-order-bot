@@ -1096,6 +1096,9 @@ def _sample_into_blob(blob: dict, orders: list, mode: str) -> dict:
           o["id"], o["stage"] in ("payment", "receipt"), own, 0] for o in orders if o["stage"] != "delivered"]
     blob["d"] = d + list(blob.get("d") or [])
     blob["p"] = p + list(blob.get("p") or [])
+    oi = {str(o["id"]): [o["at"][:10], o["price"], 0] for o in orders if o["stage"] != "delivered"}
+    if oi:   # Pending Orders' cards: date and total (owner, 10 Dec 2026)
+        blob["oi"] = {**oi, **(blob.get("oi") or {})}
     return blob
 
 
@@ -1147,9 +1150,17 @@ def sample_direct(path: str, query, orders: list, flavour: str = "app"):
         o = _sample_find(orders, neg)
         if not o:
             return 404, {"error": "Not found"}
-        return 200, {"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
-                     "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending",
-                     "credentials": o["text"] if o["stage"] == "delivered" else SAMPLE_NOT_YET}
+        out = {"fulfilment_id": o["id"], "order_id": o["id"], "name": o["name"], "date": o["at"],
+               "price": o["price"], "status": "delivered" if o["stage"] == "delivered" else "pending",
+               "credentials": o["text"] if o["stage"] == "delivered" else SAMPLE_NOT_YET}
+        if o["stage"] == "delivered":   # the Mini App draws the website's delivered card too (owner, 10 Dec 2026)
+            card = s._detail_card((o["id"], o["id"], o["item"], o["text"], o["at"]), None, 0, o["item"])
+            if card:
+                card["fulfilment_id"] = o["id"]
+                if o["addon"]:   # as the website's sample card: a plan + its add-on, named with both
+                    card["title"] = f"{card['title']} + {s.addon_short_name(o['addon'])}"
+                out["card"] = card
+        return 200, out
     if path == "/api/delivery":
         neg = _sample_neg(query, "delivery_id")
         if neg is None:

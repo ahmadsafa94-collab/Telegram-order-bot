@@ -6782,6 +6782,20 @@ def _mini_app_admin_edits() -> tuple:
 COWORKER_TAB_LIMIT = 60
 
 
+def _pending_order_info(order_ids) -> dict:
+    """{order id: [day "YYYY-MM-DD", total, 1 when a discount code paid it all]} for the Mini App's Pending Orders cards
+    (the subs blob's "oi"; owner, 10 Dec 2026)."""
+    ids = [int(i) for i in order_ids][:60]
+    if not ids:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute(f"SELECT id, created_at, total, payment_method FROM orders WHERE id IN ({','.join('?' * len(ids))})",
+                        ids).fetchall()
+    conn.close()
+    return {str(i): [(at or "")[:10], round(float(t or 0), 2), 1 if m == "Discount Code (Full)" else 0]
+            for i, at, t, m in rows}
+
+
 def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: bool = False, open_view: str = "") -> str:
     """Builds the Mini App URL. When user_id is known, subscription data and
     custom admin-added items are encoded as a base64 query param (?subs=...)
@@ -6960,6 +6974,9 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
                    and _edit_unit_problem(db_get_fulfilment(fid)) is None) else 0]
             for fid, oid, iid, fstate, ostatus, f_uid in pend_rows
         ]
+        # each pending order's date, total and "free with a discount code" (owner, 10 Dec 2026: Pending Orders drawn like
+        # the website's, one card per order, "Order #N · 9 Dec 2026 · $80.00")
+        order_info = _pending_order_info(sorted({r[1] for r in pend_rows}))
         # Custom items — exclude out-of-stock ones so the Mini App catalog
         # automatically stays in sync with the admin's stock toggles
         custom_filtered = [item for item in custom if item[0] not in oos_ids]
@@ -6999,6 +7016,7 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
         data = {
             "d": delivered,
             "p": pending,
+            **({"oi": order_info} if order_info else {}),
             "c": custom_filtered,
             "oos": oos_ids,
             "po": price_overrides,
@@ -25371,7 +25389,26 @@ def _delivery_only_detail(delivery_id: int, user_id: int, coworker_id):
         "status": "delivered",
         "credentials": message or "",
         "imported": bool(sheet_ref),   # from before the bot (no order, no price)
+        "card": _detail_card((delivery_id, order_id, item_id, message, delivered_at), None, 0, item_id),
     }
+
+
+_DETAIL_DELIVERY_COLS = "id, order_id, item_id, message, delivered_at"
+
+
+def _detail_card(deliv, info_json, fid: int, item_id) -> dict:
+    """The website's delivered card (web_delivery_card) for the Mini App's subscription page (owner, 10 Dec 2026: "shown
+    in the salesbot exactly as they are shown in the website"), with the unit's id for the 🎫 ticket. Never fails the
+    page: None when it can't be made."""
+    try:
+        card = web_delivery_card(tuple(deliv), info_json)
+        card["fulfilment_id"] = int(fid or 0)
+        for r in card.get("remarks") or []:   # the 🆘 form is under the Shop's Support tab here
+            r["text"] = str(r.get("text") or "").replace("here on the website: Help & support →", "here in the Shop: Support →")
+        return card
+    except Exception:
+        logger.exception("my_order_detail: the delivered card couldn't be made")
+        return None
 
 
 async def http_my_order_detail(request):
@@ -25415,7 +25452,7 @@ async def http_my_order_detail(request):
     name = fid_title(fid, item_id)
     price = _coworker_unit_price_by_id(item_id, coworker_id) if item_id in MENU else 0
 
-    credentials = None
+    credentials, card = None, None
     if state == "delivered":
         # The real delivered message, not the originally-submitted form
         # data — iMD auto-registration in particular can end up with a
@@ -25434,10 +25471,10 @@ async def http_my_order_detail(request):
                 (order_id, item_id, fid),
             ).fetchone()[0]
             deliv = conn.execute(
-                "SELECT message FROM deliveries WHERE order_id = ? AND item_id = ? ORDER BY id LIMIT 1 OFFSET ?",
+                f"SELECT {_DETAIL_DELIVERY_COLS} FROM deliveries WHERE order_id = ? AND item_id = ? ORDER BY id LIMIT 1 OFFSET ?",
                 (order_id, item_id, rank),
             ).fetchone() or conn.execute(
-                "SELECT message FROM deliveries WHERE order_id = ? AND item_id = ? ORDER BY id LIMIT 1",
+                f"SELECT {_DETAIL_DELIVERY_COLS} FROM deliveries WHERE order_id = ? AND item_id = ? ORDER BY id LIMIT 1",
                 (order_id, item_id),
             ).fetchone()
         else:
@@ -25449,12 +25486,14 @@ async def http_my_order_detail(request):
                 (order_id, item_id, user_id, fid),
             ).fetchone()[0]
             deliv = conn.execute(
-                "SELECT message FROM deliveries WHERE order_id = ? AND item_id = ? AND user_id = ? "
+                f"SELECT {_DETAIL_DELIVERY_COLS} FROM deliveries WHERE order_id = ? AND item_id = ? AND user_id = ? "
                 "ORDER BY id LIMIT 1 OFFSET ?",
                 (order_id, item_id, user_id, rank),
             ).fetchone()
         conn.close()
-        credentials = deliv[0] if deliv else None
+        credentials = deliv[3] if deliv else None
+        if deliv:   # the website's delivered card, drawn the same way in the Mini App (owner, 10 Dec 2026)
+            card = _detail_card(deliv, info_json, fid, item_id)
     if credentials is None:
         credentials = (
             format_fulfilment_info(item_id, info_json) if info_json
@@ -25469,6 +25508,7 @@ async def http_my_order_detail(request):
         "price": price,
         "status": "delivered" if state == "delivered" else "pending",
         "credentials": credentials,
+        **({"card": card} if card else {}),
     }, headers=_imd_search_cors_headers())
 
 

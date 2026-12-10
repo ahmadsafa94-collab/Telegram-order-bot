@@ -682,6 +682,139 @@ body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on sh
 .up-saved-row .p{font-weight:750}
 .up-saved-row .x{border:none;background:rgba(248,113,113,.15);color:#ef4444;border-radius:50%;width:26px;height:26px;cursor:pointer}
 /* 🌐 The website's own look (design D, 2 Dec 2026) is in web_theme.css / web_theme.js, which only the website loads. */
+/* ══ My Subscriptions, Pending Orders and Support's 🆘 / 🔑 forms like the website's (owner, 10 Dec 2026): the website's
+   card layout (web_theme.css / web_help.css, html.web) in the Mini App's dark theme (and Telegram's light one) ══ */
+html:not(.web){--m-card:var(--bg2);--m-line:rgba(var(--fg-rgb),.09);--m-line2:rgba(var(--fg-rgb),.18);--m-soft:rgba(var(--fg-rgb),.05);
+  --m-em:var(--teal2);--m-em-soft:rgba(var(--acc2-rgb),.14);
+  --m-ok-bg:rgba(34,197,94,.15);--m-ok:#4ade80;--m-run-bg:rgba(59,130,246,.16);--m-run:#93c5fd;
+  --m-pay-bg:rgba(234,179,8,.15);--m-pay:#fcd34d;--m-need-bg:rgba(249,115,22,.16);--m-need:#fdba74;--m-warn-bg:rgba(239,68,68,.14);--m-warn:#fca5a5}
+html:not(.web)[data-theme="light"]{--m-ok-bg:#e3f2e8;--m-ok:#17603f;--m-run-bg:#e6eef8;--m-run:#244a7a;--m-pay-bg:#fbeed2;--m-pay:#6b4500;
+  --m-need-bg:#fae5dc;--m-need:#8a2f0f;--m-warn-bg:#fdecea;--m-warn:#8a1c1c}
+html:not(.web) .wt-ic{width:20px;height:20px;flex:none;display:block}
+html:not(.web) .wt-subs{display:flex;flex-direction:column;gap:12px}
+html:not(.web) .wt-sub{display:flex;flex-direction:column;gap:10px;width:100%;box-sizing:border-box;background:var(--m-card);border:1px solid var(--m-line);
+  border-radius:20px;box-shadow:var(--card-sh,none);padding:14px 16px;text-align:left;font:inherit;color:var(--text)}
+html:not(.web) .wt-sub-row{display:flex;align-items:center;gap:12px;min-width:0}
+html:not(.web) .wt-sub-del{flex-direction:row;align-items:center;gap:12px;cursor:pointer;min-height:72px}
+html:not(.web) .wt-sub-del:active{opacity:.85}
+html:not(.web) .wt-sub-del .wt-o-main{flex:1}
+html:not(.web) .wt-sub-del .wt-chip{flex:none}
+html:not(.web) .wt-sub-off{cursor:default}
+html:not(.web) .wt-sub-chev{width:20px;height:20px;flex:none;color:var(--hint)}
+html:not(.web) .wt-o-logo{flex:none}
+html:not(.web) .wt-o-logo img,html:not(.web) .wt-o-logo.wt-cat-logo-ic{width:44px;height:44px;border-radius:12px;object-fit:contain;background:#f6efe1;padding:5px;display:grid;place-items:center;box-sizing:border-box}
+html:not(.web) .wt-cat-logo-ic{color:#0f6b4f}
+html:not(.web) .wt-cat-logo-ic .wt-ic{width:28px;height:28px}
+html:not(.web) .wt-o-main{display:flex;flex-direction:column;min-width:0;font-size:13px;color:var(--hint);line-height:1.4}
+html:not(.web) .wt-o-main b{font-size:15px;color:var(--text);font-weight:700;overflow-wrap:anywhere}
+html:not(.web) .wt-sub-meta{font-size:13px;color:var(--hint)}
+html:not(.web) .wt-chip{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}
+html:not(.web) .wt-chip-dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+html:not(.web) .wt-chip-ok{background:var(--m-ok-bg);color:var(--m-ok)}
+html:not(.web) .wt-chip-run{background:var(--m-run-bg);color:var(--m-run)}
+@media (max-width:440px){html:not(.web) .wt-sub-del .wt-chip{display:none}}
+html:not(.web) .wt-reason{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:14px;font-size:13.5px;line-height:1.4}
+html:not(.web) .wt-reason .wt-chip-dot{flex:none;margin-top:5px}
+html:not(.web) .wt-reason b{display:block;font-size:14.5px}
+html:not(.web) .wt-reason-pay{background:var(--m-pay-bg);color:var(--m-pay)}
+html:not(.web) .wt-reason-run{background:var(--m-run-bg);color:var(--m-run)}
+html:not(.web) .wt-reason-need{background:var(--m-need-bg);color:var(--m-need)}
+html:not(.web) .wt-sub .pend-action{width:100%;margin:0;min-height:48px;border-radius:14px;font-size:15px;font-weight:700;
+  background:transparent;color:var(--text);border:1.5px solid var(--m-line2);box-shadow:none}
+html:not(.web) .wt-sub .pend-action.teal{background:linear-gradient(135deg,#0d9488,#0891b2);color:#fff;border-color:transparent}
+html:not(.web) .wt-sub .tk-btn{min-height:44px;border-radius:14px;font-size:14px;font-weight:650;color:var(--text)}
+html:not(.web) .wt-viewonly{font-size:12.5px}
+html:not(.web) .wt-clear-unpaid{width:100%;margin:4px 0 0;background:#dc2626;color:#fff;border:0;min-height:48px;border-radius:14px;font-weight:700}
+html:not(.web) .wt-sub-delrow{position:relative}
+html:not(.web) .wt-sub-delrow:not(.wt-notk) .wt-sub-del{padding-bottom:56px}
+html:not(.web) .wt-tk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:36px;padding:0 14px;border-radius:999px;
+  border:1px solid var(--m-line2);background:var(--m-card);color:var(--m-em);font:inherit;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap}
+html:not(.web) .wt-tk-btn .wt-ic{width:16px;height:16px}
+html:not(.web) .wt-tk-row{position:absolute;left:72px;bottom:12px}
+html:not(.web) .wt-tk-card{display:flex;width:100%;min-height:44px;font-size:14px;white-space:normal;text-align:center}
+html:not(.web) .wt-del-body .wt-tk-card{margin-top:18px}
+/* the delivered card */
+html:not(.web) .wt-del-body{padding:0 16px 22px;max-height:78vh;overflow-y:auto}
+html:not(.web) .wt-card-head{display:flex;align-items:center;gap:12px;margin:0 0 12px}
+html:not(.web) .wt-card-head .wt-o-main{flex:1}
+html:not(.web) .wt-facts{margin:0 0 14px;border:1px solid var(--m-line);border-radius:16px;overflow:hidden}
+html:not(.web) .wt-facts div{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;font-size:14px}
+html:not(.web) .wt-facts div+div{border-top:1px solid var(--m-line)}
+html:not(.web) .wt-facts dt{color:var(--hint);flex:none}
+html:not(.web) .wt-facts dd{margin:0;font-weight:650;text-align:right;overflow-wrap:anywhere}
+html:not(.web) .wt-card-sec{font-size:12px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--hint);margin:16px 2px 8px}
+html:not(.web) label.wt-card-sec{display:block}
+html:not(.web) .wt-card-sec.wt-cred-h{text-transform:none;letter-spacing:0;font-size:14.5px;color:var(--text)}
+html:not(.web) .wt-fields{display:flex;flex-direction:column;gap:10px}
+html:not(.web) .wt-field{background:var(--m-ok-bg);border:1px solid rgba(74,222,128,.22);border-radius:16px;padding:10px 12px}
+html:not(.web) .wt-field-l{display:block;font-size:12.5px;font-weight:700;color:var(--m-ok);margin-bottom:6px}
+html:not(.web) .wt-field-row{display:flex;align-items:center;gap:10px}
+html:not(.web) .wt-field-v{flex:1;min-width:0;background:var(--bg);border:1px solid var(--m-line);border-radius:10px;padding:10px 12px;
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;color:var(--text);overflow-wrap:anywhere;user-select:all}
+html:not(.web) .wt-copy{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--m-line2);
+  background:var(--m-card);color:var(--text);font:inherit;font-size:14px;font-weight:700;cursor:pointer}
+html:not(.web) .wt-copy .wt-ic{width:18px;height:18px}
+html:not(.web) .wt-copy.wt-copied{background:#1f8a5b;border-color:#1f8a5b;color:#fff}
+html:not(.web) .wt-field-plain{display:flex;align-items:baseline;gap:8px;padding:2px}
+html:not(.web) .wt-field-plain .wt-field-l{margin:0;font-size:14px}
+html:not(.web) .wt-field-pv{font-size:15px;color:var(--text)}
+html:not(.web) .wt-rawbox{background:var(--m-soft);border:1px solid var(--m-line);border-radius:16px;padding:12px}
+html:not(.web) .wt-raw-t{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.55;margin-bottom:10px;user-select:text}
+html:not(.web) .wt-remarks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+html:not(.web) .wt-remarks li{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:14px;background:var(--m-soft);font-size:13.5px;line-height:1.5;color:var(--text)}
+html:not(.web) .wt-remarks li.wt-warn{background:var(--m-warn-bg);color:var(--m-warn);font-weight:600}
+html:not(.web) .wt-rem-ic{flex:none;min-width:20px;font-size:14px;line-height:1.55;white-space:nowrap}
+html:not(.web) .wt-rem-t{flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-line}
+html:not(.web) .wt-rem-link{display:inline;padding:0;border:0;background:none;font:inherit;font-weight:700;color:var(--m-em);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+html:not(.web) .wt-remarks-after{margin-top:10px}
+html:not(.web) .wt-remarks-top{margin-top:12px}
+html:not(.web) .wt-links{list-style:none;margin:12px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+html:not(.web) .wt-links-first{margin:14px 0 0}
+html:not(.web) .wt-card-sec.wt-cred-h+.wt-links{margin-top:0}
+html:not(.web) .wt-lbtn{display:flex;flex-direction:column;justify-content:center;min-height:48px;padding:9px 14px;border-radius:14px;background:#0f6b4f;color:#fff;text-decoration:none;font-weight:700;font-size:14.5px}
+html:not(.web) .wt-lbtn span{font-weight:400;font-size:12.5px;color:rgba(255,255,255,.82);overflow-wrap:anywhere}
+html:not(.web) .wt-card-close{margin-top:18px}
+/* Support: 🆘 / 🔑 (web_help) */
+html:not(.web) .wh-row{font:inherit;color:inherit;cursor:pointer}
+html:not(.web) .wh-row .wh-logo{display:flex;align-items:center;justify-content:center;width:40px;height:40px;flex:none}
+html:not(.web) .wh-row .wh-logo img{width:36px;height:36px;border-radius:10px;object-fit:cover;display:block}
+html:not(.web) .wh-prominent{border:1.5px solid #E8C46A!important}
+html:not(.web) #whOverlay .sheet{position:relative}
+html:not(.web) .wh-x{position:absolute;top:10px;right:12px;width:40px;height:40px;border:0;border-radius:50%;background:transparent;font-size:26px;line-height:1;color:var(--hint);cursor:pointer}
+html:not(.web) .wh-lead{margin:0 2px 6px;font-size:15px;line-height:1.5;color:var(--text)}
+html:not(.web) .wh-src,html:not(.web) .wt-tk-opts{display:flex;flex-direction:column;gap:8px}
+html:not(.web) .wt-tk-opt{text-align:left;padding:12px 14px;min-height:48px;border-radius:14px;border:1.5px solid var(--m-line2);background:var(--m-card);font:inherit;font-size:15px;
+  font-weight:600;color:var(--text);cursor:pointer}
+html:not(.web) .wt-tk-opt[aria-checked="true"]{border-color:var(--m-em);background:var(--m-em-soft)}
+html:not(.web) .wh-sub{display:flex;flex-direction:row;align-items:center;gap:12px}
+html:not(.web) .wh-sub-t{display:flex;flex-direction:column;gap:3px;min-width:0}
+html:not(.web) .wh-sub-meta{font-size:13px;color:var(--hint);overflow-wrap:anywhere;font-weight:400}
+html:not(.web) .wh-sub-open{font-size:12.5px;font-weight:700;color:var(--m-pay)}
+html:not(.web) .wh-pane{margin-top:4px}
+html:not(.web) .wt-tk-help{margin-top:10px;padding:12px 14px;border-radius:14px;background:var(--m-pay-bg);font-size:14px;line-height:1.5;color:var(--text);white-space:pre-line;overflow-wrap:anywhere}
+html:not(.web) .wt-tk-msg{display:block;width:100%;box-sizing:border-box;border:1.5px solid var(--m-line2);border-radius:14px;padding:12px;font:inherit;font-size:16px;
+  resize:vertical;background:var(--bg);color:var(--text)}
+html:not(.web) .wt-tk-msg:focus{border-color:var(--m-em);outline:0}
+html:not(.web) .wh-hint{margin:6px 2px 0;font-size:13px;color:var(--hint);line-height:1.45}
+html:not(.web) .wt-tk-file{display:flex;flex-direction:column;gap:6px;margin-top:4px;font-size:14px;color:var(--hint);min-width:0}
+html:not(.web) .wt-tk-file input{max-width:100%;font:inherit;font-size:14px;color:var(--text)}
+html:not(.web) .wt-tk-err{color:var(--red);font-size:14px;margin:10px 0 0}
+html:not(.web) .wt-tk-err:empty{display:none}
+html:not(.web) .wt-tk-send{margin-top:14px}
+html:not(.web) .wt-tk-done{padding:16px;border-radius:16px;background:var(--m-em-soft);color:var(--text);font-weight:650;margin:4px 0 14px;line-height:1.45}
+html:not(.web) .wh-steps{margin:8px 0 12px;padding-left:22px;font-size:15px;line-height:1.55;color:var(--text)}
+html:not(.web) .wh-steps li{margin:6px 0}
+html:not(.web) .wh-link{color:var(--m-em);font-weight:700;text-decoration:underline;overflow-wrap:anywhere}
+html:not(.web) .wh-how{margin-top:6px}
+html:not(.web) .wh-still-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:15px}
+html:not(.web) .wh-still-row .btn{width:100%}
+html:not(.web) .wh-devs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+html:not(.web) .wh-dev{min-height:52px;border-radius:14px;border:1.5px solid var(--m-line2);background:var(--m-card);font:inherit;font-size:15px;font-weight:700;color:var(--text);cursor:pointer}
+html:not(.web) .wh-dev[aria-selected="true"]{border-color:var(--m-em);background:var(--m-em-soft)}
+html:not(.web) .wh-dev-pane{margin-top:12px}
+html:not(.web) a.btn.wh-dl{display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;width:100%;text-align:center}
+html:not(.web) .wh-dl2{display:block;margin-top:10px}
+html:not(.web) .wh-tip{margin:14px 2px 0;padding:10px 12px;border-radius:12px;background:var(--m-em-soft);font-size:14px;line-height:1.5}
 </style>
 </head>
 <body>
@@ -1982,6 +2115,505 @@ function syncBasket(){
   }
 }
 
+// ════ Shared by the website and the Mini App (owner, 10 Dec 2026: "Let the pending and delivered subscriptions be shown in
+// the salesbot exactly as they are shown in the website" and "add the tabs of the website [to the Support tab]"). Moved
+// here from web_theme.js and web_help.js (the Telegram Mini App loads only this file): the product logos, the pending
+// reasons, the delivered card (wtDrawCard) with its Copy buttons, and Help's 🆘 "My UpToDate is not working" and 🔑 "I
+// can't log in to iMD". The website keeps its own data calls (webApi) and login steps; the Mini App gets the same from its
+// own API with its Telegram token (whApi, maOpenDelivery). The website's styles stay in web_theme.css / web_help.css
+// (html.web); the Mini App's dark versions are in this file's <style> (html:not(.web)). ════
+// the website's helpers (web_theme.js) for the Mini App, which doesn't load that file
+if(typeof wtEsc!=='function') window.wtEsc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+if(typeof wtEl!=='function') window.wtEl=html=>{ const w=document.createElement('div'); w.innerHTML=html.trim(); return w.firstElementChild; };
+if(typeof wtIc!=='function'){
+  const P={chev:'<path d="m9 6 6 6-6 6"/>',
+    books:'<path d="M4 19.5V5a1.5 1.5 0 0 1 1.5-1.5H9v16H5.5A1.5 1.5 0 0 1 4 18zM9 3.5h4v16H9zM13.6 4.6l3.6-1 3.4 14.5-3.6 1z"/>',
+    chat:'<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.1A8 8 0 1 1 20 12z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01" stroke-width="2.6"/>',
+    copy:'<rect x="8.5" y="8.5" width="11" height="11" rx="2.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>'};
+  window.wtIc=(n,cls)=>'<svg class="wt-ic'+(cls?' '+cls:'')+'" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(P[n]||'')+'</svg>';
+}
+if(!WEB_MODE){ LOGOS.mksap=LOGOS.mksap||'img/logo-mksap.png'; LOGOS.boardvitals=LOGOS.boardvitals||'img/logo-boardvitals.png'; }   // as web_theme.js gives the website
+// the Mini App's own ends of the delivered card and the 🆘 form (the website's are in web_theme.js / web_help.js)
+const MA_DEL_FID={};   // delivery id → its unit: the Mini App's 🎫 ticket continues in the chat, by unit
+function maTicketBtn(fid,cls){
+  const b=document.createElement('button'); b.type='button'; b.className='wt-tk-btn '+(cls||''); b.dataset.fid=String(+fid);
+  b.innerHTML=wtIc('chat')+'<span>Open a ticket</span>';
+  b.onclick=e=>{ e.stopPropagation(); wtCloseDelivery(); ticketFor(+fid); };
+  return b;
+}
+if(typeof wtCloseDelivery!=='function') window.wtCloseDelivery=function(){ const o=document.getElementById('wtDelOverlay'); if(o) o.classList.remove('on'); };
+if(typeof wtTicketBtn!=='function') window.wtTicketBtn=function(did,cls){ const fid=MA_DEL_FID[did]; return fid?maTicketBtn(fid,cls):document.createComment('no ticket'); };
+if(typeof whUtdStart!=='function') window.whUtdStart=function(did){ whUtdForm((typeof did==='number'&&did>0)?did:0); };
+// 🆘 the form's data: the website's /api/web/ticket?mode=utd, the Mini App's /api/utd_problem (the same server code)
+async function whApi(method,payload){
+  if(WEB_MODE) return webApi(method,'ticket?mode=utd',payload);
+  const reason=ordersUnavailableReason(); if(reason) return {ok:false,error:reason};
+  try{
+    const r=await fetch(withAuth('/api/utd_problem'),method==='GET'?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload||{})});
+    const d=await r.json().catch(()=>({}));
+    return r.ok&&d.ok!==false?Object.assign({ok:true},d):{ok:false,error:d.error||'Something went wrong. Please try again.'};
+  }catch(e){ return {ok:false,error:'Network error — please try again.'}; }
+}
+const WH_UTD_T=WEB_MODE?{here:'I bought it on this website',other:'I bought it on Telegram',
+    none:'We couldn’t find an UpToDate subscription bought on this website with this account. If you bought it on Telegram, choose “I bought it on Telegram”.',
+    noneErr:'No UpToDate subscription was bought on this website with this account. Choose “I bought it on Telegram”.'}
+  :{here:'I bought it here, in this Telegram shop',other:'I bought it somewhere else (I’ll type the username)',
+    none:'We couldn’t find an UpToDate subscription bought with this Telegram account. If you bought it somewhere else, choose “I bought it somewhere else”.',
+    noneErr:'No UpToDate subscription was bought with this Telegram account. Choose “I bought it somewhere else”.'};
+let whImdHelp=null;   // the Mini App: Help's iMD links, from /api/imd_help
+async function whLoadImdHelp(){
+  try{ const r=await fetch((API_BASE||BOT_API_DEFAULT)+'/api/imd_help'); const d=await r.json(); if(d&&d.ok&&d.imd_help) whImdHelp=d.imd_help; }catch(e){}
+}
+
+// a product's logo, as on the old My orders rows: UpToDate, iMD, AMBOSS have theirs, the rest a books icon
+function wtLogoId(itemId,name){
+  const i=String(itemId||''), s=String(name||'');
+  if(/^imd_/.test(i)||/\bimd\b/i.test(s)) return 'imd';
+  if(/^up_/.test(i)||/^item[13]$/.test(i)||/uptodate/i.test(s)) return 'uptodate';
+  if(/amboss/i.test(i)||i==='item4'||/amboss/i.test(s)) return 'amboss';
+  if(/^mksap/i.test(i)||/\bmksap\b/i.test(s)) return 'mksap';
+  if(/^boardvitals/i.test(i)||/board\s*vitals/i.test(s)) return 'boardvitals';
+  return '';
+}
+function wtLogo(itemId,name,size){
+  const id=wtLogoId(itemId,name), z=size||44;
+  return id&&LOGOS[id]?'<span class="wt-o-logo"><img src="'+wtEsc(LOGOS[id])+'" alt="" width="'+z+'" height="'+z+'"></span>':'<span class="wt-o-logo wt-cat-logo-ic">'+wtIc('books')+'</span>';
+}
+function wtDay(at){ const t=String(at||'').slice(0,10); if(!/^\d{4}-\d\d-\d\d$/.test(t)) return ''; const d=new Date(t+'T12:00:00');
+  return d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}); }
+// why a subscription is still pending, in plain words, from the order's and its units' real state
+function wtPendReason(o,units,need){
+  const st=o.status;
+  if(st==='awaiting_payment'||st==='awaiting_receipt')
+    return ['pay','Waiting for your payment receipt',need.some(n=>!n.imd_retry)?'Pay and upload your receipt; we also need your account details (the button below).':'Pay and upload your receipt below.'];
+  if(st==='awaiting_confirmation')
+    return ['run','Payment being checked',o.payment_method==='Discount Code (Full)'?'Free with your discount code: waiting for our confirmation.':'We received your receipt and are checking it.'];
+  if(st==='rejected') return ['need','Payment not accepted','Please contact us on WhatsApp or Telegram.'];
+  if(need.some(n=>!n.imd_retry)) return ['need','We need your account details','Fill them in below, so we can deliver it.'];
+  // Medical Toolkit (owner, 8 Dec 2026): set up by itself the moment the payment is confirmed
+  if(units.length&&units.every(u=>TOOLKIT.has(u.item_id))) return ['run','Being set up now','Your Medical Toolkit order is delivered instantly.'];
+  return ['run','Will be delivered within 48 hours',WEB_MODE?'We email you when it’s ready.':'We’ll send it to you here in Telegram when it’s ready.'];
+}
+// ── the delivered card (owner, 6 Dec 2026): the Mini App's delivery template laid out neatly, a Copy button for each field
+function wtCopy(btn,text,what){
+  const done=()=>{ showToast((what||'Text')+' copied'); const l=btn&&btn.querySelector('span'); if(!l) return;
+    btn.classList.add('wt-copied'); l.textContent='Copied'; clearTimeout(btn._wt); btn._wt=setTimeout(()=>{ btn.classList.remove('wt-copied'); l.textContent='Copy'; },1400); };
+  const fall=()=>{ const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); }catch(e){} ta.remove(); done(); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fall); else fall();
+}
+function wtField(label,value,what){
+  const f=wtEl('<div class="wt-field"><span class="wt-field-l"></span><div class="wt-field-row"><code class="wt-field-v"></code>'
+    +'<button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div></div>');
+  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-v').textContent=value;
+  const b=f.querySelector('.wt-copy'); b.setAttribute('aria-label','Copy the '+what.toLowerCase()); b.onclick=()=>wtCopy(b,value,what);
+  return f;
+}
+// a field with nothing to copy (iMD by email link: "Username — set by you", owner 9 Dec 2026)
+// shown as plain text, without a box (owner, 9 Dec 2026)
+function wtFieldPlain(label,value){
+  const f=wtEl('<div class="wt-field-plain"><span class="wt-field-l"></span><span class="wt-field-pv"></span></div>');
+  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-pv').textContent=value;
+  return f;
+}
+function wtDrawCard(body,c){
+  body.textContent='';
+  const head=wtEl('<div class="wt-card-head">'+wtLogo(c.item_id,c.title,48)+'<span class="wt-o-main"><b></b><span></span></span>'
+    +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span></div>');
+  head.querySelector('b').textContent=String(c.title||''); head.querySelector('.wt-o-main span').textContent=(c.order_id?'Order #'+(+c.order_id):'Delivered');
+  body.appendChild(head);
+  const facts=wtEl('<dl class="wt-facts"><div><dt>Subscription</dt><dd class="wt-f-sub"></dd></div><div><dt>Date</dt><dd class="wt-f-date"></dd></div></dl>');
+  facts.querySelector('.wt-f-sub').textContent=String(c.title||'')+(c.duration?' · '+c.duration:'');
+  facts.querySelector('.wt-f-date').textContent=(c.date||'—')+(c.duration?' ('+c.duration+')':'');
+  body.appendChild(facts);
+  const sec=(t,cls)=>{ const h=document.createElement('div'); h.className='wt-card-sec'+(cls?' '+cls:''); h.textContent=t; body.appendChild(h); };
+  const okUrl=u=>/^https:\/\/[a-z0-9.-]+(\/[^\s"'<>]*)?$/i.test(String(u||''));   // https only
+  const links=(c.links||[]).filter(l=>okUrl(l.url));
+  // a button that opens its https address in a new tab: the label, the address under it
+  const linkBtn=(l,cls)=>{ const a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-lbtn'+(cls?' '+cls:'');
+    a.appendChild(document.createTextNode(String(l.label||''))); const u=document.createElement('span'); u.textContent=String(l.url).replace(/^https:\/\//,''); a.appendChild(u); return a; };
+  const linkList=(ls,cls)=>{ const ul=document.createElement('ul'); ul.className='wt-links'+(cls?' '+cls:'');
+    ls.forEach(l=>{ const li=document.createElement('li'); li.appendChild(linkBtn(l)); ul.appendChild(li); }); body.appendChild(ul); };
+  if(c.structured){
+    const web=c.kind==='uptodate_web';
+    sec(web?(c.app_title||'App credentials'):'Your login',web?'wt-cred-h':'');
+    const box=document.createElement('div'); box.className='wt-fields'+(web?' wt-fields-app':''); body.appendChild(box);
+    const lbl=c.username_label||'Username';
+    if(c.username) box.appendChild(wtField(lbl,c.username,lbl));
+    if(c.password) box.appendChild(wtField('Password',c.password,'Password'));
+    if(c.set_by_you){ box.appendChild(wtFieldPlain('Username','set by you')); box.appendChild(wtFieldPlain('Password','set by you')); }
+    if(c.web_username){
+      sec(c.web_title||('Website credentials'+(c.web_host?' ('+c.web_host+')':'')),'wt-cred-h');
+      const wb=document.createElement('div'); wb.className='wt-fields wt-fields-web'; body.appendChild(wb);
+      wb.appendChild(wtField('Username',c.web_username,'Website username'));
+      if(c.password) wb.appendChild(wtField('Password',c.password,'Website password'));
+      const site=links.filter(l=>l.style==='site');
+      if(site.length) linkList(site,'wt-links-site');
+    }
+  } else {
+    sec('Your delivery');
+    const raw=wtEl('<div class="wt-rawbox"><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div>');
+    raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
+    const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
+  }
+  // iMD by email link (owner, 9 Dec 2026): the red notes ("You received an email by iMD …") above Forgot / Change password
+  let remarks=c.remarks||[];
+  const top=c.set_by_you?remarks.filter(r=>r.warn):[];
+  if(top.length) remarks=remarks.filter(r=>!r.warn);
+  // iMD (owner, 7 Dec 2026): "Forgot / Change your iMD password" in their own group right under the login
+  const pw=(c.pw_links||[]).filter(l=>okUrl(l.url));
+  const drawPw=()=>{ if(pw.length) linkList(pw,'wt-links-pw'); };
+  // the notes (✏️ WEB_DELIVERY_NOTES in bot.py): the emoji marker, the text, and its link words as a link — an https
+  // address in a new tab, or "utd_problem": the "My UpToDate is not working" form (web_help.js) for this subscription
+  const did=+c.delivery_id||0;
+  const notes=(rs,cls)=>{
+    const ul=document.createElement('ul'); ul.className='wt-remarks'+(cls?' '+cls:'');
+    rs.forEach(r=>{ const li=document.createElement('li'); li.className=(r.warn?'wt-warn':'')+(r.icon?'':' wt-noicon');
+      if(r.icon){ const i=document.createElement('span'); i.className='wt-rem-ic'; i.setAttribute('aria-hidden','true'); i.textContent=String(r.icon); li.appendChild(i); }
+      const t=document.createElement('span'); t.className='wt-rem-t'; const text=String(r.text||''), lk=r.link||null, at=lk?text.indexOf(String(lk.text||'')):-1;
+      if(lk&&lk.text&&at>=0){
+        let a=null;
+        if(lk.action==='utd_problem'&&typeof whUtdStart==='function'){
+          a=document.createElement('button'); a.type='button'; a.className='wt-rem-link wt-utd-report';
+          a.onclick=()=>{ wtCloseDelivery(); whUtdStart(did); };
+        } else if(okUrl(lk.url)){ a=document.createElement('a'); a.href=lk.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-rem-link'; }
+        if(a){ a.textContent=String(lk.text); t.appendChild(document.createTextNode(text.slice(0,at))); t.appendChild(a); t.appendChild(document.createTextNode(text.slice(at+String(lk.text).length))); }
+        else t.textContent=text;
+      } else t.textContent=text;
+      li.appendChild(t); ul.appendChild(li); });
+    body.appendChild(ul);
+  };
+  if(top.length) notes(top,'wt-remarks-top');
+  drawPw();
+  const btns=links.filter(l=>l.style!=='site');
+  if(btns.length&&c.links_first) linkList(btns,'wt-links-first');
+  if(remarks.length){ sec('Remarks'); notes(remarks); }
+  if(btns.length&&!c.links_first){ if(c.links_title) sec(c.links_title,'wt-cred-h'); linkList(btns); }
+  if((c.remarks_after||[]).length) notes(c.remarks_after,'wt-remarks-after');
+  // no "full delivery message" under a structured card (owner, 7 Dec 2026); codes/serials keep their raw box above
+  if(did) body.appendChild(wtTicketBtn(did,'wt-tk-card'));   // the same button at the bottom of the card
+  const close=document.createElement('button'); close.type='button'; close.className='btn sec wt-card-close'; close.textContent='Close'; close.onclick=wtCloseDelivery; body.appendChild(close);
+}
+// ── the iMD texts (the owner changes wording here; the links come from the server: _web_imd_help in bot.py) ──
+const WEB_HELP_IMD={
+  title:'Quick fixes',
+  intro:'Most login problems are fixed in a minute:',
+  forgot:'Reset your password here',
+  change:'…or change it here',
+  update:'Make sure the app is updated, then try again.',
+  howBtn:'How to download / update the app on my device',
+  devicesQ:'Which device do you use?',
+  devices:[['windows','Windows'],['android','Android'],['ios','iOS (iPhone / iPad)'],['macos','macOS']],
+  android:{steps:['Open the link below on your Android phone or tablet: it downloads the latest iMD app.',
+                  'Open the downloaded file and install it (allow installing from this source if Android asks).',
+                  'Open iMD and log in.'], link:['android','Download / update the iMD app for Android']},
+  windows:{steps:['Download and install the BlueStacks Android emulator from its official site.',
+                  'Open BlueStacks.',
+                  'Inside BlueStacks, download the iMD Android app from the link below and install (or update) it.',
+                  'Open iMD inside BlueStacks and log in.'], link:['bluestacks','Download BlueStacks (official site)'],
+           link2:['android','iMD app for Android (open it inside BlueStacks)']},
+  macos:{steps:['There is no iMD app on the App Store.','It can be installed on a Mac outside the App Store (sideloaded): download it with the button below and follow the steps on that page.'],
+         link:['mac','Download / update the iMD app for Mac']},
+  ios:{steps:['There is no iMD app on the App Store, and no app can be used on iPhone or iPad.',
+              'Use the web version instead, in Safari or any browser:'], link:['web','imdweb.org'], plain:true},   // shown as it is (owner, 6 Dec 2026)
+  webTip:'You can also use iMD in your browser: ',
+  still:'Still not working?',
+  ticket:'Open a ticket',
+  contact:'Contact us on '
+};
+function whLink(url,label,cls){
+  const u=String(url||'');
+  if(!/^https:\/\/[^\s"'<>]+$/.test(u)) return null;   // https only
+  const a=document.createElement('a'); a.href=u; a.target='_blank'; a.rel='noopener noreferrer'; a.className=cls||'wh-link'; a.textContent=label;
+  return a;
+}
+function whImdUrls(){ return (typeof WEB!=='undefined'&&WEB&&WEB.imd_help)||whImdHelp||{}; }
+function whDevice(){
+  const ua=navigator.userAgent||'';
+  if(/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1)) return 'ios';
+  if(/Android/.test(ua)) return 'android';
+  if(/Windows/.test(ua)) return 'windows';
+  if(/Macintosh|Mac OS X/.test(ua)) return 'macos';
+  return 'windows';
+}
+
+// ── the sheet both use ──
+function whSheet(){
+  let o=document.getElementById('whOverlay');
+  if(!o){
+    o=wtEl('<div class="overlay" id="whOverlay"><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="whTitle">'
+      +'<div class="sheet-handle"></div><button type="button" class="wh-x" aria-label="Close">×</button><div class="sheet-title" id="whTitle"></div><div id="whBody" class="wt-del-body"></div></div></div>');
+    o.addEventListener('click',e=>{ if(e.target===o) whClose(); });
+    o.querySelector('.wh-x').onclick=whClose;
+    document.body.appendChild(o);
+  }
+  return o;
+}
+function whOpen(title){ const o=whSheet(); document.getElementById('whTitle').textContent=title; const b=document.getElementById('whBody'); b.textContent=''; b.scrollTop=0; o.classList.add('on'); return b; }
+function whClose(){ const o=document.getElementById('whOverlay'); if(o) o.classList.remove('on'); }
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ const o=document.getElementById('whOverlay'); if(o&&o.classList.contains('on')) whClose(); } });
+function whEl(tag,cls,text){ const e=document.createElement(tag); if(cls) e.className=cls; if(text!=null) e.textContent=String(text); return e; }
+function whBtn(text,cls,fn){ const b=whEl('button',cls||'btn',text); b.type='button'; b.onclick=fn; return b; }
+
+let whUtd=null;
+// Step 1 is always the choice (owner, 6 Dec 2026): bought on this website → pick it from the list; bought in Telegram →
+// the UpToDate username, and the password only if the customer changed it. Then the screenshot (required) and a note.
+async function whUtdForm(did){
+  const body=whOpen('My UpToDate is not working');
+  body.appendChild(whEl('div','t-meta wh-loading','Loading…'));
+  const d=await whApi('GET');
+  body.textContent='';
+  if(!d.ok){ body.appendChild(whEl('p','wt-tk-err',d.error||'Could not open the form. Please try again.')); return; }
+  const subs=d.subscriptions||[];
+  whUtd={source:'',did:null,photo:'',reading:null,telegram:!!d.telegram};
+  body.appendChild(whEl('p','wh-lead','Send us a screenshot of what you see. Our admins will review it and you will be notified.'));
+  body.appendChild(whEl('div','wt-card-sec','Where did you buy it?'));
+  const src=whEl('div','wh-src'); src.setAttribute('role','radiogroup'); body.appendChild(src);
+  const webPane=whEl('div','wh-pane wh-pane-web'), tgPane=whEl('div','wh-pane wh-pane-tg'); webPane.hidden=tgPane.hidden=true;
+  body.appendChild(webPane); body.appendChild(tgPane);
+  const pick=k=>{ whUtd.source=k; src.querySelectorAll('button').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.src===k)));
+    webPane.hidden=k!=='web'; tgPane.hidden=k!=='telegram'; };
+  [['web',WH_UTD_T.here],['telegram',WH_UTD_T.other]].forEach(([k,label])=>{
+    const b=whBtn(label,'wt-tk-opt wh-src-opt',()=>pick(k)); b.dataset.src=k; b.setAttribute('role','radio'); b.setAttribute('aria-checked','false'); src.appendChild(b); });
+  // bought on this website: their delivered UpToDate subscriptions
+  if(subs.length){
+    webPane.appendChild(whEl('div','wt-card-sec','Which subscription?'));
+    const opts=whEl('div','wt-tk-opts wh-subs'); opts.setAttribute('role','radiogroup'); webPane.appendChild(opts);
+    subs.forEach(s=>{
+      const o=whEl('button','wt-tk-opt wh-sub'); o.type='button'; o.setAttribute('role','radio'); o.dataset.did=String(+s.delivery_id);
+      const lg=wtEl(wtLogo(String(s.item_id||'up_'),'UpToDate',36)); lg.classList.add('wh-sub-logo'); o.appendChild(lg);
+      const t=whEl('span','wh-sub-t'); t.appendChild(whEl('b',null,s.title||'UpToDate'));
+      const day=(typeof wtDay==='function'&&wtDay(s.date))||'';
+      t.appendChild(whEl('span','wh-sub-meta',[s.order_id?'Order #'+(+s.order_id):'',day,s.username?'Username: '+s.username:''].filter(Boolean).join(' · ')));
+      if(s.open) t.appendChild(whEl('span','wh-sub-open','We’re already looking at this one'));
+      o.appendChild(t);
+      o.onclick=()=>{ whUtd.did=+s.delivery_id; opts.querySelectorAll('.wh-sub').forEach(x=>x.setAttribute('aria-checked',String(x===o))); };
+      o.setAttribute('aria-checked','false'); opts.appendChild(o);
+    });
+    if(subs.length===1) opts.firstChild.click();
+  }else{
+    const none=whEl('p','wt-tk-help wh-none',WH_UTD_T.none);
+    webPane.appendChild(none);
+  }
+  if(did){ const o=webPane.querySelector('.wh-sub[data-did="'+(+did)+'"]'); if(o){ pick('web'); o.click(); } }
+  // bought on Telegram: username (required), password only if they changed it
+  tgPane.appendChild(wtEl('<label class="wt-card-sec" for="whUser">Your UpToDate username</label>'));
+  const userIn=whEl('input','wt-tk-msg wh-user'); userIn.id='whUser'; userIn.maxLength=100; userIn.autocomplete='off'; userIn.autocapitalize='none'; userIn.spellcheck=false;
+  userIn.placeholder='The username you log in with'; tgPane.appendChild(userIn);
+  tgPane.appendChild(wtEl('<label class="wt-card-sec" for="whPass">Password (optional)</label>'));
+  const passIn=whEl('input','wt-tk-msg wh-pass'); passIn.id='whPass'; passIn.type='password'; passIn.maxLength=100; passIn.autocomplete='off';
+  tgPane.appendChild(passIn);
+  tgPane.appendChild(whEl('p','wh-hint','Only if you changed it yourself; leave empty if you still use the password we gave you.'));
+  // the rest
+  body.appendChild(whEl('div','wt-card-sec','Screenshot of the problem (required)'));
+  const pl=wtEl('<label class="wt-tk-file wh-file"><input type="file" accept="image/jpeg,image/png,image/webp" id="whFile"><span>Choose a screenshot</span></label>'); body.appendChild(pl);
+  const fi=pl.querySelector('input');
+  fi.onchange=()=>{ const f=fi.files&&fi.files[0]; whUtd.photo=''; pl.querySelector('span').textContent=f?f.name:'Choose a screenshot';
+    if(!f){ whUtd.reading=null; return; }
+    whUtd.reading=new Promise(res=>{ const r=new FileReader(); r.onload=()=>{ whUtd.photo=String(r.result||'').split(',')[1]||''; res(); }; r.onerror=()=>res(); r.readAsDataURL(f); }); };
+  body.appendChild(wtEl('<label class="wt-card-sec" for="whNote">Anything to add? (optional)</label>'));
+  const ta=whEl('textarea','wt-tk-msg'); ta.id='whNote'; ta.maxLength=2000; ta.rows=3; ta.placeholder='What happens when you try to use it'; body.appendChild(ta);
+  const err=whEl('p','wt-tk-err'); err.setAttribute('role','alert'); body.appendChild(err);
+  const send=whBtn('Send to our admins','btn wt-tk-send wh-send',null); body.appendChild(send);
+  send.onclick=async()=>{
+    err.textContent='';
+    if(whUtd.reading) await whUtd.reading;
+    if(!whUtd.source){ err.textContent='Choose where you bought your UpToDate subscription.'; return; }
+    if(whUtd.source==='web'&&!whUtd.did){ err.textContent=subs.length?'Choose your UpToDate subscription.':WH_UTD_T.noneErr; return; }
+    if(whUtd.source==='telegram'&&!userIn.value.trim()){ err.textContent='Type your UpToDate username.'; return; }
+    if(!whUtd.photo){ err.textContent='Please add a screenshot of the problem.'; return; }
+    send.disabled=true; send.textContent='Sending…';
+    const payload={source:whUtd.source,note:ta.value.trim(),photo:whUtd.photo};
+    if(whUtd.source==='web') payload.delivery_id=whUtd.did; else { payload.username=userIn.value.trim(); if(passIn.value) payload.password=passIn.value; }
+    const r=await whApi('POST',payload);
+    send.disabled=false; send.textContent='Send to our admins';
+    if(!r.ok){ err.textContent=r.error||'Could not send it. Please try again.'; return; }
+    passIn.value=''; body.textContent='';
+    body.appendChild(whEl('div','wt-tk-done wh-done',r.text||'Thanks — our admins will review it and you will be notified.'));
+    body.appendChild(whBtn('My tickets','btn',()=>{ whClose(); openTickets(); }));
+    body.appendChild(whBtn('Close','btn sec wt-card-close',whClose));
+  };
+  body.appendChild(whBtn('Cancel','btn sec wt-card-close',whClose));
+}
+
+// ── 2. I can't log in to iMD ──
+async function whImdStart(){
+  if(!WEB_MODE&&!whImdHelp) await whLoadImdHelp();   // the Mini App asks the bot for the links (the website has them in WEB)
+  const u=whImdUrls(), T=WEB_HELP_IMD, body=whOpen(T.title);
+  body.appendChild(whEl('p','wh-lead',T.intro));
+  const ol=whEl('ol','wh-steps wh-fixes');
+  const li1=whEl('li'); const a1=whLink(u.forgot,T.forgot,'wh-link wh-forgot'), a2=whLink(u.change,T.change,'wh-link wh-change');
+  if(a1) li1.appendChild(a1); if(a2){ li1.appendChild(document.createElement('br')); li1.appendChild(a2); }
+  ol.appendChild(li1); ol.appendChild(whEl('li',null,T.update)); body.appendChild(ol);
+  body.appendChild(whBtn(T.howBtn,'btn wh-how',()=>whImdDevice(whDevice())));
+  body.appendChild(whEl('div','wt-card-sec wh-still',T.still));
+  whStillRow(body);
+  body.appendChild(whBtn('Close','btn sec wt-card-close',whClose));
+}
+async function whStillRow(body){
+  const box=whEl('div','wh-still-row'); body.appendChild(box);
+  const contact=()=>{ const t=(WEB&&WEB.telegram)||'', w=(WEB&&WEB.whatsapp)||'';
+    box.appendChild(whEl('span',null,WEB_HELP_IMD.contact));
+    const wa=w?whLink('https://wa.me/'+encodeURIComponent(w),'WhatsApp'):null, tg=whLink(t,'Telegram');
+    if(wa) box.appendChild(wa); if(wa&&tg) box.appendChild(whEl('span',null,' or ')); if(tg) box.appendChild(tg); };
+  if(!WEB_MODE){   // the Mini App: a ticket about their iMD subscription (in the chat), else Support on Telegram
+    const imd=((SUBS_DATA&&SUBS_DATA.d)||[]).find(r=>/\bimd\b/i.test(String(r[0]||''))&&+r[5]>0);
+    if(imd) box.appendChild(whBtn(WEB_HELP_IMD.ticket,'btn wh-ticket',()=>{ whClose(); ticketFor(+imd[5]); }));
+    else box.appendChild(whBtn('Contact us on Telegram','btn wh-ticket',()=>{ whClose(); openTg('https://t.me/uptodate_admin'); }));
+    return;
+  }
+  if(typeof WEB_SESSION==='undefined'||!WEB_SESSION||!webVerified()){ contact(); return; }
+  const d=await webApi('GET','orders');
+  const imd=((d&&d.delivered)||[]).find(x=>/^imd_/.test(String(x.item_id||'')));
+  if(!imd){ contact(); return; }
+  box.appendChild(whBtn(WEB_HELP_IMD.ticket,'btn wh-ticket',()=>{ whClose(); wtOpenTicket(imd.delivery_id); }));
+}
+function whImdDevice(dev){
+  const u=whImdUrls(), T=WEB_HELP_IMD, body=whOpen(T.howBtn);
+  body.appendChild(whEl('div','wt-card-sec',T.devicesQ));
+  const tabs=whEl('div','wh-devs'); tabs.setAttribute('role','tablist'); body.appendChild(tabs);
+  const pane=whEl('div','wh-dev-pane'); pane.setAttribute('role','tabpanel'); body.appendChild(pane);
+  const show=k=>{
+    tabs.querySelectorAll('button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.dev===k)));
+    pane.textContent=''; pane.dataset.dev=k;
+    const c=T[k], ol=whEl('ol','wh-steps');
+    c.steps.forEach(s=>ol.appendChild(whEl('li',null,s))); pane.appendChild(ol);
+    let main=whLink(u[c.link[0]],c.link[1],c.plain?'wh-link wh-web':'btn wh-dl');
+    if(!main&&k==='macos') main=whLink(u.guide,'iMD installation guide','btn wh-dl');   // no Mac download link in the code yet
+    if(main) pane.appendChild(main);
+    if(c.link2){ const l2=whLink(u[c.link2[0]],c.link2[1],'wh-link wh-dl2'); if(l2) pane.appendChild(l2); }
+    if(k!=='ios'){ const tip=whEl('p','wh-tip',T.webTip); const w=whLink(u.web,'imdweb.org','wh-link wh-web'); if(w) tip.appendChild(w); pane.appendChild(tip); }
+  };
+  T.devices.forEach(([k,label])=>{ const b=whBtn(label,'wh-dev',()=>show(k)); b.dataset.dev=k; b.setAttribute('role','tab'); tabs.appendChild(b); });
+  show(dev);
+  body.appendChild(whBtn('Back','btn sec wt-card-close',whImdStart));
+}
+
+// ── the two rows on Help & support, above "My tickets" ──
+function whBuildRows(){
+  const pc=document.getElementById('pContact'); if(!pc||document.getElementById('whUtdRow')) return;
+  const logo=(id,name)=>{ const s=whEl('span','ci-i wh-logo'); const src=(typeof LOGOS!=='undefined'&&LOGOS[id])||''; if(src){ const i=document.createElement('img'); i.src=src; i.alt=''; i.width=32; i.height=32; s.appendChild(i); } else s.textContent=name; return s; };
+  const row=(id,logoId,emoji,title,sub,fn)=>{
+    const b=whEl('button','contact-row wh-row'); b.type='button'; b.id=id;
+    b.appendChild(logo(logoId,emoji));
+    const t=whEl('span','ci-t'); t.appendChild(whEl('div','ci-n',title)); t.appendChild(whEl('div','ci-s',sub)); b.appendChild(t);
+    b.appendChild(whEl('span','ci-c','›')); b.onclick=fn; return b;
+  };
+  const utd=row('whUtdRow','uptodate','🆘','My UpToDate is not working','Send a screenshot; our admins check it',whUtdStart);
+  utd.classList.add('wh-prominent');
+  const imd=row('whImdRow','imd','🔑','I can’t log in to iMD','Quick fixes and app downloads',whImdStart);
+  const tk=[...pc.querySelectorAll('.contact-row')].find(r=>/openTickets\(\)/.test(r.getAttribute('onclick')||''));
+  if(tk){ tk.parentNode.insertBefore(utd,tk); tk.parentNode.insertBefore(imd,tk); }
+  else{ const h=pc.querySelector('.wt-acct'); pc.insertBefore(imd,h?h.nextSibling:pc.firstChild); pc.insertBefore(utd,imd); }
+}
+// ── the Mini App's My Subscriptions and Pending Orders, drawn like the website's My subscriptions (owner, 10 Dec 2026):
+// a delivered row = logo, name, "Order #N · date", Delivered, › (the card opens on tap) and "Open a ticket" under it;
+// a pending card per order, newest first = logo, names, "Order #N · date · $total", the reason in plain words, then
+// what the customer can do. The data stays the Mini App's (the subs blob, /api/my_order_detail with its card).
+function maDelRow(name,meta,chip,onOpen,did,fid){
+  const b=wtEl('<button type="button" class="wt-sub wt-sub-del">'+wtLogo('',name)
+    +'<span class="wt-o-main"><b class="wt-sub-name"></b><span class="wt-sub-meta"></span></span>'
+    +'<span class="wt-chip wt-chip-'+chip[0]+'"><span class="wt-chip-dot" aria-hidden="true"></span><span class="wt-chip-t"></span></span>'+wtIc('chev','wt-sub-chev')+'</button>');
+  b.querySelector('.wt-sub-name').textContent=String(name||'');
+  b.querySelector('.wt-sub-meta').textContent=meta;
+  b.querySelector('.wt-chip-t').textContent=chip[1];
+  if(onOpen) b.onclick=onOpen; else { b.disabled=true; b.classList.add('wt-sub-off'); b.querySelector('.wt-sub-chev').remove(); }
+  const row=document.createElement('div'); row.className='wt-sub-delrow';
+  row.appendChild(b);
+  if(fid){ if(did) MA_DEL_FID[did]=fid; row.appendChild(maTicketBtn(fid,'wt-tk-row')); } else row.classList.add('wt-notk');
+  return row;
+}
+function maBuildDelSheet(){
+  if(document.getElementById('wtDelOverlay')) return;
+  document.body.appendChild(wtEl('<div class="overlay" id="wtDelOverlay" onclick="if(event.target===this)wtCloseDelivery()"><div class="sheet" role="dialog" aria-labelledby="wtDelTitle">'
+    +'<div class="sheet-handle"></div><div class="sheet-title" id="wtDelTitle">Subscription details</div><div id="wtDelBody" class="wt-del-body"></div></div></div>'));
+}
+// a delivered subscription's card: /api/my_order_detail (the customer's own unit, or a delivery without one) gives the
+// website's card (web_delivery_card); an old link's row that carries its text itself shows that text
+async function maOpenDelivery(did,fid,fb){
+  did=+did||0; fid=+fid||0;
+  maBuildDelSheet();
+  const ov=document.getElementById('wtDelOverlay'), body=document.getElementById('wtDelBody');
+  body.innerHTML='<div class="t-meta" style="padding:12px 0">Loading…</div>'; body.scrollTop=0; ov.classList.add('on');
+  if(!did&&!fid){ wtDrawCard(body,{title:fb&&fb.name||'',order_id:fb&&fb.oid||0,date:wtDay(fb&&fb.date),structured:false,raw:fb&&fb.inline||''}); return; }
+  const reason=ordersUnavailableReason(); if(reason){ body.textContent=reason; return; }
+  try{
+    const resp=await fetch(withAuth('/api/my_order_detail?'+(fid?'fulfilment_id='+fid:'delivery_id='+did)));
+    const data=await resp.json().catch(()=>({}));
+    if(!resp.ok){ body.textContent=data.error||'Could not load this subscription.'; return; }
+    const c=data.card||{delivery_id:did,order_id:data.imported?0:data.order_id,title:data.name,date:wtDay(data.date),
+      structured:false,raw:String(data.credentials||'')};
+    if(c.delivery_id&&(c.fulfilment_id||fid)) MA_DEL_FID[+c.delivery_id]=+c.fulfilment_id||fid;
+    wtDrawCard(body,c);
+  }catch(e){ body.textContent='Could not load this subscription: '+(e.message||String(e))+'. Please try again.'; }
+}
+function maDrawDelivered(el,d){
+  el.textContent='';
+  const list=document.createElement('div'); list.className='wt-subs'; el.appendChild(list);
+  d.forEach(([name,date,creds,oid,did,fid])=>{
+    oid=+oid||0; did=+did||0; fid=+fid||0;   // numbers only (audit, 26 Nov 2026)
+    const inline=typeof creds==='string'?creds:'';
+    const open=(fid||did||inline.trim())?()=>maOpenDelivery(did,fid,{name:String(name),date,oid,inline}):null;
+    list.appendChild(maDelRow(String(name),(oid?'Order #'+oid:'Delivered')+(wtDay(date)?' · '+wtDay(date):''),['ok','Delivered'],open,did,fid));
+  });
+}
+// search results (/api/my_orders?q=): the same rows, delivered or still pending
+function maDrawSearch(el,orders){
+  if(!orders.length){ el.innerHTML='<div class="search-empty">No orders match your search.</div>'; return; }
+  el.textContent='';
+  const list=document.createElement('div'); list.className='wt-subs'; el.appendChild(list);
+  orders.forEach(o=>{
+    const fid=+o.fulfilment_id||0, oid=+o.order_id||0, del=o.status==='delivered';
+    list.appendChild(maDelRow(String(o.name||''),(oid?'Order #'+oid:'')+(wtDay(o.date)?' · '+wtDay(o.date):''),del?['ok','Delivered']:['run','Pending'],
+      del?()=>maOpenDelivery(0,fid):()=>openOrderDetail(fid),0,fid));
+  });
+}
+const MA_UNPAID=new Set(['awaiting_payment','awaiting_receipt','awaiting_confirmation']);
+function maPendingOrders(){
+  const by=new Map();
+  ((SUBS_DATA&&SUBS_DATA.p)||[]).forEach(r=>{ const oid=+r[3]||0; if(!by.has(oid)) by.set(oid,[]); by.get(oid).push(r); });
+  // newest first, as on the website; a preview's sample orders (negative ids) first
+  return [...by.entries()].sort((a,b)=>(a[0]<0)!==(b[0]<0)?(a[0]<0?-1:1):(a[0]<0?a[0]-b[0]:b[0]-a[0]));
+}
+function maDrawPending(el){
+  const orders=maPendingOrders(), oi=(SUBS_DATA&&SUBS_DATA.oi)||{};
+  el.textContent='';
+  if(!orders.length){ el.innerHTML='<div class="empty-sheet"><div class="eico">🛍</div><div style="font-size:14px;font-weight:600">No pending subscriptions</div><div class="t-meta" style="margin-top:6px">Your orders on their way show here.</div></div>'; return; }
+  const list=document.createElement('div'); list.className='wt-subs'; el.appendChild(list);
+  let anyUnpaid=false;
+  orders.forEach(([oid,rows])=>{
+    const info=oi[String(oid)]||[], st=rows.map(r=>r[1]);
+    const status=st.find(s=>MA_UNPAID.has(s))||'paid';
+    const need=rows.filter(r=>r[1]==='needs_info');
+    const r=wtPendReason({status,payment_method:info[2]?'Discount Code (Full)':''},[],need);
+    const names=rows.map(x=>String(x[0]));
+    const mine=rows.some(x=>x[5]!==0)&&!PREVIEW_CW;   // an admin previewing a coworker, or another account's order: view only
+    const many=rows.length>1, fid0=+rows[0][2]||0;
+    if(mine&&rows.some(x=>x[4]&&x[5]!==0)) anyUnpaid=true;
+    const card=wtEl('<div class="wt-sub web-order" data-oid="'+(+oid)+'"><div class="wt-sub-row">'+wtLogo('',names.join(' '))
+      +'<span class="wt-o-main"><b class="wt-sub-name"></b><span class="wt-sub-meta"></span></span></div>'
+      +'<div class="wt-reason wt-reason-'+r[0]+'"><span class="wt-chip-dot" aria-hidden="true"></span><span><b></b><span class="wt-reason-sub"></span></span></div></div>');
+    card.querySelector('.wt-sub-name').textContent=names.join(', ');
+    card.querySelector('.wt-sub-meta').textContent='Order #'+(+oid)+(wtDay(info[0])?' · '+wtDay(info[0]):'')+(info.length>1?' · $'+(+info[1]).toFixed(2):'');
+    card.querySelector('.wt-reason b').textContent=r[1]; card.querySelector('.wt-reason-sub').textContent=r[2];
+    const add=(html,fn)=>{ const b=wtEl(html); if(fn) b.onclick=fn; card.appendChild(b); return b; };
+    if(mine){
+      // 💳 the receipt is sent in the chat, as before (send_receipt); ✍️ the details too (complete_registration)
+      if(status==='awaiting_payment'||status==='awaiting_receipt')
+        add('<button class="pend-action teal" type="button">💳 Pay / upload receipt →</button>',()=>pendAction('send_receipt',fid0,+oid));
+      need.filter(x=>x[5]!==0).forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ Fill in your account details — <span class="wn"></span></button>',
+        ()=>pendAction('complete_registration',+x[2]||0,+oid)); b.querySelector('.wn').textContent=String(x[0]); });
+    } else {
+      add('<div class="t-meta wt-viewonly"></div>').textContent=PREVIEW_CW?'Preview — view only.':'Placed from another account — view only.';
+    }
+    rows.filter(x=>x[6]===1&&+x[2]&&!PREVIEW_CW).forEach(x=>{ const b=add('<button class="tk-btn" type="button"></button>',()=>openEdit(+x[2]));
+      b.textContent='✏️ Edit details'+(many?' — '+String(x[0]):''); });
+    rows.filter(x=>+x[2]).forEach(x=>{ const b=maTicketBtn(+x[2],'wt-tk-card'); if(many) b.querySelector('span').textContent='Open a ticket — '+String(x[0]); card.appendChild(b); });
+    list.appendChild(card);
+  });
+  if(anyUnpaid) list.appendChild(wtEl('<button class="pend-action wt-clear-unpaid" type="button" onclick="clearUnpaidOrders()">🗑 Clear my unpaid pending orders</button>'));
+}
+
 // ── My Subscriptions sheet ────────────────────────────────────────────
 function openOrders(){ switchTab('subs'); }
 
@@ -2016,7 +2648,7 @@ async function runSubsSearch(q){
       el.innerHTML='<div class="search-empty">'+escHtml(data.error||'Could not search your orders.')+'</div>';
       return;
     }
-    renderOrdersList(data.orders||[], true, 'ordersContent');
+    maDrawSearch(el, data.orders||[]);   // the same rows as the list (owner, 10 Dec 2026)
   }catch(e){
     if(seq!==subsSearchSeq) return;
     el.innerHTML='<div class="search-empty">Could not search your orders: '+escHtml(e.message||String(e))+'</div>';
@@ -2038,73 +2670,18 @@ function renderOrders(){
     </div>`;
     return;
   }
-  const {d=[],p=[]}=SUBS_DATA;
-  let html='';
-
-  // ── Delivered subscriptions ──────────────────────────────
-  if(d.length){
-    html+=`<div class="sub-section-lbl">✅ Delivered (${d.length})</div>`;
-    d.forEach(([name,date,creds,oid,did,fid],i)=>{
-      oid=+oid||0; did=+did||0; fid=+fid||0;   // numbers only: they go into onclick handlers (audit, 26 Nov 2026)
-      // A row that knows its fulfilment id opens that subscription's full
-      // detail page (credentials, copy button, ticket button) on its own —
-      // same page the coworker's order list opens.
-      if(fid||(creds===1&&did)){
-        html+=`
-        <div class="sub-row" onclick="openOrderDetail(${fid||0}, ${fid?0:did})" style="flex-direction:column;gap:0;padding:0">
-          <div style="display:flex;align-items:flex-start;gap:10px;padding:11px 15px;width:100%">
-            <div class="sub-icon">✅</div>
-            <div class="sub-info">
-              <div class="sub-name">${escHtml(String(name))}${oid?` <span style="color:var(--hint);font-weight:400">#${escHtml(String(oid))}</span>`:''}</div>
-              ${date?`<div class="sub-meta">${escHtml(String(date))}</div>`:''}
-              <div class="sub-meta" style="color:var(--teal2);margin-top:3px">Tap to view details ›</div>
-            </div>
-            <div class="sub-chevron">›</div>
-          </div>
-          ${fid?`<div style="padding:0 15px 12px;width:100%"><button class="tk-btn" onclick="event.stopPropagation();ticketFor(${fid})">🎫 Send a ticket</button></div>`:''}
-        </div>`;
-        return;
-      }
-      // creds is 1 when details exist (fetched on tap via deliveryId); older
-      // launch links carried the text itself.
-      const inline = typeof creds === 'string' ? creds : '';
-      const hasCredentials = inline.trim().length > 0 || (creds === 1 && did);
-      const panelId = 'cp-'+i;
-      const rowId   = 'cr-'+i;
-      html+=`
-        <div class="sub-row${hasCredentials?' ':'no-tap '}" id="${rowId}"
-          ${hasCredentials?`onclick="toggleCreds('${panelId}','${rowId}',${inline ? 0 : did})"`:''}
-          style="flex-direction:column;gap:0;padding:0">
-          <div style="display:flex;align-items:flex-start;gap:10px;padding:11px 15px;width:100%">
-            <div class="sub-icon">✅</div>
-            <div class="sub-info">
-              <div class="sub-name">${escHtml(String(name))}${oid?` <span style="color:var(--hint);font-weight:400">#${escHtml(String(oid))}</span>`:''}</div>
-              ${date?`<div class="sub-meta">${escHtml(String(date))}</div>`:''}
-              ${hasCredentials?`<div class="sub-meta" style="color:var(--teal2);margin-top:3px">Tap to view credentials ›</div>`:''}
-            </div>
-            ${hasCredentials?`<div class="sub-chevron">›</div>`:''}
-          </div>
-          ${hasCredentials?`
-          <div class="cred-panel" id="${panelId}">
-            <div class="cred-label">Account Details</div>
-            <div class="cred-text">${inline ? escHtml(inline) : 'Loading…'}</div>
-            <button class="cred-copy" onclick="copyCreds(event,'${panelId}')">📋 Copy Details</button>
-          </div>`:''}
-        </div>`;
-    });
+  const d=SUBS_DATA.d||[];
+  if(!d.length){
+    el.innerHTML='<div class="empty-sheet"><div class="eico">📭</div><div style="font-size:14px;font-weight:600">No delivered subscriptions yet</div>'
+      +'<div class="t-meta" style="margin-top:6px">They show here once they are delivered. Orders still on their way are under Pending Orders.</div></div>';
+    return;
   }
-
-  if(html&&SUBS_DATA.dx){
-    html+=`<div class="t-meta" style="text-align:center;padding:8px 15px">Showing the latest ${d.length}. ${SUBS_DATA.dx} older ones are in 📦 My Orders${PREVIEW_CW?'':' or found by the search above'}.</div>`;
+  maDrawDelivered(el,d);   // the website's rows (owner, 10 Dec 2026)
+  if(SUBS_DATA.dx){
+    const n=document.createElement('div'); n.className='t-meta'; n.style.cssText='text-align:center;padding:8px 15px';
+    n.textContent='Showing the latest '+d.length+'. '+SUBS_DATA.dx+' older ones are in 📦 My Orders'+(PREVIEW_CW?'':' or found by the search above')+'.';
+    el.appendChild(n);
   }
-  if(!html){
-    html=`<div class="empty-sheet">
-      <div class="eico">📭</div>
-      <div style="font-size:14px;font-weight:600;margin-bottom:6px">No delivered subscriptions yet</div>
-      <div style="font-size:12px;color:var(--hint)">Your subscriptions appear here once they are delivered. Orders still on their way are under Pending Orders.</div>
-    </div>`;
-  }
-  el.innerHTML=html;
 }
 
 // ── Pending Orders tab ───────────────────────────────────────────────
@@ -2122,59 +2699,7 @@ function renderPending(){
     </div>`;
     return;
   }
-  const {p=[]}=SUBS_DATA;
-  const stateInfo={
-    needs_info:           {icon:'⌛', label:'Action needed: fill in your details', btn:'Complete Registration →', cls:'', action:'complete_registration'},
-    awaiting_receipt:     {icon:'📤', label:'Waiting for your payment receipt',    btn:'Send Receipt Now →',      cls:'teal', action:'send_receipt'},
-    awaiting_confirmation:{icon:'🔍', label:"We've received your receipt — verifying now", btn:null},
-    awaiting_delivery:    {icon:'🔄', label:'Approved — being prepared by our team', btn:null},
-    awaiting_payment:     {icon:'⏳', label:'Waiting for payment', btn:null},
-  };
-  const row=([name,state,fid,oid,,own,editable])=>{
-    fid=+fid||0; oid=+oid||0;   // numbers only: they go into onclick handlers (audit, 26 Nov 2026)
-    const mine=own!==0&&!PREVIEW_CW;   // an admin previewing a coworker only looks
-    const info=stateInfo[state]||{icon:'⏳',label:'In progress',btn:null};
-    return `
-      <div class="sub-row no-tap" style="flex-direction:column;gap:0;padding:0">
-        <div style="display:flex;align-items:flex-start;gap:10px;padding:11px 15px;width:100%">
-          <div class="sub-icon">${info.icon}</div>
-          <div class="sub-info">
-            <div class="sub-name">${escHtml(String(name))}${oid?` <span style="color:var(--hint);font-weight:400">#${escHtml(String(oid))}</span>`:''}</div>
-            <div class="sub-meta">${info.label}</div>
-          </div>
-        </div>
-        ${info.btn&&mine?`<button class="pend-action ${info.cls||''}" onclick="pendAction('${info.action}',${fid||0},${oid||0})">${info.btn}</button>`:''}
-        ${!mine?`<div class="sub-meta" style="padding:0 15px 11px 56px">${PREVIEW_CW?'Preview — view only.':'Placed from another account — view only.'}</div>`:''}
-        ${fid&&editable===1&&!PREVIEW_CW?`<div style="padding:${info.btn&&mine?0:6}px 15px 0;width:100%"><button class="tk-btn" onclick="openEdit(${fid})">✏️ Edit details</button></div>`:''}
-        ${fid?`<div style="padding:${(info.btn&&mine)||(editable===1&&!PREVIEW_CW)?0:6}px 15px 12px;width:100%;${editable===1&&!PREVIEW_CW?'margin-top:8px':''}"><button class="tk-btn" onclick="ticketFor(${fid})">🎫 Send a ticket</button></div>`:''}
-      </div>`;
-  };
-  const groups=[
-    ['⚡ Action needed',                     r=>r[1]==='needs_info'||r[1]==='awaiting_receipt'],
-    ['🔍 Payment being checked',             r=>r[1]==='awaiting_confirmation'],
-    ['🔄 Approved — waiting for delivery',   r=>r[1]==='awaiting_delivery'],
-  ];
-  let html='', used=new Set();
-  groups.forEach(([label,test])=>{
-    const list=p.filter(r=>test(r));
-    list.forEach(r=>used.add(r));
-    if(list.length){ html+=`<div class="sub-section-lbl">${label} (${list.length})</div>`+list.map(row).join(''); }
-  });
-  const rest=p.filter(r=>!used.has(r));
-  const unpaid=rest.filter(r=>r[4]), other=rest.filter(r=>!r[4]);
-  if(other.length) html+=`<div class="sub-section-lbl">⏳ In progress (${other.length})</div>`+other.map(row).join('');
-  if(unpaid.length){
-    html+=`<div class="sub-section-lbl">💳 Not paid yet (${unpaid.length})</div>`+unpaid.map(row).join('')
-      +(!PREVIEW_CW&&unpaid.some(r=>r[5]!==0)?`<button class="pend-action" style="background:#dc2626;margin:8px 15px 4px" onclick="clearUnpaidOrders()">🗑 Clear my unpaid pending orders</button>`:'');
-  }
-  if(!html){
-    html=`<div class="empty-sheet">
-      <div class="eico">✅</div>
-      <div style="font-size:14px;font-weight:600;margin-bottom:6px">No pending orders</div>
-      <div style="font-size:12px;color:var(--hint)">Orders that are paid and on their way, or waiting for something from you, show up here.</div>
-    </div>`;
-  }
-  el.innerHTML=html;
+  maDrawPending(el);   // the website's cards, one per order (owner, 10 Dec 2026)
 }
 
 function toggleCreds(panelId, rowId, deliveryId){
@@ -2291,7 +2816,7 @@ function setTabBadges(){
   const set=(id,n)=>{ const el=document.getElementById(id); el.textContent=n; el.classList.toggle('vis',n>0); };
   // the admin's tabs count every customer's orders, not their own
   set('tbSubs',ADMIN_EDIT?0:(SUBS_DATA&&SUBS_DATA.d?SUBS_DATA.d.length:0));
-  set('tbPending',ADMIN_EDIT?adminPending.length:(SUBS_DATA&&SUBS_DATA.p?SUBS_DATA.p.length:0));
+  set('tbPending',ADMIN_EDIT?adminPending.length:maPendingOrders().length);   // orders, as the website counts them
   const unread=(SUBS_DATA&&SUBS_DATA.an)||0;
   document.getElementById('tbSupportDot').classList.toggle('vis',unread>0);
   document.getElementById('annDot').classList.toggle('vis',unread>0);
@@ -2308,6 +2833,8 @@ if(ADMIN_EDIT){
   document.getElementById('tkSub').textContent='Tickets raised by customers';
   document.getElementById('adminRows').style.display='block';
 }
+// Support: the website's Help rows, 🆘 My UpToDate is not working and 🔑 I can't log in to iMD (owner, 10 Dec 2026)
+if(!WEB_MODE&&!ADMIN_EDIT){ try{ whBuildRows(); }catch(e){ console.error(e); } whLoadImdHelp(); }
 // 🌐 "Open the website" (slice T, 1–2 Dec 2026; only when the bot says so: SUBS_DATA.wl): a one-time link from the
 // bot that opens medicaccounts.app logged in as this Telegram customer (60 seconds, works once).
 if(!WEB_MODE&&SUBS_DATA&&SUBS_DATA.wl&&!ADMIN_EDIT&&!PREVIEW_CW){ const r=document.getElementById('webSiteRow'); if(r) r.style.display=''; }

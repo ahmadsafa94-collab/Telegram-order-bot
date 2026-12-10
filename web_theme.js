@@ -465,35 +465,7 @@ function wtBuildAccountTabs(){
   }
   if(pc&&!pc.querySelector('.wt-faq-list')) pc.appendChild(wtEl('<section class="wt-help-faq" aria-labelledby="wthFaq"><h3 id="wthFaq" class="wt-h3">Questions, answered</h3><div class="wt-faq-list">'+wtFaqHtml('wth')+'</div></section>'));
 }
-// a product's logo, as on the old My orders rows: UpToDate, iMD, AMBOSS have theirs, the rest a books icon
-function wtLogoId(itemId,name){
-  const i=String(itemId||''), s=String(name||'');
-  if(/^imd_/.test(i)||/\bimd\b/i.test(s)) return 'imd';
-  if(/^up_/.test(i)||/^item[13]$/.test(i)||/uptodate/i.test(s)) return 'uptodate';
-  if(/amboss/i.test(i)||i==='item4'||/amboss/i.test(s)) return 'amboss';
-  if(/^mksap/i.test(i)||/\bmksap\b/i.test(s)) return 'mksap';
-  if(/^boardvitals/i.test(i)||/board\s*vitals/i.test(s)) return 'boardvitals';
-  return '';
-}
-function wtLogo(itemId,name,size){
-  const id=wtLogoId(itemId,name), z=size||44;
-  return id&&LOGOS[id]?'<span class="wt-o-logo"><img src="'+wtEsc(LOGOS[id])+'" alt="" width="'+z+'" height="'+z+'"></span>':'<span class="wt-o-logo wt-cat-logo-ic">'+wtIc('books')+'</span>';
-}
-function wtDay(at){ const t=String(at||'').slice(0,10); if(!/^\d{4}-\d\d-\d\d$/.test(t)) return ''; const d=new Date(t+'T12:00:00');
-  return d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}); }
-// why a subscription is still pending, in plain words, from the order's and its units' real state
-function wtPendReason(o,units,need){
-  const st=o.status;
-  if(st==='awaiting_payment'||st==='awaiting_receipt')
-    return ['pay','Waiting for your payment receipt',need.some(n=>!n.imd_retry)?'Pay and upload your receipt; we also need your account details (the button below).':'Pay and upload your receipt below.'];
-  if(st==='awaiting_confirmation')
-    return ['run','Payment being checked',o.payment_method==='Discount Code (Full)'?'Free with your discount code: waiting for our confirmation.':'We received your receipt and are checking it.'];
-  if(st==='rejected') return ['need','Payment not accepted','Please contact us on WhatsApp or Telegram.'];
-  if(need.some(n=>!n.imd_retry)) return ['need','We need your account details','Fill them in below, so we can deliver it.'];
-  // Medical Toolkit (owner, 8 Dec 2026): set up by itself the moment the payment is confirmed
-  if(units.length&&units.every(u=>TOOLKIT.has(u.item_id))) return ['run','Being set up now','Your Medical Toolkit order is delivered instantly.'];
-  return ['run','Will be delivered within 48 hours','We email you when it’s ready.'];
-}
+// (moved to index.html on 10 Dec 2026, shared with the Mini App: wtLogoId, wtLogo, wtDay, wtPendReason)
 let wtSubs={pend:[],dels:[]};
 async function wtRenderSubs(){
   const el=document.getElementById('pendingContent'); if(!el) return;
@@ -564,28 +536,7 @@ function wtSubsDraw(){
     list.appendChild(card);
   });
 }
-// ── the delivered card (owner, 6 Dec 2026): the Mini App's delivery template laid out neatly, a Copy button for each field
-function wtCopy(btn,text,what){
-  const done=()=>{ showToast((what||'Text')+' copied'); const l=btn&&btn.querySelector('span'); if(!l) return;
-    btn.classList.add('wt-copied'); l.textContent='Copied'; clearTimeout(btn._wt); btn._wt=setTimeout(()=>{ btn.classList.remove('wt-copied'); l.textContent='Copy'; },1400); };
-  const fall=()=>{ const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand('copy'); }catch(e){} ta.remove(); done(); };
-  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(fall); else fall();
-}
-function wtField(label,value,what){
-  const f=wtEl('<div class="wt-field"><span class="wt-field-l"></span><div class="wt-field-row"><code class="wt-field-v"></code>'
-    +'<button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div></div>');
-  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-v').textContent=value;
-  const b=f.querySelector('.wt-copy'); b.setAttribute('aria-label','Copy the '+what.toLowerCase()); b.onclick=()=>wtCopy(b,value,what);
-  return f;
-}
-// a field with nothing to copy (iMD by email link: "Username — set by you", owner 9 Dec 2026)
-// shown as plain text, without a box (owner, 9 Dec 2026)
-function wtFieldPlain(label,value){
-  const f=wtEl('<div class="wt-field-plain"><span class="wt-field-l"></span><span class="wt-field-pv"></span></div>');
-  f.querySelector('.wt-field-l').textContent=label; f.querySelector('.wt-field-pv').textContent=value;
-  return f;
-}
+// (moved to index.html on 10 Dec 2026, shared with the Mini App: wtCopy, wtField, wtFieldPlain)
 function wtBuildDelSheet(){
   if(document.getElementById('wtDelOverlay')) return;
   document.body.appendChild(wtEl('<div class="overlay" id="wtDelOverlay" onclick="if(event.target===this)wtCloseDelivery()"><div class="sheet" role="dialog" aria-labelledby="wtDelTitle">'
@@ -601,84 +552,7 @@ async function wtOpenDelivery(did){
   if(!d.ok||!d.card){ body.textContent=d.error||'Could not load this subscription.'; return; }
   wtDrawCard(body,d.card);
 }
-function wtDrawCard(body,c){
-  body.textContent='';
-  const head=wtEl('<div class="wt-card-head">'+wtLogo(c.item_id,c.title,48)+'<span class="wt-o-main"><b></b><span></span></span>'
-    +'<span class="wt-chip wt-chip-ok"><span class="wt-chip-dot" aria-hidden="true"></span>Delivered</span></div>');
-  head.querySelector('b').textContent=String(c.title||''); head.querySelector('.wt-o-main span').textContent=(c.order_id?'Order #'+(+c.order_id):'Delivered');
-  body.appendChild(head);
-  const facts=wtEl('<dl class="wt-facts"><div><dt>Subscription</dt><dd class="wt-f-sub"></dd></div><div><dt>Date</dt><dd class="wt-f-date"></dd></div></dl>');
-  facts.querySelector('.wt-f-sub').textContent=String(c.title||'')+(c.duration?' · '+c.duration:'');
-  facts.querySelector('.wt-f-date').textContent=(c.date||'—')+(c.duration?' ('+c.duration+')':'');
-  body.appendChild(facts);
-  const sec=(t,cls)=>{ const h=document.createElement('div'); h.className='wt-card-sec'+(cls?' '+cls:''); h.textContent=t; body.appendChild(h); };
-  const okUrl=u=>/^https:\/\/[a-z0-9.-]+(\/[^\s"'<>]*)?$/i.test(String(u||''));   // https only
-  const links=(c.links||[]).filter(l=>okUrl(l.url));
-  // a button that opens its https address in a new tab: the label, the address under it
-  const linkBtn=(l,cls)=>{ const a=document.createElement('a'); a.href=l.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-lbtn'+(cls?' '+cls:'');
-    a.appendChild(document.createTextNode(String(l.label||''))); const u=document.createElement('span'); u.textContent=String(l.url).replace(/^https:\/\//,''); a.appendChild(u); return a; };
-  const linkList=(ls,cls)=>{ const ul=document.createElement('ul'); ul.className='wt-links'+(cls?' '+cls:'');
-    ls.forEach(l=>{ const li=document.createElement('li'); li.appendChild(linkBtn(l)); ul.appendChild(li); }); body.appendChild(ul); };
-  if(c.structured){
-    const web=c.kind==='uptodate_web';
-    sec(web?(c.app_title||'App credentials'):'Your login',web?'wt-cred-h':'');
-    const box=document.createElement('div'); box.className='wt-fields'+(web?' wt-fields-app':''); body.appendChild(box);
-    const lbl=c.username_label||'Username';
-    if(c.username) box.appendChild(wtField(lbl,c.username,lbl));
-    if(c.password) box.appendChild(wtField('Password',c.password,'Password'));
-    if(c.set_by_you){ box.appendChild(wtFieldPlain('Username','set by you')); box.appendChild(wtFieldPlain('Password','set by you')); }
-    if(c.web_username){
-      sec(c.web_title||('Website credentials'+(c.web_host?' ('+c.web_host+')':'')),'wt-cred-h');
-      const wb=document.createElement('div'); wb.className='wt-fields wt-fields-web'; body.appendChild(wb);
-      wb.appendChild(wtField('Username',c.web_username,'Website username'));
-      if(c.password) wb.appendChild(wtField('Password',c.password,'Website password'));
-      const site=links.filter(l=>l.style==='site');
-      if(site.length) linkList(site,'wt-links-site');
-    }
-  } else {
-    sec('Your delivery');
-    const raw=wtEl('<div class="wt-rawbox"><div class="wt-raw-t"></div><button type="button" class="wt-copy">'+wtIc('copy')+'<span>Copy</span></button></div>');
-    raw.querySelector('.wt-raw-t').textContent=String(c.raw||'');
-    const b=raw.querySelector('.wt-copy'); b.onclick=()=>wtCopy(b,String(c.raw||''),'Delivery'); body.appendChild(raw);
-  }
-  // iMD by email link (owner, 9 Dec 2026): the red notes ("You received an email by iMD …") above Forgot / Change password
-  let remarks=c.remarks||[];
-  const top=c.set_by_you?remarks.filter(r=>r.warn):[];
-  if(top.length) remarks=remarks.filter(r=>!r.warn);
-  // iMD (owner, 7 Dec 2026): "Forgot / Change your iMD password" in their own group right under the login
-  const pw=(c.pw_links||[]).filter(l=>okUrl(l.url));
-  const drawPw=()=>{ if(pw.length) linkList(pw,'wt-links-pw'); };
-  // the notes (✏️ WEB_DELIVERY_NOTES in bot.py): the emoji marker, the text, and its link words as a link — an https
-  // address in a new tab, or "utd_problem": the "My UpToDate is not working" form (web_help.js) for this subscription
-  const did=wtDelCur;
-  const notes=(rs,cls)=>{
-    const ul=document.createElement('ul'); ul.className='wt-remarks'+(cls?' '+cls:'');
-    rs.forEach(r=>{ const li=document.createElement('li'); li.className=(r.warn?'wt-warn':'')+(r.icon?'':' wt-noicon');
-      if(r.icon){ const i=document.createElement('span'); i.className='wt-rem-ic'; i.setAttribute('aria-hidden','true'); i.textContent=String(r.icon); li.appendChild(i); }
-      const t=document.createElement('span'); t.className='wt-rem-t'; const text=String(r.text||''), lk=r.link||null, at=lk?text.indexOf(String(lk.text||'')):-1;
-      if(lk&&lk.text&&at>=0){
-        let a=null;
-        if(lk.action==='utd_problem'&&typeof whUtdStart==='function'){
-          a=document.createElement('button'); a.type='button'; a.className='wt-rem-link wt-utd-report';
-          a.onclick=()=>{ wtCloseDelivery(); whUtdStart(did); };
-        } else if(okUrl(lk.url)){ a=document.createElement('a'); a.href=lk.url; a.target='_blank'; a.rel='noopener noreferrer'; a.className='wt-rem-link'; }
-        if(a){ a.textContent=String(lk.text); t.appendChild(document.createTextNode(text.slice(0,at))); t.appendChild(a); t.appendChild(document.createTextNode(text.slice(at+String(lk.text).length))); }
-        else t.textContent=text;
-      } else t.textContent=text;
-      li.appendChild(t); ul.appendChild(li); });
-    body.appendChild(ul);
-  };
-  if(top.length) notes(top,'wt-remarks-top');
-  drawPw();
-  const btns=links.filter(l=>l.style!=='site');
-  if(btns.length&&c.links_first) linkList(btns,'wt-links-first');
-  if(remarks.length){ sec('Remarks'); notes(remarks); }
-  if(btns.length&&!c.links_first){ if(c.links_title) sec(c.links_title,'wt-cred-h'); linkList(btns); }
-  if((c.remarks_after||[]).length) notes(c.remarks_after,'wt-remarks-after');
-  // no "full delivery message" under a structured card (owner, 7 Dec 2026); codes/serials keep their raw box above
-  if(wtDelCur) body.appendChild(wtTicketBtn(wtDelCur,'wt-tk-card'));   // the same button at the bottom of the card
-  const close=document.createElement('button'); close.type='button'; close.className='btn sec wt-card-close'; close.textContent='Close'; close.onclick=wtCloseDelivery; body.appendChild(close);
-}
+// (wtDrawCard moved to index.html on 10 Dec 2026, shared with the Mini App)
 // ── "Open a ticket" (owner, 6 Dec 2026): on every delivered subscription (its row and its card). The bot's own ticket
 // flow for that delivery (the Mini App's "🎫 Send a ticket" continues it in the Telegram chat): the server gives the
 // same choices (Uptodate, iMD with its self-help steps, or the generic ones, ticket_choices_for_item), the customer adds
