@@ -697,6 +697,8 @@ def _pay_methods() -> list:
             item["open_orders"] = s.payment_open_orders_with(d["name"])
         if mid == "app:Revolut":
             item["note"] = "Its details are the 🇪🇺 Europe text (edit them there); hiding Revolut hides only this option."
+        elif mid == "country:Europe":
+            item["note"] = "The 🔄 Revolut money app shows these same details: hiding Europe hides only this option."
         elif mid == "card":
             item["note"] = "The card payment link (not editable here)."
         elif mid == "stars":
@@ -713,7 +715,13 @@ def _pay_hide_review(mid: str, hidden: bool) -> dict:
     name = d["name"] if d else {"crypto": "Cryptocurrency", "card": "card", "stars": "Telegram Stars",
                                "chat:Palestine": "Palestine"}.get(mid, mid.partition(":")[2])
     n = s.payment_open_orders_with(name)
-    return {"title": s.payment_method_title(mid), "open_orders": n}
+    out = {"title": s.payment_method_title(mid), "open_orders": n}
+    # review: Revolut's details ARE the Europe text, so hiding one alone still gives the same account through the other
+    twin = {"country:Europe": "app:Revolut", "app:Revolut": "country:Europe"}.get(mid)
+    if hidden and twin and not s.payment_hidden(twin):
+        out["also"] = (f"⚠️ {s.payment_method_title(twin)} shows the same account details and stays shown: hide it too "
+                       "if these details mustn't be given any more.")
+    return out
 
 
 @route("shop/pay/hide_check", "POST")

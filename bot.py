@@ -1600,6 +1600,16 @@ def payment_method_id(method):
     d = _custom_by_name(method)
     if d is not None:
         return d["id"]
+    # review: any spelling ("jordan" from a hand-made Mini App request) is the same method, so a hidden one stays hidden
+    for c in LOCAL_PAYMENT_INSTRUCTIONS_DEFAULT:
+        if c.lower() == low:
+            return f"country:{c}"
+    for a in USA_PAYMENT_APPS_DEFAULT:
+        if a.lower() == low:
+            return f"app:{a}"
+    for mid, d in _payment_customs().items():
+        if d["name"].lower() == low:
+            return mid
     return None
 
 
@@ -2139,6 +2149,8 @@ def payment_custom_clean(data, existing: dict = None) -> tuple:
         if isinstance(rate, bool) or not isinstance(rate, (int, float)) or rate != rate or not 0 < rate <= PAY_RATE_MAX:
             return None, f"The rate: how much 1 USD is in {currency}, a number above 0."
         rate = round(float(rate), 6)
+        if not rate > 0:   # review: a rate that rounds to 0 would make the method vanish (and every amount 0)
+            return None, f"The rate: how much 1 USD is in {currency}, a number above 0."
         if currency == "USD" and rate != 1:
             return None, "Paid in USD: the rate is 1."
         if rate == int(rate):
@@ -9958,6 +9970,10 @@ def checkout_view(order_id: int):
         + f"\n\n*Total: {CURRENCY}{total:.2f}*\n\n"
         + PAYMENT_INSTRUCTIONS
     )
+    chosen = db_get_payment_method(order_id)
+    if payment_hidden(chosen):   # 👁 the method this order chose was hidden since (owner's rule; final review): its button
+        # is gone, so say it here: try again later, or I've Paid if already paid
+        text += f"\n\n⚠️ {chosen}: {PAY_HIDDEN_LATER_TEXT} {PAY_HIDDEN_RECEIPT_NOTE}"
 
     # 👁 only the methods the owner hasn't hidden in 💳 Payments, the ones he added (➕) after the code's (owner, 10 Dec 2026)
     app_icons = {"Ria": "🏦", "Paysend": "📨", "Revolut": "🔄", "TapTap Send": "📲", "Remitly": "📲"}
@@ -22161,8 +22177,8 @@ async def http_create_order(request):
     except (ValueError, KeyError, TypeError, AttributeError):
         return web.json_response({"error": "invalid request body"}, status=400)
 
-    codes = {c.lower(): c for c in reply_bot_payment_method_codes(include_hidden=True)}   # 👁 a hidden one too: the
-    # details were given before the hide, and a customer who paid still gets the order and the receipt check
+    codes = {c.lower(): c for c in reply_bot_payment_method_codes(include_hidden=True)}   # 👁 a hidden one too, but only
+    # onto the customer's unpaid order that had already chosen it (below), or on the owner's instruction
     if payment_method.lower() in codes:
         payment_method = codes[payment_method.lower()]
     elif owner_confirmed and _owner_payment_method_ok(payment_method):
@@ -22222,6 +22238,14 @@ async def http_create_order(request):
             "SELECT id, items_json, COALESCE(credits_applied, 0), discount_code, COALESCE(on_credit, 0) FROM orders "
             "WHERE id = ?", (promo[0],)).fetchone() or existing
     conn.close()
+    if not owner_confirmed and payment_hidden(payment_method) and not (
+            existing and payment_method_id(db_get_payment_method(existing[0])) == payment_method_id(payment_method)):
+        # 👁 hidden in 💳 Payments (review, 10 Dec 2026): taken only onto the customer's own unpaid order that had already
+        # chosen it (the owner's rule for open orders); a NEW order on it is refused, so nobody starts paying a hidden
+        # (perhaps compromised) account through the chat and gets it auto-approved. The chatbot then tells the customer the
+        # team will submit it and sends the owner the receipt (he can create it with owner_confirmed).
+        return web.json_response({"error": pay_hidden_chat_error(payment_method) + " (the owner checks this payment)",
+                                  "unavailable": True}, status=409)
     if existing and not owner_confirmed:
         return await _reuse_unpaid_order(request.app["application"], user_id, existing, order_items, payment_method,
                                          given)

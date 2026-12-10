@@ -97,7 +97,7 @@
       "A page already open with the old list can't use it: the order is refused with \"This payment method isn't available right now, please choose another.\"",
       (r.open_orders ? r.open_orders + " order(s) not paid yet chose it. " : "Orders not paid yet that chose it ") + "keep it (they aren't switched to another method): reopening their payment details shows \"This payment method isn't available right now. Please try again later.\" instead of the details, and I've Paid / Submit receipt stays, so a customer who already paid can still send the receipt, checked against this method's recipient as before. Admin flows don't change.",
       "You get a Telegram message with an ↩️ Undo button (24 hours)."
-    ] : ["Customers can choose it again at once (the bot's checkout, the Mini App, the website, the support chatbot).", "You get a Telegram message with an ↩️ Undo button (24 hours)."];
+    ].concat(r.also ? [r.also] : []) : ["Customers can choose it again at once (the bot's checkout, the Mini App, the website, the support chatbot).", "You get a Telegram message with an ↩️ Undo button (24 hours)."];
     var parts = [h("h2", { text: (hidden ? "Hide: " : "Show: ") + m.title }),
       h("div", { class: "msg warn", role: "alert", text: hidden ? "⚠️ Customers won't be able to choose " + m.title + " or get its details until you show it again." : "Customers will be able to choose " + m.title + " and get its details from now on." }),
       h("ul", { class: "notes" }, notes.map(function (n) { return h("li", { text: n }); })), box, save, cancel];
