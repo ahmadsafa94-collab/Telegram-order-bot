@@ -1036,7 +1036,8 @@
     var methCard = h("section", { class: "card stack" }, [h("h2", { text: "Sign-in methods" }), ml,
       h("div", { class: "row" }, [label, add]), tset, totpBox,
       h("div", { class: "row" }, [h("span", { class: "muted small", text: "Recovery codes left: " + num(f.recovery_left) }), regen])]);
-    show([h("div", { class: "bar" }, [h("h1", { text: "Security" })]), box, h("div", { class: "cols" }, [lockCard, devCard, methCard])]);
+    var pushCard = MAPanel.pushCard ? MAPanel.pushCard() : null;   // 🔔 Notifications (push.js, 11 Dec 2026)
+    show([h("div", { class: "bar" }, [h("h1", { text: "Security" })]), box, h("div", { class: "cols" }, [lockCard, devCard, pushCard, methCard])]);
   }
 
   async function screenActivity() {
@@ -2057,13 +2058,46 @@
     if (st.stage === "verify") return screenVerify(s);
     if (st.stage === "enroll") return screenEnroll(s);
     if (st.stage === "grace") return screenGrace(s);
-    if (st.stage === "ready") { refreshBadge(); refreshWorkBadge(); return screenReady(); }
+    if (st.stage === "ready") { refreshBadge(); refreshWorkBadge(); if (deepRoute()) return; return screenReady(); }
     if (!s.ok && s.status !== 200) { show(h("div", { class: "card narrow" }, [msg("err", s.error || "The panel isn't available.")])); return; }
     return screenLogin(s);
   }
+  // 🔔 deep links (owner, 11 Dec 2026): a tapped notification opens /admin#work/order/612, #orders/pending/612,
+  // #work/tickets/7, #work/chat, #work/utd/problem:4, #shop/stock, #inbox, #security. Kept through the sign-in (also
+  // Telegram's round trip and the trusted device's automatic one) in sessionStorage, routed once the panel is ready.
+  var DEEP = /^(work\/order\/\d{1,9}|orders\/pending(\/\d{1,9})?|work\/tickets\/\d{1,9}|work\/chat|work\/utd\/(renewal|registration|problem|utdorder):\d{1,9}|shop\/stock|inbox|security)$/;
+  function keepDeep(hash) {
+    if (!DEEP.test(hash || "")) return false;
+    try { sessionStorage.setItem("ma_deep", hash); } catch (e) { /* private mode */ }
+    return true;
+  }
+  if (keepDeep(location.hash.slice(1))) history.replaceState(null, "", "/admin");
+  function deepRoute(hash) {
+    if (!hash) { try { hash = sessionStorage.getItem("ma_deep"); sessionStorage.removeItem("ma_deep"); } catch (e) { hash = null; } }
+    if (!hash || !DEEP.test(hash) || st.stage !== "ready") return false;
+    var p = hash.split("/");
+    st.work.order = null; st.work.customer = null;
+    if (p[0] === "work" && p[1] === "order") { st.work.order = Number(p[2]); st.tab = "work"; }
+    else if (p[0] === "work" && p[1] === "tickets") { st.work.seg = "tickets"; st.work.tstatus = "unresolved"; st.work.focus = Number(p[2]); st.tab = "work"; }
+    else if (p[0] === "work" && p[1] === "chat") { st.work.seg = "chat"; st.tab = "work"; }
+    else if (p[0] === "work" && p[1] === "utd") { utdOpen(p[2]); return true; }
+    else if (p[0] === "orders") { st.tab = MAPanel.tabs.orders ? "orders" : "work"; if (p[2] && !MAPanel.tabs.orders) st.work.order = Number(p[2]); }
+    else if (p[0] === "shop") { MAPanel.openStock(); return true; }
+    else st.tab = p[0];
+    screenReady();
+    return true;
+  }
+  window.addEventListener("hashchange", function () {
+    var hsh = location.hash.slice(1);
+    if (keepDeep(hsh)) { history.replaceState(null, "", "/admin"); if (st.stage === "ready") deepRoute(); }
+  });
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", function (e) {   // a tapped notification
+    var hsh = e.data && typeof e.data.deep === "string" ? e.data.deep : "";
+    if (keepDeep(hsh) && st.stage === "ready") deepRoute();
+  });
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
-    money: money, num: num, when: when, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, copyButton: copyButton, kvCopy: kvCopy, textCopy: textCopy, imdSerialBox: imdSerialBox,
+    money: money, num: num, when: when, stepUp: stepUp, guessDevice: guessDevice, deepRoute: deepRoute, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, copyButton: copyButton, kvCopy: kvCopy, textCopy: textCopy, imdSerialBox: imdSerialBox,
     screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
     openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); st.noAuto = true; start(); });

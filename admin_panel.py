@@ -90,7 +90,8 @@ _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css;
            "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8",
            "sheet.js": "text/javascript; charset=utf-8", "cwprices.js": "text/javascript; charset=utf-8",
            "payments.js": "text/javascript; charset=utf-8",
-           "tabs.js": "text/javascript; charset=utf-8"}
+           "tabs.js": "text/javascript; charset=utf-8", "push.js": "text/javascript; charset=utf-8",
+           "icon-180.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{20,128}")
 _RECOVERY_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I/L
@@ -99,7 +100,7 @@ _WARNED: dict = {}
 _TASKS: set = set()
 
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; "
-       "font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 
 def _url_origin(url: str) -> str:
@@ -282,6 +283,19 @@ CREATE TABLE IF NOT EXISTS panel_inbox (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS panel_inbox_src ON panel_inbox (bot, source_id);
 CREATE INDEX IF NOT EXISTS panel_inbox_at ON panel_inbox (created_at);
+CREATE TABLE IF NOT EXISTS panel_push_subs (   -- 🔔 phone notifications (owner, 11 Dec 2026): Web Push subscriptions
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint_hash TEXT UNIQUE NOT NULL, -- SHA-256 hex of the endpoint (the page finds "this device" with it)
+    sub_enc TEXT NOT NULL,             -- {endpoint, p256dh, auth} AES-GCM-encrypted with a key from ADMIN_PANEL_SECRET
+    host TEXT,                         -- the push service's host name (shown, logged)
+    label TEXT,
+    device TEXT,                       -- "iPhone · Safari", like the trusted devices
+    trust_id INTEGER,                  -- the trusted device it was made on: removing that device removes it
+    session_id INTEGER,                -- the sign-in that made it (🚫 Not me on that sign-in removes it)
+    created_at REAL NOT NULL,
+    last_ok REAL,
+    fails INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS panel_bot_stats (
     bot TEXT PRIMARY KEY,
     at REAL NOT NULL,
@@ -322,7 +336,8 @@ CREATE TABLE IF NOT EXISTS panel_previews (   -- G11: the Shop tab's previews (o
 
 _SCHEMA_DONE: dict = {}
 PANEL_TABLES = ("admin_sessions", "admin_passkeys", "admin_totp", "admin_recovery_codes", "admin_challenges",
-                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews", "admin_trusted_devices")
+                "admin_audit", "panel_bot_stats", "panel_inbox", "panel_commands", "panel_previews", "admin_trusted_devices",
+                "panel_push_subs")
 PANEL_META_KEYS = (LOCK_META, RESET_META, "admin_panel_user_handle")
 
 
@@ -468,6 +483,8 @@ def _prune() -> None:
     _x("DELETE FROM admin_audit WHERE at < ?", ((datetime.utcnow() - timedelta(days=400)).isoformat(),))
     _x("DELETE FROM panel_inbox WHERE created_at < ?", (time.time() - INBOX_DAYS * 86400,))
     _x("DELETE FROM panel_commands WHERE created_at < ?", (time.time() - 7 * 86400,))
+    _x("DELETE FROM panel_push_subs WHERE trust_id IS NOT NULL AND trust_id NOT IN (SELECT id FROM "
+       "admin_trusted_devices WHERE revoked_at IS NULL AND expires_at > ?)", (time.time(),))   # 🔔 its trusted device ended
     try:   # review L4: texts and chat data don't outlive their window while the chatbot isn't polling
         _cmd_housekeeping()
     except Exception:
@@ -643,6 +660,10 @@ async def tg_notme_callback(update, context):
         trust_n = _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = 'not me (Telegram)' WHERE "
                      "revoked_at IS NULL AND (id = ? OR created_session = ?)",
                      (time.time(), (srow or {}).get("trust_id") or -1, sid))
+        for tid in [r["id"] for r in _q("SELECT id FROM admin_trusted_devices WHERE id = ? OR created_session = ?",
+                                         ((srow or {}).get("trust_id") or -1, sid))]:
+            push_drop("not me (Telegram)", trust_id=tid)
+        push_drop("not me (Telegram)", session_id=sid)
     audit("notme_from_telegram", detail={"session": sid, "ended": n, "trust_removed": trust_n})
     await q.answer("That sign-in is signed out." if n else "That sign-in had already ended.", show_alert=True)
     try:
@@ -876,8 +897,32 @@ def _trust(request):
     return row
 
 
-def _trust_revoke(why: str, trust_id: int = None) -> int:
-    """Ends one trusted device (trust_id) or all of them."""
+def push_drop(why: str, trust_id: int = None, session_id: int = None, every: bool = False, request=None,
+              sess=None) -> int:
+    """🔔 Removes Web Push subscriptions (owner, 11 Dec 2026): every one, those made on a trusted device, or those made by
+    one sign-in. They go with the same revoke paths as the trusted devices. Audited as push_removed (no endpoint)."""
+    try:
+        if every:
+            n = _x("DELETE FROM panel_push_subs")
+        elif trust_id is not None:
+            n = _x("DELETE FROM panel_push_subs WHERE trust_id = ?", (trust_id,))
+        elif session_id is not None:
+            n = _x("DELETE FROM panel_push_subs WHERE session_id = ? AND trust_id IS NULL", (session_id,))
+        else:
+            return 0
+    except sqlite3.Error:
+        logger.exception("panel: push subscriptions not removed (%s)", why)
+        return 0
+    if n:
+        audit("push_removed", request, sess, {"why": why[:40], "count": n})
+    return n
+
+
+def _trust_revoke(why: str, trust_id: int = None, push: bool = True) -> int:
+    """Ends one trusted device (trust_id) or all of them (and, unless push=False, their phone notifications; all of
+    them when every trust ends)."""
+    if push:
+        push_drop(why, trust_id=trust_id, every=trust_id is None)
     if trust_id is None:
         return _x("UPDATE admin_trusted_devices SET revoked_at = ?, revoked_why = ? WHERE revoked_at IS NULL",
                   (time.time(), why[:40]))
@@ -1927,6 +1972,8 @@ async def api_sessions_revoke(request, sess):
         if t:
             _x("UPDATE admin_sessions SET revoked_at = ?, revoked_why = 'trusted device signed out' WHERE trust_id = ? "
                "AND id != ? AND revoked_at IS NULL", (time.time(), target["trust_id"], sess["id"]))
+    if n and sid != sess["id"]:   # 🔔 its own (untrusted) notification subscriptions go with it
+        push_drop("signed out from the panel", session_id=sid, request=request, sess=sess)
     audit("session_revoked", request, sess, {"id": sid, **({"trust_removed": target["trust_id"]} if t else {})})
     resp = _j({"ok": True, "signed_out": sid == sess["id"], "changed": n, "trust_removed": bool(t)})
     if sid == sess["id"]:
@@ -1953,8 +2000,8 @@ async def api_trust_add(request, sess):
               (sess["id"], old["id"] if old else -1))
     if mine:   # one trust per sign-in, unless it replaces the one this browser carries (🚫 Not me ends it whole)
         raise PanelError(409, "This sign-in already trusted a device.", "already_trusted")
-    if old is not None:   # trusting it again replaces its record (and its cookie)
-        _trust_revoke("replaced", trust_id=old["id"])
+    if old is not None:   # trusting it again replaces its record (and its cookie); its notifications move to the new one
+        _trust_revoke("replaced", trust_id=old["id"], push=False)
     raw = secrets.token_urlsafe(32)
     now = time.time()
     _x("INSERT INTO admin_trusted_devices (token_hash, tg_id, label, device, ua_hash, ip, created_session, created_at, "
@@ -1962,6 +2009,8 @@ async def api_trust_add(request, sess):
        (_trust_hash(raw), _admin_id(), label, _device(request.headers.get("User-Agent", "")), _ua_family_hash(request),
         _ip(request), sess["id"], now, now, now + TRUST_SECONDS))
     trust = _q("SELECT * FROM admin_trusted_devices WHERE token_hash = ?", (_trust_hash(raw),), one=True)
+    if old is not None:
+        _x("UPDATE panel_push_subs SET trust_id = ? WHERE trust_id = ?", (trust["id"], old["id"]))
     dropped = [r["id"] for r in _trusted_list()][TRUST_MAX_DEVICES:]   # newest first: the oldest go
     for tid in dropped:
         _trust_revoke("more than %d devices" % TRUST_MAX_DEVICES, trust_id=tid)
@@ -2072,6 +2121,7 @@ INBOX_MAX_BODY = 4000
 # so its messages are notifications, even though they inherit this variable.
 _OWNER_TASK = contextvars.ContextVar("panel_owner_task", default=None)
 _INBOX_ADDS = {"n": 0}
+INBOX_HOOKS: list = []   # called with (bot, kind, text, ref, callbacks, item id) for every new unread item (panel_push)
 _SEND_ENDPOINTS = {"sendMessage": None, "sendPhoto": "photo", "sendDocument": "document", "sendVideo": "video",
                    "sendAnimation": "animation", "sendVoice": "voice", "sendAudio": "audio", "sendMediaGroup": "album"}
 _KEY_CALLER_BOT = {"PANEL_UTDREG_KEY": "utdreg", "PANEL_TOOLKIT_KEY": "toolkit", "PANEL_CHATBOT_KEY": "chatbot"}
@@ -2203,6 +2253,12 @@ def inbox_add(bot: str, text: str, buttons=None, media_kind: str = None, media_f
         new_id = cur.lastrowid if cur.rowcount else 0
     finally:
         conn.close()
+    if new_id and not read:   # 🔔 a phone notification for what the owner must act on (panel_push, 11 Dec 2026)
+        for hook in INBOX_HOOKS:
+            try:
+                hook(bot, kind, text, ref if ref else _ref_of(text), list(cb or ()), new_id)
+            except Exception:
+                logger.exception("panel: inbox hook failed")
     _INBOX_ADDS["n"] += 1
     if _INBOX_ADDS["n"] % 200 == 1:   # the 90 days are kept also while nobody signs in (review M1)
         try:
@@ -2401,6 +2457,7 @@ CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbo
 UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
 SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync", "coworker", "payedit")   # G11 editor + preview; G12
 # Stock: serials, reseller sync; G11 👥 Coworker prices (own prices and the default discount); G11 💳 Payments (payedit)
+PUSH_ACTIONS = ("push",)   # 🔔 phone notifications (panel_push, 11 Dec 2026)
 ORDER_ACTIONS = ("orders", "delivered", "sheet")   # G13–G15 Orders tab: Pending, Delivered, 📑 Excel (panel_orders.can())
 SHOP_STEPUP_SECONDS = 15 * 60       # the owner works through a queue; the lock switch keeps its 5 minutes
 IDEM_SECONDS = 10 * 60
@@ -2414,7 +2471,8 @@ HIDDEN = "•••••• (hidden)"
 def shop_actions_on() -> set:
     """The actions switched on: the shop's (part A), the support chatbot's (CHAT_ACTIONS, part B), @Utdreg_bot's
     (UTD_ACTIONS, part C) and the Shop tab's (SHOPTAB_ACTIONS, G11), one setting."""
-    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS) | set(SHOPTAB_ACTIONS) | set(ORDER_ACTIONS)
+    every = set(SHOP_ACTIONS) | set(CHAT_ACTIONS) | set(UTD_ACTIONS) | set(SHOPTAB_ACTIONS) | set(ORDER_ACTIONS) \
+        | set(PUSH_ACTIONS)
     raw = _env("ADMIN_PANEL_ACTIONS").lower()
     if not raw or raw == "all":
         return every
