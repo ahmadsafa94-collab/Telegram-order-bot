@@ -30645,6 +30645,7 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
         db_use_held_serials(order_id, fulfilment_id)
         _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
+    (context.application.bot_data.get("imd_valid_until") or {}).pop(str(fulfilment_id), None)  # used: not for a re-run
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
 
     await query.edit_message_text(
@@ -33947,9 +33948,16 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     # even loads, so put the one-tap manual delivery right here rather than
     # making the admin go hunting for it in Pending Orders.
     fulfilment_id = data.get("fulfilment_id")
-    seen_until = extract_valid_until(page_text) if (step_is_renew and page_text) else None
-    if seen_until and fulfilment_id:
-        context.application.bot_data.setdefault("imd_valid_until", {})[str(fulfilment_id)] = seen_until
+    # The expiry this (latest) run's page showed, for 📤 Send iMD Details Now. Not step 1 of a 2-Year renewal: that
+    # date covers one year only and the order is two. A run whose page shows none clears an earlier run's date.
+    seen_until = (extract_valid_until(page_text)
+                  if (step_is_renew and page_text and not (duration == "2y" and imd2y_step == 1)) else None)
+    if fulfilment_id:
+        seen_store = context.application.bot_data.setdefault("imd_valid_until", {})
+        if seen_until:
+            seen_store[str(fulfilment_id)] = seen_until
+        else:
+            seen_store.pop(str(fulfilment_id), None)
     fallback_buttons = []
     if fulfilment_id:
         fallback_buttons.append(
