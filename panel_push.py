@@ -141,8 +141,11 @@ def _vapid_header(endpoint: str) -> str:
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
     key, pub = _vapid()
     u = urlsplit(endpoint)
+    port = u.port
+    # the push service's origin (RFC 8292 §2): no default port, as the browser's origin has none
+    aud = f"{u.scheme}://{u.hostname}" + (f":{port}" if port and port != {"https": 443, "http": 80}.get(u.scheme) else "")
     head = _b64u(json.dumps({"typ": "JWT", "alg": "ES256"}, separators=(",", ":")).encode())
-    claims = _b64u(json.dumps({"aud": f"{u.scheme}://{u.netloc}", "exp": int(time.time()) + 12 * 3600,
+    claims = _b64u(json.dumps({"aud": aud, "exp": int(time.time()) + 12 * 3600,
                                "sub": ap.origin() if ap.origin().startswith("https://") else
                                "https://admin.medicaccounts.app"}, separators=(",", ":")).encode())
     r, s = decode_dss_signature(key.sign(f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256())))
@@ -179,18 +182,25 @@ def encrypt(payload: bytes, p256dh: str, auth: str) -> bytes:
 
 # --- subscriptions --------------------------------------------------------------------------------------------------
 
+_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+
+
 def _endpoint_ok(endpoint: str) -> bool:
-    if not isinstance(endpoint, str) or len(endpoint) > 1024 or any(c in endpoint for c in " \r\n\t\"'<>\\"):
+    """Only https://<a push service's host>[:443]/... (review, 11 Dec 2026: a plain ASCII host name, nothing else in the
+    authority, so the URL parser of aiohttp/yarl can't read another host out of it than this check does)."""
+    if not isinstance(endpoint, str) or len(endpoint) > 1024 or not endpoint.isascii() or \
+            any(c in endpoint for c in " \r\n\t\"'<>\\") or any(ord(c) < 0x20 or ord(c) == 0x7f for c in endpoint):
         return False
-    if any(endpoint.startswith(p) for p in _test_prefixes()):
-        return True
     try:
         u = urlsplit(endpoint)
+        port = u.port
     except ValueError:
         return False
-    hostname = (u.hostname or "").lower().rstrip(".")
-    return u.scheme == "https" and u.port in (None, 443) and not u.username and \
-        any(hostname == h or hostname.endswith("." + h) for h in PUSH_HOSTS)
+    if any(endpoint.startswith(p) for p in _test_prefixes()):
+        return u.scheme in ("http", "https") and bool(u.hostname) and "@" not in u.netloc
+    hostname = (u.hostname or "").rstrip(".")
+    return u.scheme == "https" and port in (None, 443) and u.netloc.lower() in (u.hostname, f"{u.hostname}:443") and \
+        bool(_HOST_RE.fullmatch(hostname)) and any(hostname == h or hostname.endswith("." + h) for h in PUSH_HOSTS)
 
 
 def _service(host: str) -> str:
@@ -255,7 +265,7 @@ async def _send_one(sub: dict, payload: dict, urgency: str = "high") -> str:
         headers["Topic"] = topic
     try:
         s = await _session()
-        async with s.post(sub["endpoint"], data=body, headers=headers) as r:
+        async with s.post(sub["endpoint"], data=body, headers=headers, allow_redirects=False) as r:
             status = r.status
     except Exception as e:
         logger.warning("panel push: %s didn't answer (%s)", sub.get("host"), type(e).__name__)
@@ -281,20 +291,24 @@ async def send_all(payload: dict, only_id: int = None) -> dict:
     return out
 
 
-def _spawn(coro) -> None:
+def _spawn(coro) -> bool:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         coro.close()
-        return
+        return False
     t = loop.create_task(coro)
     _TASKS.add(t)
     t.add_done_callback(_TASKS.discard)
+    return True
 
 
 def queue(kind: str, key: str, payload: dict, check=None) -> bool:
     """One push for this item: debounced, at most once per COOLDOWN[kind]. check(): still worth sending (at send time)."""
     now = time.time()
+    if len(_SENT) > 2000:   # review (11 Dec 2026): the cooldown memory doesn't grow for ever
+        for k in [k for k, at in _SENT.items() if now - at > max(COOLDOWN.values())]:
+            _SENT.pop(k, None)
     if key in _PENDING:
         _PENDING[key]["n"] += 1
         return False
@@ -322,7 +336,9 @@ def queue(kind: str, key: str, payload: dict, check=None) -> bool:
             logger.info("panel push: %s %s → %s", kind, p.get("tag"), res)
         except Exception:
             logger.exception("panel push: sending failed (%s)", kind)
-    _spawn(later())
+    if not _spawn(later()):   # review (11 Dec 2026): no event loop here: don't leave the item pending (muted) for ever
+        _PENDING.pop(key, None)
+        return False
     return True
 
 
