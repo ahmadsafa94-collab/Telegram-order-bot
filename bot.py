@@ -908,6 +908,8 @@ IMD_SUCCESS_KEYWORDS = [
     # Exact phrases iMD uses (confirmed):
     "account is created successfully",     # registration
     "account is extended successfully",    # renewal/extension
+    "account extended",                    # renewal page's new heading (seen 11 Dec 2026, order #874:
+                                           # "Account extended · Username … · Valid until 2027/12/14")
     # Looser variants, in case the wording shifts slightly:
     "created successfully", "extended successfully",
     "successfully", "success",
@@ -30622,7 +30624,8 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
-    message = build_imd_delivery_message(username, password, duration=duration, email=email)
+    seen_until = (context.application.bot_data.get("imd_valid_until") or {}).get(str(fulfilment_id)) if is_renew else None
+    message = build_imd_delivery_message(username, password, date_str=seen_until, duration=duration, email=email)
 
     async with unit_lock(fulfilment_id):
         current = db_get_fulfilment(fulfilment_id)
@@ -33944,6 +33947,9 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     # even loads, so put the one-tap manual delivery right here rather than
     # making the admin go hunting for it in Pending Orders.
     fulfilment_id = data.get("fulfilment_id")
+    seen_until = extract_valid_until(page_text) if (step_is_renew and page_text) else None
+    if seen_until and fulfilment_id:
+        context.application.bot_data.setdefault("imd_valid_until", {})[str(fulfilment_id)] = seen_until
     fallback_buttons = []
     if fulfilment_id:
         fallback_buttons.append(
@@ -33978,6 +33984,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
             f"{'Username' if step_is_renew else 'Email'}: {who}\n"
             f"{raw_email_line}"
             f"Serial to use: {serial_code} (set aside for this order; it counts as used once you deliver)\n\n"
+            + (f"The page showed: Valid until {seen_until} (📤 Send iMD Details Now puts this date on the delivery)\n\n"
+               if seen_until else "") +
             f"Register this manually on iMD, then tap 📤 Send iMD Details Now to deliver it.\n\n{detail}"
         ),
         reply_markup=InlineKeyboardMarkup(fallback_buttons),
@@ -34266,15 +34274,22 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
 
 
 def extract_valid_until(page_text: str):
-    """Pulls the expiry date out of iMD's extension success message
-    ('Account is extended successfully and valid for: <date>').
-    Returns the date string, or None if it isn't found."""
-    match = re.search(r"valid\s+for\s*:?\s*(.+)", page_text, re.IGNORECASE)
-    if not match:
-        return None
-    # Take just the first line and trim trailing punctuation/whitespace.
-    value = match.group(1).splitlines()[0].strip().rstrip(".").strip()
-    return value or None
+    """Pulls the expiry date out of iMD's extension success page. Two wordings:
+    the old 'Account is extended successfully and valid for: <date>', and the page since 11 Dec 2026
+    ('Account extended' / 'Valid until' / '2027/12/14', label and date on separate lines).
+    Returns the date string, or None if it isn't found (never a guess: no date beats a wrong one)."""
+    for m in re.finditer(r"valid\s+(?:for|until)\b[ \t]*:?[ \t]*([^\n]*)((?:\n[^\n]*){0,3})",
+                         page_text or "", re.IGNORECASE):
+        lines = [m.group(1)] + m.group(2).split("\n")
+        for ln in lines:
+            value = ln.strip().rstrip(".").strip()
+            if not value:
+                continue
+            # a date has digits and is short; anything else (a label, a sentence) isn't the expiry
+            if re.search(r"\d", value) and len(value) <= 40 and not re.search(r"\bdays?\b", value, re.I):
+                return value
+            break
+    return None
 
 
 async def hold_interrupted_serials(application):
@@ -34309,8 +34324,10 @@ def build_imd_delivery_message(username: str, password: str = None, date_str: st
     email: a new account registered by email link (owner, 9 Dec 2026) — the credentials are the email with
     "Username: set by you" / "Password: set by you" (iMD emails the customer a link to set them)."""
     is_renewal = password is None and not email
-    if not date_str:
+    if not date_str and not is_renewal:
         date_str = datetime.now().strftime("%Y-%m-%d")
+    # A renewal's line is the new expiry iMD reported; when it isn't known the line is left out rather than
+    # showing today's date as "Valid until" (order #874, 11 Dec 2026).
     date_label = "Valid until" if is_renewal else "Date"
     duration_label = {"6m": "6 months", "1y": "1 year", "2y": "2 years"}.get(duration, "1 year")
     if email:
@@ -34319,7 +34336,7 @@ def build_imd_delivery_message(username: str, password: str = None, date_str: st
         credentials = f"Username: {username}\n" + (f"Password: {password}\n" if password else "")
     return (
         f"✅ IMD {duration_label} Full Access \n\n"
-        f"{date_label}: {date_str}\n\n"
+        + (f"{date_label}: {date_str}\n\n" if date_str else "") +
         f"{credentials}\n"
         "⭕️ This account is restricted to simultaneous use on a single device. "
         "Device changes are permitted; however, logging in on a new device will "
