@@ -3732,6 +3732,175 @@ def backfill_imd_sheet_rows() -> int:
     return len(out)
 
 
+# ── 📑 Fill missing sheet rows (owner, 12 Dec 2026) ──────────────────
+# "Check all delivered orders against the excel sheet; the orders that are not in the excel sheet, add them based on
+# the same rule that runs currently for new orders." One admin action (panel Orders → Delivered): every delivered unit
+# (a deliveries row) whose row isn't in the delivered sheet gets the row _sheet_row_for builds for a new delivery, queued
+# through the same outbox (pink, at the bottom of its tab). In the sheet: column J = its order number on either tab, or
+# column F = its login on its own tab (case and spaces ignored); a row still waiting in the outbox counts as there. An
+# order with fewer rows (J) than units, where the login doesn't settle it, is ambiguous: listed, never added. Left out
+# (listed with the reason): 🗑 deleted, 🔁 transferred, 🔁 registered again, cancelled / rejected orders, no login in the
+# delivered text, one this action already queued (sheet_backfill_marks: a unit is queued at most once, ever).
+# Subscriptions added from the sheet (sheet_ref) are rows of the sheet already: not counted.
+
+SHEET_BACKFILL_OFF_STATUSES = ("cancelled", "rejected", "refunded")
+_sheet_backfill_lock = asyncio.Lock()
+
+
+def _sheet_backfill_marks(conn) -> set:
+    conn.execute("CREATE TABLE IF NOT EXISTS sheet_backfill_marks (delivery_id INTEGER PRIMARY KEY, order_id INTEGER, "
+                 "tab TEXT, at TEXT NOT NULL)")
+    return {r[0] for r in conn.execute("SELECT delivery_id FROM sheet_backfill_marks")}
+
+
+def _sb_order(v) -> str:
+    return str(v or "").strip().lstrip("#").strip()
+
+
+def _sb_login(v) -> str:
+    return re.sub(r"\s+", "", str(v or "")).lower()
+
+
+async def sheet_backfill_preview() -> dict:
+    """{ok, error?, missing: [{id, order_id, product, login, delivered, tab, row}], skipped: [{id, order_id, product,
+    login, reason}]}. `row` is the 13 cells _sheet_row_for builds (passwords / serials in it: the caller never sends it
+    to a page). Reads the sheet only; writes nothing anywhere."""
+    if not dsheet.configured():
+        return {"ok": False, "error": "📑 " + dsheet.not_configured_reason() + ": nothing to compare with, nothing was added.",
+                "missing": [], "skipped": []}
+    try:
+        sheet = {tab: (await dsheet.read_tab_readonly(tab)) or [] for tab in (dsheet.MAIN_TAB, dsheet.IMD_TAB)}
+    except Exception as exc:
+        logger.warning("Fill missing sheet rows: the sheet couldn't be read: %s", str(exc)[:200])
+        return {"ok": False, "error": "Couldn't reach the Google Sheet, so nothing was compared or added. Try again in a "
+                                      "minute.", "missing": [], "skipped": []}
+    for tab in sheet:   # a row still waiting in the outbox is as good as there
+        sheet[tab] = sheet[tab][1:] + [list(map(str, r)) for r in dsheet.pending_rows(DB_PATH, tab)]
+    cell = lambda r, i: r[i] if len(r) > i else ""
+    j_logins = {}   # order number (J, either tab) → the logins (F) of its rows
+    for rows in sheet.values():
+        for r in rows:
+            o = _sb_order(cell(r, 9))
+            if o:
+                j_logins.setdefault(o, []).append(_sb_login(cell(r, 5)))
+    logins = {tab: {_sb_login(cell(r, 5)) for r in rows if _sb_login(cell(r, 5))} for tab, rows in sheet.items()}
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        marks = _sheet_backfill_marks(conn)
+        conn.commit()
+        dels = conn.execute(
+            "SELECT d.id, d.order_id, d.user_id, d.item_id, d.message, d.delivered_at, d.access, d.addons, d.deleted_at, "
+            "o.status, o.replaces_id, o.id FROM deliveries d LEFT JOIN orders o ON o.id = d.order_id "
+            "WHERE d.sheet_ref IS NULL AND d.order_id > 0 ORDER BY d.delivered_at, d.id").fetchall()
+        moved = {r[0] for r in conn.execute("SELECT DISTINCT delivery_id FROM delivery_transfers")}
+        rereg = {r[0] for r in conn.execute("SELECT delivery_id FROM replacements WHERE delivery_id IS NOT NULL "
+                                            "AND state != 'cancelled'")}
+        serials = {}
+        for oid, code in conn.execute("SELECT used_for_order, code FROM serials WHERE status = 'used' "
+                                      "ORDER BY used_at, id"):
+            serials.setdefault(oid, []).append(code)
+    finally:
+        conn.close()
+    by_order = {}
+    for d in dels:
+        by_order.setdefault(d[1], []).append(d)
+    missing, skipped = [], []
+    live_units = {}   # order → its units that would need a row (not left out)
+    plan = []
+    for d in dels:
+        did, oid, uid, item, message, when, access, addons, deleted, status, replaces, has_order = d
+        product = unit_title(item, addons) or (item or "")
+        login = dsheet.credentials(message or "")[0].strip()
+        base = {"id": did, "order_id": oid, "product": product, "login": login}
+        reason = ("🗑 deleted" if deleted else
+                  "🔁 transferred to another customer" if did in moved else
+                  "🔁 registered again (its row was written over)" if did in rereg or replaces is not None else
+                  f"order {status}" if status in SHEET_BACKFILL_OFF_STATUSES else
+                  "no order for it any more" if has_order is None else
+                  "no login in the delivered text" if not login else "")
+        if reason:
+            skipped.append({**base, "reason": reason})
+            continue
+        unit_tab = dsheet.IMD_TAB if item in IMD_TRIGGER_ITEMS else dsheet.MAIN_TAB
+        live_units.setdefault(oid, []).append((did, oid, uid, item, message, _sb_login(login), unit_tab))
+        plan.append(d)
+    for d in plan:
+        did, oid, uid, item, message, when, access, addons = d[:8]
+        product = unit_title(item, addons) or (item or "")
+        login = dsheet.credentials(message or "")[0].strip()
+        tab = dsheet.IMD_TAB if item in IMD_TRIGGER_ITEMS else dsheet.MAIN_TAB
+        base = {"id": did, "order_id": oid, "product": product, "login": login}
+        rows_j = j_logins.get(str(oid), [])
+        if _sb_login(login) in logins[tab] or _sb_login(login) in rows_j:
+            continue                                   # F: its login is in the sheet
+        # J: the order's rows that no unit of it claims by login stand for the units whose login isn't there
+        own_logins = {_sb_login(x[5]) for x in live_units[oid]}
+        free = sum(1 for f in rows_j if f not in own_logins)
+        need = sum(1 for x in live_units[oid] if x[5] not in logins[x[6]] and x[5] not in rows_j)
+        if free >= need:
+            continue
+        if did in marks:   # queued by this action before and not in the sheet now (removed there?): never again
+            skipped.append({**base, "reason": "already added once by 📑 Fill missing sheet rows (not in the sheet now)"})
+            continue
+        if free:
+            skipped.append({**base, "reason": f"ambiguous: order #{oid} has {len(rows_j)} row{'s' if len(rows_j) != 1 else ''} "
+                                              f"in the sheet for {len(live_units[oid])} subscriptions and this login "
+                                              "isn't in column F"})
+            continue
+        try:
+            delivered = datetime.fromisoformat(when) if when else None
+        except ValueError:
+            delivered = None
+        try:
+            own = None
+            same = [x for x in by_order[oid] if x[3] == item]
+            pool = serials.get(oid) or []
+            if item in IMD_TRIGGER_ITEMS and len(pool) == len(same) > 1:   # like backfill_imd_sheet_rows
+                own = [pool[same.index(d)]]
+            tab, row = _sheet_row_for(oid, uid, item, message or "", access, delivered, own, addons=addons)
+        except Exception:
+            logger.exception("Fill missing sheet rows: delivery %s (order #%s) skipped", did, oid)
+            skipped.append({**base, "reason": "its row couldn't be built"})
+            continue
+        local = (delivered + timedelta(hours=REPORT_UTC_OFFSET)).strftime("%d/%m/%y") if delivered else ""
+        missing.append({**base, "delivered": local, "tab": tab, "row": row})
+    return {"ok": True, "missing": missing, "skipped": skipped}
+
+
+async def sheet_backfill_apply(expect_ids) -> tuple:
+    """Queues the rows of the units still missing (a fresh preview), only when they are exactly `expect_ids` (what the
+    admin saw): (200, {added, orders}), (409, {error}) when the list changed, (503, {error}) when the sheet can't be
+    read. Each unit gets its marker in the same transaction as its outbox row: never queued twice."""
+    async with _sheet_backfill_lock:
+        prev = await sheet_backfill_preview()
+        if not prev["ok"]:
+            return 503, {"ok": False, "error": prev["error"]}
+        now = {m["id"] for m in prev["missing"]}
+        if now != set(expect_ids):
+            return 409, {"ok": False, "error": "The list changed since you opened it (rows were added or other "
+                                               "deliveries came in): nothing was added. Open it again."}
+        conn = sqlite3.connect(DB_PATH)
+        added = []
+        try:
+            _sheet_backfill_marks(conn)
+            at = datetime.utcnow().isoformat(timespec="seconds")
+            by_tab = {}
+            for m in prev["missing"]:
+                cur = conn.execute("INSERT OR IGNORE INTO sheet_backfill_marks (delivery_id, order_id, tab, at) "
+                                   "VALUES (?, ?, ?, ?)", (m["id"], m["order_id"], m["tab"], at))
+                if cur.rowcount:
+                    by_tab.setdefault(m["tab"], []).append(m["row"])
+                    added.append(m)
+            for tab, rows in by_tab.items():
+                dsheet.enqueue_rows(DB_PATH, tab, rows, conn=conn)
+            conn.commit()
+        finally:
+            conn.close()
+    orders = sorted({m["order_id"] for m in added})
+    logger.info("Fill missing sheet rows: %s row(s) queued (orders %s)", len(added), orders)
+    return 200, {"ok": True, "added": len(added), "orders": orders}
+
+
 def db_user_deliveries(user_id: int):
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(

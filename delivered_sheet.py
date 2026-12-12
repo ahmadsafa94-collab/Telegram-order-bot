@@ -207,6 +207,29 @@ async def read_tab(tab: str, wide: bool = False) -> list:
     return [[str(v) for v in r] for r in resp.json().get("values", [])]
 
 
+async def read_tab_readonly(tab: str):
+    """A tab's rows A–M as text, without creating the tab or adding columns (read_tab may do both): None when the tab
+    doesn't exist. For 📑 Fill missing sheet rows' preview, which writes nothing (owner, 12 Dec 2026)."""
+    await _tab_ids()
+    if tab not in _tabs:
+        return None
+    last = chr(64 + max(1, min(_cols.get(tab, 26), len(HEADER))))
+    resp = await _call("GET", f"{SHEETS_API}/{sheet_id()}/values/{_a1(tab, f'A1:{last}')}",
+                       params={"valueRenderOption": "FORMATTED_VALUE"})
+    return [[str(v) for v in r] for r in resp.json().get("values", [])]
+
+
+def pending_rows(db_path: str, tab: str) -> list:
+    """The rows queued for a tab that haven't reached Google yet."""
+    conn = sqlite3.connect(db_path)
+    out = []
+    for kind, payload in conn.execute("SELECT kind, payload FROM sheet_outbox WHERE tab = ? AND done_at IS NULL "
+                                      "AND kind IN ('row', 'rows', 'row_below')", (tab,)):
+        out.extend(_payload_rows(kind, payload))
+    conn.close()
+    return out
+
+
 def deleted_text(row) -> str:
     """Column N of a row read wide when it marks the row DELETED, else ''."""
     v = (row[DELETED_COL] if len(row) > DELETED_COL else "").strip()
@@ -324,14 +347,18 @@ def enqueue_row(db_path: str, tab: str, row: list):
     conn.close()
 
 
-def enqueue_rows(db_path: str, tab: str, rows: list):
-    """Many rows sent as one append (the backfill of old deliveries), so Google's per-minute limit isn't hit."""
-    conn = sqlite3.connect(db_path)
+def enqueue_rows(db_path: str, tab: str, rows: list, conn=None):
+    """Many rows sent as one append (the backfill of old deliveries), so Google's per-minute limit isn't hit. `conn`:
+    the caller's open transaction (📑 Fill missing sheet rows writes its per-unit markers in the same one); it commits."""
+    own = conn is None
+    if own:
+        conn = sqlite3.connect(db_path)
     for i in range(0, len(rows), 200):
         conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('rows', ?, ?, ?)",
                      (tab, json.dumps(rows[i:i + 200]), datetime.utcnow().isoformat(timespec="seconds")))
-    conn.commit()
-    conn.close()
+    if own:
+        conn.commit()
+        conn.close()
 
 
 def enqueue_row_below(db_path: str, tab: str, row: list, username: str, number: str = ""):

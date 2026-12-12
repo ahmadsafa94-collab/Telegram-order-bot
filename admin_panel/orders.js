@@ -3,7 +3,7 @@
    🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription, 🤖 Send to @Utdreg_bot, 📝 Note, 🗑 Delete order).
    Delivered (G14): every delivered subscription (the text and the iMD serial in full, owner 9 Dec 2026: "Dont hide
    passwords in the admin panel"; a tap opens the card) with 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer,
-   🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox). 📑 Excel (G15): sheet.js (MAPanel.ordersSheet), which
+   🔁 Register again and the 🔒 iMD serial (MAPanel.imdSerialBox); 📑 Fill missing sheet rows (12 Dec 2026). 📑 Excel (G15): sheet.js (MAPanel.ordersSheet), which
    uses this file's helpers through MAPanel.ordersUi.
    Uses panel.js's helpers (window.MAPanel) and shop.js's sheet
    (MAPanel.shopUi.overlay). Everything from the server goes in with textContent / .value / DOM nodes, never as HTML. */
@@ -406,6 +406,9 @@
       placeholder: "🔎 #12, name, customer, ID, text, coworker, “deleted”" });
     search.value = O.dq || "";
     var count = h("p", { class: "muted small", id: "delCount" }), list = h("div", { class: "stack", id: "delList" }), more = h("div", { class: "stack" });
+    var fill = h("button", { class: "btn line small", type: "button", id: "sheetFillBtn", text: "📑 Fill missing sheet rows" });
+    fill.addEventListener("click", function () { openSheetFill(fill, box); });
+    body.appendChild(fill);
     body.appendChild(search); body.appendChild(count); body.appendChild(list); body.appendChild(more);
     var timer = null;
     search.addEventListener("input", function () {
@@ -503,6 +506,39 @@
       if (closer(r)) { done(); redrawAfter(r); }
     });
     ta.focus();
+  }
+
+  // 📑 Fill missing sheet rows (owner, 12 Dec 2026): the delivered units whose row isn't in the delivered sheet, the ones
+  // left out with the reason, then "Add N rows" (only the ids shown: 409 when the list changed meanwhile). No password,
+  // serial or access comes to the page: "•••" stands for them.
+  async function openSheetFill(btn, box) {
+    busy(btn, true);
+    var r;
+    try { r = await P.withStepUp(function () { return api("POST", "shop/delivered/sheetfill/preview", {}); }); }
+    finally { busy(btn, false); }
+    if (!r || !r.ok) { if (r && r.code !== "stepup") setMsg(box, "err", r.error || "Couldn't check the sheet."); return; }
+    var line = function (m, extra) {
+      return h("div", { class: "card sfrow" }, [h("b", { text: "#" + m.order_id + " · " + m.product }),
+        h("p", { class: "small pre", text: "Login: " + (m.login || "—") + " · Password: •••" + extra })]);
+    };
+    var add = h("button", { class: "btn gold wide", type: "button", id: "sheetFillAdd", text: "➕ Add " + r.missing.length + " row" + (r.missing.length === 1 ? "" : "s"), disabled: !r.missing.length });
+    var err = h("div"), cancel = h("button", { class: "btn line wide", type: "button", text: "Close" });
+    var miss = h("div", { class: "stack sflist", id: "sheetFillMissing" }, r.missing.length ? r.missing.map(function (m) {
+      return line(m, "\nDelivered " + (m.delivered || "?") + " · tab " + m.tab);
+    }) : [h("p", { class: "muted", text: "✅ Every delivered subscription is in the sheet." })]);
+    var skip = h("div", { class: "stack sflist", id: "sheetFillSkipped" }, r.skipped.map(function (m) { return line(m, "\n⏭ " + m.reason); }));
+    var close = overlay([h("h2", { text: "📑 Fill missing sheet rows" }),
+      h("p", { class: "muted small", text: "Delivered subscriptions with no row in your delivered sheet (column J = order #, or column F = login). Each gets the row a new delivery gets, pink at the bottom of its tab." }),
+      h("h3", { text: r.missing.length + " missing" }), miss,
+      r.skipped.length ? h("h3", { text: r.skipped.length + " left out" }) : null, r.skipped.length ? skip : null,
+      err, add, cancel].filter(Boolean));
+    var key = P.idem(), ids = r.missing.map(function (m) { return m.id; });
+    cancel.addEventListener("click", close);
+    add.addEventListener("click", async function () {
+      if (!confirm("Add " + ids.length + " row" + (ids.length === 1 ? "" : "s") + " to the delivered sheet?")) return;
+      var res = await run(add, "shop/delivered/sheetfill", { expect: ids, idem: key }, err, true);
+      if (closer(res)) { close(); setMsg(box, res.ok ? "ok" : "err", res.ok ? res.note : (res.error || "Changed meanwhile.")); }
+    });
   }
 
   // 🗑 Delete (a reason, ☐ tell the customer) / ♻️ Restore

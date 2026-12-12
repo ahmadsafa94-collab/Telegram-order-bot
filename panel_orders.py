@@ -3,7 +3,7 @@ delivery, grouped per order, with the Mini App's Pending Orders buttons: 📤 De
 in chat, 🔁 Retry automatic registration (iMD), 🔁 Ask again / ↩️ Cancel re-ask, ✏️ Edit details / 🔀 Change subscription,
 🤖 Send to @Utdreg_bot, 📝 Note and 🗑 Delete order. Delivered (G14) — every delivered subscription with the Mini App's
 Delivered buttons: 📋 Copy, ✏️ Edit, 💬 In chat, 🗑 Delete / ♻️ Restore, 🔁 Transfer, 🔁 Register again and the 🔒 iMD
-serial (admin_panel's shop/delivery/imd_serial). 📑 Excel (G15) — the delivered-subscriptions Google Sheet: rows (search,
+serial (admin_panel's shop/delivery/imd_serial), 📑 Fill missing sheet rows (12 Dec 2026). 📑 Excel (G15) — the delivered-subscriptions Google Sheet: rows (search,
 deleted rows red), ✏️ edit / ➕ add a row, ➕ add to delivered subscriptions + ↩️ undo, 🔁 register again from a row, 📌 write
 🔁 order #X here, 📥 the .xlsx to the Telegram chat (the only thing that asks for the sheet password: the panel's fresh
 check stands in for it everywhere else).
@@ -555,6 +555,58 @@ async def api_delivered_transfer(request, sess):
               "moves_order": payload.get("moves_order") if status == 200 else None, "notify_new": nnew,
               "notify_old": nold}
     return _finish(request, sess, data, "delivered_transfer", detail, status, payload, keep=("note", "moves_order"))
+
+
+# --- 📑 Fill missing sheet rows (owner, 12 Dec 2026) ---------------------------------------------------------------------
+# bot.sheet_backfill_preview / sheet_backfill_apply: the delivered units whose row isn't in the delivered sheet get the row
+# a new delivery gets, through the same outbox. The page sees order #, product, login, delivered day and tab: never the
+# row's password, serial or access (column G / H stay in the server).
+
+SHEETFILL_KEYS = ("id", "order_id", "product", "login", "delivered", "tab")
+SHEETFILL_MAX = 5000
+
+
+def _sheetfill_out(prev: dict) -> dict:
+    return {"missing": [{k: m.get(k) for k in SHEETFILL_KEYS} for m in prev["missing"]],
+            "skipped": [{k: m.get(k) for k in ("id", "order_id", "product", "login", "reason")} for m in prev["skipped"]]}
+
+
+@route("shop/delivered/sheetfill/preview", "POST")
+async def api_delivered_sheetfill_preview(request, sess):
+    """📑 Fill missing sheet rows' list (bot.sheet_backfill_preview): what would be added and what is left out, with the
+    reason. Reads the sheet, writes nothing; the switch `delivered`, a fresh check; never cached. 503 when the sheet isn't
+    connected or can't be read."""
+    _fresh_post(request, sess, "delivered", "sheetfill")
+    prev = await S().sheet_backfill_preview()
+    if not prev["ok"]:
+        return _j({"ok": False, "error": prev["error"], "code": "failed"}, 503)
+    return _j({"ok": True, **_sheetfill_out(prev)})
+
+
+@route("shop/delivered/sheetfill", "POST")
+async def api_delivered_sheetfill(request, sess):
+    """{expect: [the delivery ids the page listed], idem}: ➕ queue their rows (bot.sheet_backfill_apply: a fresh look at
+    the sheet, 409 changed when the list isn't `expect` any more, each unit at most once ever). Audit `sheet_backfill
+    {count, orders}`."""
+    data, replay = await ap._shop_action(request, sess, "delivered", stepup=True)
+    if replay is not None:
+        return replay
+    expect = data.get("expect")
+    if not isinstance(expect, list) or not expect or len(expect) > SHEETFILL_MAX \
+            or not all(not isinstance(x, bool) and isinstance(x, int) and 0 < x < 2 ** 62 for x in expect) \
+            or len(set(expect)) != len(expect):
+        _bad(data)
+    status, payload = await S().sheet_backfill_apply(expect)
+    if status == 503:
+        ap._idem_drop(data)
+        ap.audit("sheet_backfill", request, sess, {"count": 0, "orders": [], "result": 503}, "refused")
+        return _j({"ok": False, "error": payload.get("error"), "code": "failed"}, 503)
+    detail = {"count": payload.get("added", 0), "orders": payload.get("orders", [])} if status == 200 else \
+        {"count": 0, "orders": [], "expected": len(expect)}
+    n = payload.get("added", 0)
+    payload = {**payload, "note": (f"📑 {n} row{'s' if n != 1 else ''} queued for the sheet (pink, at the bottom); they "
+                                   "appear within a minute." if n else "Nothing to add: they're all in the sheet already.")}
+    return _finish(request, sess, data, "sheet_backfill", detail, status, payload, keep=("note", "added", "orders"))
 
 
 def _rereg_data(data: dict) -> dict:

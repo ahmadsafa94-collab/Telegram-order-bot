@@ -337,3 +337,7 @@ input[type=email]{min-height:46px;border:1.5px solid var(--line2);border-radius:
 .tcopy .itext{margin-bottom:4px}
 .upw{align-items:center;gap:8px}
 .cwlinks{margin:8px 0}
+/* G13 📑 Fill missing sheet rows: the lists scroll inside the sheet */
+.sflist{max-height:38vh;overflow:auto}
+.sfrow{padding:8px 10px}
+.sfrow p{margin:2px 0 0}
