@@ -26210,7 +26210,8 @@ async def http_admin_coworker_action(request):
 
 # ── Admin Shop: customers, sales, credits and discount codes ───────────
 def db_admin_customer_search(q: str, limit: int = 15) -> list:
-    """Customers whose Telegram id is q, or whose @username contains q."""
+    """Customers whose Telegram id is q, whose @username contains q, or whose website email (or linked Google
+    email) contains q; an email-looking q (with an @ inside) searches the website emails only."""
     q = (q or "").strip().lstrip("@")
     if not q:
         return []
@@ -26221,9 +26222,19 @@ def db_admin_customer_search(q: str, limit: int = 15) -> list:
             (int(q), int(q))).fetchall()]
     else:
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        ids = [r[0] for r in conn.execute(
+        ids = [] if "@" in q else [r[0] for r in conn.execute(
             "SELECT user_id FROM users WHERE username LIKE ? ESCAPE '\\' UNION "
             "SELECT user_id FROM orders WHERE username LIKE ? ESCAPE '\\' LIMIT ?", (like, like, limit)).fetchall()]
+        # 🌐 the website: the email the customer registered with (or their linked Google email) — owner, 12 Dec 2026
+        try:
+            for (uid,) in conn.execute(
+                    "SELECT user_id FROM web_accounts WHERE email LIKE ? ESCAPE '\\' OR google_email LIKE ? ESCAPE '\\' "
+                    "ORDER BY (lower(email) = lower(?)) DESC, id DESC LIMIT ?", (like, like, q, limit)).fetchall():
+                if uid not in ids:
+                    ids.append(uid)
+        except sqlite3.OperationalError:
+            pass   # no website accounts table yet
+        ids = ids[:limit]
     conn.close()
     return [db_admin_customer_summary(i) for i in ids]
 
@@ -26247,8 +26258,13 @@ def db_admin_customer_summary(user_id: int) -> dict:
         (user_id,)).fetchone()
     conn.close()
     seen = db_get_user_seen(user_id)
+    try:
+        acc = db_web_account(user_id=user_id)
+    except Exception:
+        acc = None
     return {"user_id": user_id, "username": _customer_username(user_id), "credits": db_get_credits(user_id),
-            "orders": orders, "spent": round(float(spent or 0), 2), "last_seen": (seen[1][:10] if seen else "")}
+            "orders": orders, "spent": round(float(spent or 0), 2), "last_seen": (seen[1][:10] if seen else ""),
+            "email": (acc or {}).get("email") or (acc or {}).get("google_email") or ""}
 
 
 def db_admin_customer(user_id: int):

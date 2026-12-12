@@ -505,7 +505,7 @@
       });
       return;
     }
-    var search = h("input", { type: "text", placeholder: "Customer: Telegram ID or @username", "aria-label": "Find a customer to preview", maxlength: "64" });
+    var search = h("input", { type: "text", placeholder: "Customer: Telegram ID, @username or email", "aria-label": "Find a customer to preview", maxlength: "64" });
     var res = h("div", { class: "inbox" }), timer;
     row.appendChild(search); row.appendChild(res);
     search.addEventListener("input", function () {
@@ -518,8 +518,9 @@
         if (!r.ok) { res.appendChild(msg("err", r.error)); return; }
         if (!r.customers.length) { res.appendChild(h("p", { class: "muted", text: "No customer found." })); return; }
         r.customers.forEach(function (u) {
-          var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: u.username ? "@" + u.username : "ID " + u.user_id }), h("span", { class: "muted small", text: "ID " + u.user_id })])]);
-          b.addEventListener("click", function () { previewCustomer(u.user_id, u.username ? "@" + u.username : "ID " + u.user_id); });
+          var nm = u.username ? "@" + u.username : (u.email || "ID " + u.user_id);
+          var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: nm }), h("span", { class: "muted small", text: "ID " + u.user_id + (u.email && u.username ? " · " + u.email : "") + (u.email ? " · 🌐 website" : "") })])]);
+          b.addEventListener("click", function () { previewCustomer(u.user_id, nm); });
           res.appendChild(b);
         });
       }, 350);
@@ -622,7 +623,7 @@
     var c = S.conv;
     holder.textContent = "";
     if (c.uid) return convThread(holder, box);
-    var search = h("input", { type: "text", placeholder: "Telegram ID or @username", value: c.q, "aria-label": "Find a customer", maxlength: "64" });
+    var search = h("input", { type: "text", placeholder: "Telegram ID, @username or email", value: c.q, "aria-label": "Find a customer", maxlength: "64" });
     var res = h("div", { class: "inbox" });
     holder.appendChild(search); holder.appendChild(res);
     var timer;
@@ -635,9 +636,10 @@
       if (!r.ok) { res.appendChild(msg("err", r.error)); return; }
       if (!r.customers.length) { res.appendChild(h("p", { class: "muted", text: "No customer found." })); return; }
       r.customers.forEach(function (u) {
-        var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: u.username ? "@" + u.username : "ID " + u.user_id }),
-          h("span", { class: "muted small", text: "ID " + u.user_id + " · " + P.num(u.orders) + " paid orders" })])]);
-        b.addEventListener("click", function () { c.uid = u.user_id; c.name = u.username ? "@" + u.username : "ID " + u.user_id; conversations(holder, box); });
+        var nm = u.username ? "@" + u.username : (u.email || "ID " + u.user_id);
+        var b = h("button", { type: "button", class: "ihead card" }, [h("span", { class: "imain" }, [h("b", { text: nm }),
+          h("span", { class: "muted small", text: "ID " + u.user_id + (u.email && u.username ? " · " + u.email : "") + " · " + P.num(u.orders) + " paid orders" })])]);
+        b.addEventListener("click", function () { c.uid = u.user_id; c.name = nm; conversations(holder, box); });
         res.appendChild(b);
       });
     }
