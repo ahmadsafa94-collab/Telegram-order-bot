@@ -3764,26 +3764,23 @@ def _sb_login(v) -> str:
 async def sheet_backfill_preview() -> dict:
     """{ok, error?, missing: [{id, order_id, product, login, delivered, tab, row}], skipped: [{id, order_id, product,
     login, reason}]}. `row` is the 13 cells _sheet_row_for builds (passwords / serials in it: the caller never sends it
-    to a page). Reads the sheet only; writes nothing anywhere."""
+    to a page). Reads the sheet only; writes nothing anywhere. The database is read in one go on the event loop (so a
+    delivery and its queued row are seen together); comparing and building the rows runs in a thread (review, 12 Dec
+    2026: thousands of deliveries must not hold up the bot)."""
     if not dsheet.configured():
         return {"ok": False, "error": "📑 " + dsheet.not_configured_reason() + ": nothing to compare with, nothing was added.",
                 "missing": [], "skipped": []}
+    # A row the outbox sends while the sheet is being read is in neither the sheet read nor the waiting rows: every row
+    # entry sent from this moment on counts as there too (review, 12 Dec 2026).
+    since = datetime.utcnow().replace(microsecond=0).isoformat()
     try:
         sheet = {tab: (await dsheet.read_tab_readonly(tab)) or [] for tab in (dsheet.MAIN_TAB, dsheet.IMD_TAB)}
     except Exception as exc:
         logger.warning("Fill missing sheet rows: the sheet couldn't be read: %s", str(exc)[:200])
         return {"ok": False, "error": "Couldn't reach the Google Sheet, so nothing was compared or added. Try again in a "
                                       "minute.", "missing": [], "skipped": []}
-    for tab in sheet:   # a row still waiting in the outbox is as good as there
-        sheet[tab] = sheet[tab][1:] + [list(map(str, r)) for r in dsheet.pending_rows(DB_PATH, tab)]
-    cell = lambda r, i: r[i] if len(r) > i else ""
-    j_logins = {}   # order number (J, either tab) → the logins (F) of its rows
-    for rows in sheet.values():
-        for r in rows:
-            o = _sb_order(cell(r, 9))
-            if o:
-                j_logins.setdefault(o, []).append(_sb_login(cell(r, 5)))
-    logins = {tab: {_sb_login(cell(r, 5)) for r in rows if _sb_login(cell(r, 5))} for tab, rows in sheet.items()}
+    for tab in sheet:   # a row still waiting in the outbox (or sent meanwhile) is as good as there
+        sheet[tab] = sheet[tab][1:] + [list(map(str, r)) for r in dsheet.pending_rows(DB_PATH, tab, since=since)]
     conn = sqlite3.connect(DB_PATH)
     try:
         marks = _sheet_backfill_marks(conn)
@@ -3801,6 +3798,18 @@ async def sheet_backfill_preview() -> dict:
             serials.setdefault(oid, []).append(code)
     finally:
         conn.close()
+    return await asyncio.to_thread(_sheet_backfill_compare, sheet, marks, dels, moved, rereg, serials)
+
+
+def _sheet_backfill_compare(sheet, marks, dels, moved, rereg, serials) -> dict:
+    cell = lambda r, i: r[i] if len(r) > i else ""
+    j_logins = {}   # order number (J, either tab) → the logins (F) of its rows
+    for rows in sheet.values():
+        for r in rows:
+            o = _sb_order(cell(r, 9))
+            if o:
+                j_logins.setdefault(o, []).append(_sb_login(cell(r, 5)))
+    logins = {tab: {_sb_login(cell(r, 5)) for r in rows if _sb_login(cell(r, 5))} for tab, rows in sheet.items()}
     by_order = {}
     for d in dels:
         by_order.setdefault(d[1], []).append(d)
@@ -3824,6 +3833,7 @@ async def sheet_backfill_preview() -> dict:
         unit_tab = dsheet.IMD_TAB if item in IMD_TRIGGER_ITEMS else dsheet.MAIN_TAB
         live_units.setdefault(oid, []).append((did, oid, uid, item, message, _sb_login(login), unit_tab))
         plan.append(d)
+    adding = {}   # (tab, login) → the order whose row this action adds: one row per login (review, 12 Dec 2026)
     for d in plan:
         did, oid, uid, item, message, when, access, addons = d[:8]
         product = unit_title(item, addons) or (item or "")
@@ -3847,6 +3857,13 @@ async def sheet_backfill_preview() -> dict:
                                               f"in the sheet for {len(live_units[oid])} subscriptions and this login "
                                               "isn't in column F"})
             continue
+        # The same login twice among the missing (a renewal @Utdreg_bot wrote into the account's row gets no row of its
+        # own): only the first gets one, the rest are listed for the admin to add by hand if they need their own.
+        first = adding.get((tab, _sb_login(login)))
+        if first is not None:
+            skipped.append({**base, "reason": f"same login as order #{first}, whose row is being added (a renewal?): "
+                                              "add it in 📑 Excel yourself if it needs its own row"})
+            continue
         try:
             delivered = datetime.fromisoformat(when) if when else None
         except ValueError:
@@ -3862,6 +3879,7 @@ async def sheet_backfill_preview() -> dict:
             logger.exception("Fill missing sheet rows: delivery %s (order #%s) skipped", did, oid)
             skipped.append({**base, "reason": "its row couldn't be built"})
             continue
+        adding[(tab, _sb_login(login))] = oid
         local = (delivered + timedelta(hours=REPORT_UTC_OFFSET)).strftime("%d/%m/%y") if delivered else ""
         missing.append({**base, "delivered": local, "tab": tab, "row": row})
     return {"ok": True, "missing": missing, "skipped": skipped}

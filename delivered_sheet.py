@@ -219,12 +219,13 @@ async def read_tab_readonly(tab: str):
     return [[str(v) for v in r] for r in resp.json().get("values", [])]
 
 
-def pending_rows(db_path: str, tab: str) -> list:
-    """The rows queued for a tab that haven't reached Google yet."""
+def pending_rows(db_path: str, tab: str, since: str = None) -> list:
+    """The rows queued for a tab that haven't reached Google yet; with `since` (UTC, ISO seconds) also the ones sent
+    from then on (sent while the caller was reading the tab, so maybe not in what it read)."""
     conn = sqlite3.connect(db_path)
     out = []
-    for kind, payload in conn.execute("SELECT kind, payload FROM sheet_outbox WHERE tab = ? AND done_at IS NULL "
-                                      "AND kind IN ('row', 'rows', 'row_below')", (tab,)):
+    for kind, payload in conn.execute("SELECT kind, payload FROM sheet_outbox WHERE tab = ? AND (done_at IS NULL "
+                                      "OR done_at >= ?) AND kind IN ('row', 'rows', 'row_below')", (tab, since or "~")):
         out.extend(_payload_rows(kind, payload))
     conn.close()
     return out
