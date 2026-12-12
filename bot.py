@@ -26060,7 +26060,7 @@ def coworker_mark_all_paid_core(cid: int, only_ids=None) -> list:
         return []
     conn = sqlite3.connect(DB_PATH)
     try:
-        cur = conn.executemany("UPDATE orders SET settled_at = ? WHERE id = ? AND settled_at IS NULL",
+        conn.executemany("UPDATE orders SET settled_at = ? WHERE id = ? AND settled_at IS NULL",
                                [(datetime.utcnow().isoformat(), o["id"]) for o in billable])
         conn.commit()
     finally:
