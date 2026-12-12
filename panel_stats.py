@@ -83,6 +83,8 @@ def sale_rows(S, first: date, last: date) -> list:
                     "method": method or "Unknown", "source": source or "",
                     "by_coworker": bool(cw_id),   # placed by a coworker from their own Telegram account
                     "coworker": bool(cw_id) or (bool((admin_cw or "").strip()) and (admin_cw or "").strip() != "Me"),
+                    "cw_id": cw_id if isinstance(cw_id, int) else None,
+                    "cw_name": (admin_cw or "").strip() if (admin_cw or "").strip() not in ("", "Me") else "",
                     "user_id": user_id if isinstance(user_id, int) else 0})
     return out
 
@@ -136,6 +138,11 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
     methods: dict = {}     # method -> [orders, revenue]
     channels = {"Telegram": [0, 0, 0.0], "Website": [0, 0, 0.0], "By admin": [0, 0, 0.0]}
     buyers = {"Customers": [0, 0, 0.0, 0.0], "Coworkers": [0, 0, 0.0, 0.0]}
+    per_cw: dict = {}      # each coworker (owner, 12 Dec 2026) -> [orders, accounts, revenue, profit]
+    try:
+        cw_names = {r[0]: (r[1] or (("@" + r[2]) if r[2] else "") or f"Coworker #{r[0]}") for r in S.db_list_coworkers()}
+    except Exception:
+        cw_names = {}
     firsts = _first_purchase_days(S)
     new_by_day = collections.defaultdict(set)
     ret_by_day = collections.defaultdict(set)
@@ -197,6 +204,13 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
         b[1] += units
         b[2] += r["total"]
         b[3] += r["total"] - cost
+        if r["coworker"]:
+            key = (cw_names.get(r["cw_id"]) or f"Coworker #{r['cw_id']}") if r["cw_id"] else r["cw_name"]
+            c = per_cw.setdefault(key, [0, 0, 0.0, 0.0])
+            c[0] += 1
+            c[1] += units
+            c[2] += r["total"]
+            c[3] += r["total"] - cost
         uid = r["user_id"]
         if uid > 0 and not r["by_coworker"]:
             if firsts.get(uid) == r["day"]:
@@ -238,6 +252,9 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
                      "rows": [[k, v[0], v[1], round(v[2], 2)] for k, v in channels.items()]},
         "buyers": {"cols": ["Buyer", "Orders", "Accounts", "Revenue", "Profit"],
                    "rows": [[k, v[0], v[1], round(v[2], 2), round(v[3], 2)] for k, v in buyers.items()]},
+        "coworkers": {"cols": ["Coworker", "Orders", "Accounts", "Revenue", "Profit"],
+                      "rows": [[k, v[0], v[1], round(v[2], 2), round(v[3], 2)]
+                               for k, v in sorted(per_cw.items(), key=lambda kv: (-kv[1][2], kv[0]))]},
         "weekdays": {"cols": ["Weekday", "Avg orders", "Avg revenue"],
                      "rows": [[WEEKDAYS[j], round(w[0] / w[2], 2) if w[2] else 0, round(w[1] / w[2], 2) if w[2] else 0]
                               for j, w in enumerate(wd)]},

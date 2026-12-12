@@ -603,7 +603,7 @@
   var KPI_KEYS = { shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
     utdreg: ["renewals_done", "registrations_done", "renewals_failed", "registrations_failed"],
     chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "visits_bot", "ai_cost_usd", "ai_calls"] };
-  var BD_TITLES = { products: "Products", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers",
+  var BD_TITLES = { products: "Products", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
     weekdays: "By weekday (average a day)", funnel: "Visitors who…", sources: "Came from", devices: "Devices", browsers: "Browsers",
     signup_methods: "Sign-up methods", login_methods: "Login methods", sites: "Per site", features: "AI cost by feature",
     channels_tk: "Visits per place", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };
