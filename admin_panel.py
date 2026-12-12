@@ -89,6 +89,7 @@ _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css;
            "mark.svg": "image/svg+xml", "shop.js": "text/javascript; charset=utf-8",
            "stock.js": "text/javascript; charset=utf-8", "orders.js": "text/javascript; charset=utf-8",
            "sheet.js": "text/javascript; charset=utf-8", "cwprices.js": "text/javascript; charset=utf-8",
+           "coworkers.js": "text/javascript; charset=utf-8",
            "payments.js": "text/javascript; charset=utf-8",
            "tabs.js": "text/javascript; charset=utf-8", "push.js": "text/javascript; charset=utf-8",
            "icon-180.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png"}

@@ -27124,6 +27124,7 @@ def build_api_app(application):
     panel_shop.install(api_app)
     import panel_stock  # noqa: F401  📦 the Shop tab's Stock segment (G12): its routes register on import
     import panel_orders  # noqa: F401  🧾 the Orders tab (G13 Pending): its routes register on import
+    import panel_coworkers  # noqa: F401  🤝 the Coworkers tab (G16, read only): its routes register on import
     import panel_push   # 🔔 phone notifications (Web Push; G1 Security → Notifications): routes + the Inbox hook
     panel_push.install(api_app)
     return api_app

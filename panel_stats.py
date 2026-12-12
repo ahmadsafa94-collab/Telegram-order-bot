@@ -118,13 +118,16 @@ def _cents(x: float) -> int:
     return int(round(x * 100))
 
 
-def sales_totals_only(S, first: date, last: date) -> dict:
-    return sales_range(S, first, last, with_prev=False)["totals"]
+def sales_totals_only(S, first: date, last: date, keep=None) -> dict:
+    return sales_range(S, first, last, with_prev=False, keep=keep)["totals"]
 
 
-def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
-    """The shop card of 📊 Statistics for the local days first..last (dates)."""
+def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -> dict:
+    """The shop card of 📊 Statistics for the local days first..last (dates). `keep` (a row -> bool) narrows the sales
+    to some of them, e.g. one coworker's for 🤝 Coworkers (panel_coworkers.py); None = every sale."""
     rows = sale_rows(S, first, last)
+    if keep is not None:
+        rows = [r for r in rows if keep(r)]
     days = day_list(first, last)
     index = {d: i for i, d in enumerate(days)}
     n = len(days)
@@ -268,7 +271,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True) -> dict:
            "breakdowns": breakdowns, "notes": notes}
     if with_prev:
         p_last = first - timedelta(days=1)
-        out["prev"] = sales_totals_only(S, p_last - timedelta(days=n - 1), p_last)
+        out["prev"] = sales_totals_only(S, p_last - timedelta(days=n - 1), p_last, keep=keep)
     return out
 
 

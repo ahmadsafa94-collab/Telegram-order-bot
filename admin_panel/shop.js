@@ -10,7 +10,7 @@
   var S = { seg: "editor", q: "", filter: "all", open: null, cat: null, bots: "start", total: "30", conv: { q: "", uid: null, chan: "shop" } };
   P.tabs.shop = screenShop;
 
-  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["cw", "👥 Coworker prices"], ["pay", "💳 Payments"], ["preview", "Preview"], ["bots", "Bots"]];
+  var SEGS = [["editor", "Editor"], ["stock", "Stock"], ["cw", "👥 Coworker prices ↗"], ["pay", "💳 Payments"], ["preview", "Preview"], ["bots", "Bots"]];
   function screenShop() {
     var seg = h("div", { class: "seg shopseg", role: "tablist" });
     SEGS.forEach(function (p) {
@@ -18,6 +18,9 @@
       b.addEventListener("click", function () { S.seg = p[0]; screenShop(); });
       seg.appendChild(b);
     });
+    // 👥 Coworker prices moved to 🤝 Coworkers → Prices (owner, 12 Dec 2026; G16): the old segment (and anything that
+    // still opens it) goes there, the same editor
+    if (S.seg === "cw" && P.openCoworkers) { S.seg = "editor"; return P.openCoworkers("prices"); }
     var box = h("div", { id: "shopMsg" }), body = h("div", { id: "shopBody", class: "shopbody" }, [h("p", { class: "muted", text: "Loading…" })]);
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Shop" }), seg]), box, body]);
     if (S.flash) { setMsg(box, S.flash[0], S.flash[1]); S.flash = null; }
@@ -29,6 +32,8 @@
     return shopEditor(body, box);
   }
   function live() { return P.st.tab === "shop"; }
+  // after a review sheet: the screen it was opened from (the Shop tab, or 🤝 Coworkers → Prices)
+  function redraw() { if (P.st.tab === "shop") screenShop(); else P.screenReady(); }
 
   // --- Editor --------------------------------------------------------------------------------------------------------
   var FILTERS = [["all", "All"], ["edited", "Edited"], ["removed", "Removed"], ["oos", "Out of stock"], ["nocost", "No cost"]];
@@ -147,14 +152,14 @@
       if (r && r.code === "stepup") return;
       if (!r || !r.ok) {
         setMsg(box, "err", (r && r.error) || "That didn't work.");
-        if (r && r.status === 409) { save.disabled = true; cancel.textContent = "Close and reload"; cancel.addEventListener("click", function () { screenShop(); }); }
+        if (r && r.status === 409) { save.disabled = true; cancel.textContent = "Close and reload"; cancel.addEventListener("click", function () { redraw(); }); }
         return;
       }
       close();
       if (r.undo) S.undo = { route: r.undo.route, body: r.undo.body, until: Date.now() + 10 * 60 * 1000, label: r.note };
       S.flash = ["ok", r.note || "Saved."];
       if (r.row) S.open = r.row.id;
-      screenShop();
+      redraw();
     });
     save.focus();
   }
@@ -533,6 +538,11 @@
   }
   P.shopPreviewWho = previewWho;
   P.previewCustomer = previewCustomer;
+  P.previewCoworker = function (id, name) {   // 🤝 Coworkers → a coworker → 👁 Preview their Shop (G16)
+    S.pv.mode = "coworker"; S.pv.subject = id; S.pv.subjectLabel = "Coworker " + (name || "#" + id);
+    if (S.pv.flavour !== "app") S.pv.flavour = "app";
+    S.seg = "preview"; P.st.tab = "shop"; P.screenReady();
+  };
   P.shopConvActions = function (uid) {
     var b = h("button", { class: "btn line small", type: "button", text: "👁 Preview as them" });
     b.addEventListener("click", function () { previewCustomer(uid, S.conv.name); });

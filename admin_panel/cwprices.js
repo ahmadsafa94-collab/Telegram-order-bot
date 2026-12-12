@@ -11,7 +11,8 @@
   var C = { id: null, q: "", open: null };
 
   function ui() { return P.shopUi; }
-  function live() { return P.st.tab === "shop" && ui() && ui().S.seg === "cw"; }
+  // lives in 🤝 Coworkers → Prices since 12 Dec 2026 (coworkers.js; G16), was Shop → 👥 Coworker prices
+  function live() { return P.st.tab === "coworkers" && ui() && P.cwTab && P.cwTab.seg === "prices"; }
   function pctText(v) { return v === null || v === undefined ? "—" : Number(v).toString() + "%"; }
   function defaultLine(c) {
     return pctText(c.pct) + " off" + (c.cost_pct !== null && c.cost_pct !== undefined ? " · All Subscriptions tab: " + pctText(c.cost_pct) + " off after cost" : "");
@@ -186,4 +187,5 @@
   }
 
   P.shopCw = shopCw;
+  P.cwPricesOpen = function (id) { C.id = id; C.q = ""; C.open = null; };   // 🤝 a coworker's page → 💲 Their prices
 })();

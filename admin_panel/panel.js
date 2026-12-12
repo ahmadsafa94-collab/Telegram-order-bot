@@ -599,8 +599,9 @@
       ["people_bot", "Bot people"], ["people_miniapp", "Mini App people"], ["people_website", "Website people"],
       ["ai_cost_usd", "AI cost", 1], ["ai_calls", "AI calls"]]
   };
-  var DEFAULT_METRIC = { shop: "revenue", web: "visitors", utdreg: "renewals_done", chatbot: "customers", toolkit: "new_users" };
-  var KPI_KEYS = { shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
+  STAT_LABELS.cw = [["orders", "Paid orders"], ["units", "Accounts"], ["revenue", "Revenue", 1], ["costs", "Costs", 1], ["profit", "Profit", 1]];   // 🤝 one coworker
+  var DEFAULT_METRIC = { cw: "revenue", shop: "revenue", web: "visitors", utdreg: "renewals_done", chatbot: "customers", toolkit: "new_users" };
+  var KPI_KEYS = { cw: ["orders", "units", "revenue", "profit"], shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
     utdreg: ["renewals_done", "registrations_done", "renewals_failed", "registrations_failed"],
     chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "visits_bot", "ai_cost_usd", "ai_calls"] };
   var BD_TITLES = { products: "Products", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
@@ -757,6 +758,7 @@
   }
   function statNow(card, d) {
     var n = d.now || {};
+    if (card === "cw") return waiting([["To deliver now", n.pending_units], ["Paid orders, ever", n.lifetime_orders]]);
     if (card === "shop") return waiting([["To deliver", n.pending_units], ["Receipts to check", n.awaiting_check],
       ["Unread messages", n.unread_inbox], ["Open tickets", n.open_tickets]]);
     if (card === "utdreg") return waiting([["Renewal requests", n.renewal_requests], ["Awaiting approval", n.awaiting_approval],
@@ -774,7 +776,7 @@
     return /[",\r\n']/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
   }
   function statCsv(card, d, ms) {
-    var cardName = (CARDS.filter(function (c) { return c[0] === card; })[0] || [card, "", card])[2];
+    var cardName = d.card_name || (CARDS.filter(function (c) { return c[0] === card; })[0] || [card, "", card])[2];
     var lines = [["Card", cardName], ["Range", d.from + " to " + d.to], ["Basis", d.basis || ""], []];
     lines.push(["Day"].concat(ms.map(function (m) { return m.label; })));
     ms[0].days.forEach(function (day, i) { lines.push([day].concat(ms.map(function (m) { return Number(m.values[i] || 0); }))); });
@@ -785,63 +787,84 @@
       lines.push([], [BD_TITLES[name] || name], b.cols);
       b.rows.forEach(function (r) { lines.push(r); });
     });
+    (d.csv_extra || []).forEach(function (t) {   // 🤝 a coworker's orders / unpaid orders (coworkers.js)
+      lines.push([], [t.title], t.cols);
+      t.rows.forEach(function (r) { lines.push(r); });
+    });
     var text = lines.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
     var url = URL.createObjectURL(new Blob(["﻿" + text], { type: "text/csv;charset=utf-8" }));
-    var a = h("a", { href: url, download: "stats-" + card + "-" + d.from + "_" + d.to + ".csv", hidden: true });
+    var a = h("a", { href: url, download: "stats-" + (d.csv_slug || card) + "-" + d.from + "_" + d.to + ".csv", hidden: true });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
   }
 
+  // the range control of 📊 Statistics, shared with 🤝 Coworkers (coworkers.js): presets, one day (‹ day ›), From – To.
+  // R = {mode, period, day, from, to, max}; redraw() draws the screen again; o = {idp: id prefix, month: a "This month" preset}
+  function rangeBar(R, redraw, o) {
+    o = o || {};
+    var idp = o.idp || "st", err = h("div", { class: "staterr" });
+    var presets = h("div", { class: "seg", role: "group", "aria-label": "Period" });
+    var PRE = [["today", "Today"], ["7", "7 days"], ["30", "30 days"]].concat(o.month ? [["month", "This month"]] : []).concat([["all", "Overall"]]);
+    PRE.forEach(function (p) {
+      var on = p[0] === "month" ? R.mode === "month" : R.mode === "period" && R.period === p[0];
+      var b = h("button", { type: "button", class: on ? "on" : "", "aria-pressed": on ? "true" : "false", text: p[1], "data-preset": p[0] });
+      b.addEventListener("click", function () { if (p[0] === "month") R.mode = "month"; else { R.mode = "period"; R.period = p[0]; } redraw(); });
+      presets.appendChild(b);
+    });
+    var dayIn = h("input", { type: "date", id: idp + "-day", "aria-label": "Day", value: R.day || "", max: R.max || null });
+    var prevB = h("button", { type: "button", class: "btn line small", text: "‹", "aria-label": "Day before" });
+    var nextB = h("button", { type: "button", class: "btn line small", text: "›", "aria-label": "Day after" });
+    var goDay = function (v) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { setMsg(err, "err", "Pick a day."); return; }
+      if (R.max && v > R.max) { setMsg(err, "err", "That day hasn't come yet."); return; }
+      R.mode = "day"; R.day = v; redraw();
+    };
+    dayIn.addEventListener("change", function () { goDay(dayIn.value); });
+    prevB.addEventListener("click", function () { goDay(dshift(R.day || R.max || new Date().toISOString().slice(0, 10), -1)); });
+    nextB.addEventListener("click", function () { goDay(dshift(R.day || R.max || new Date().toISOString().slice(0, 10), 1)); });
+    var fromIn = h("input", { type: "date", id: idp + "-from", "aria-label": "From", value: R.from || "", max: R.max || null });
+    var toIn = h("input", { type: "date", id: idp + "-to", "aria-label": "To", value: R.to || "", max: R.max || null });
+    var showB = h("button", { type: "button", id: idp + "-show", class: "btn em small", text: "Show" });
+    showB.addEventListener("click", function () {
+      var f = fromIn.value, t = toIn.value;
+      if (!f || !t) { setMsg(err, "err", "Pick both days."); return; }
+      if (f > t) { setMsg(err, "err", "From is after To."); return; }
+      if ((dparse(t) - dparse(f)) / 864e5 + 1 > 400) { setMsg(err, "err", "Pick at most 400 days."); return; }
+      R.mode = "range"; R.from = f; R.to = t; redraw();
+    });
+    var pick = h("details", { class: "pick", open: R.mode === "day" || R.mode === "range" }, [h("summary", { text: "A day or a range of days" }),
+      h("div", { class: "row dayrow" }, [h("label", { for: idp + "-day", text: "Day" }), prevB, dayIn, nextB]),
+      h("div", { class: "row rangerow" }, [h("label", { for: idp + "-from", text: "From" }), fromIn, h("label", { for: idp + "-to", text: "To" }), toIn, showB])]);
+    var today = function () { var d = new Date(); return R.max || d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); };
+    return { presets: presets, pick: pick, err: err,
+      query: function () {
+        if (R.mode === "month") { var t = today(); return "from=" + t.slice(0, 8) + "01&to=" + t; }
+        return R.mode === "day" ? "day=" + R.day : R.mode === "range" ? "from=" + R.from + "&to=" + R.to : "period=" + R.period;
+      },
+      seen: function (d) {   // an answer: today's local day caps the date inputs
+        if (d && d.partial_last && d.to && d.basis !== "UTC days") { R.max = d.to; [dayIn, fromIn, toIn].forEach(function (i) { i.max = d.to; }); }
+      } };
+  }
+
   function screenStats() {
     var S = st.stats;
-    var err = h("div", { class: "staterr" });
     var cardSeg = h("div", { class: "seg cardpick", role: "group", "aria-label": "Card" });
     CARDS.forEach(function (c) {
       var b = h("button", { type: "button", class: S.card === c[0] ? "on" : "", "data-card": c[0], "aria-pressed": S.card === c[0] ? "true" : "false", text: c[1] + " " + c[2].replace("Support ", "").replace("Medical ", "") });
       b.addEventListener("click", function () { S.card = c[0]; screenStats(); });
       cardSeg.appendChild(b);
     });
-    var presets = h("div", { class: "seg", role: "group", "aria-label": "Period" });
-    [["today", "Today"], ["7", "7 days"], ["30", "30 days"], ["all", "Overall"]].forEach(function (p) {
-      var on = S.mode === "period" && S.period === p[0];
-      var b = h("button", { type: "button", class: on ? "on" : "", "aria-pressed": on ? "true" : "false", text: p[1] });
-      b.addEventListener("click", function () { S.mode = "period"; S.period = p[0]; screenStats(); });
-      presets.appendChild(b);
-    });
-    var dayIn = h("input", { type: "date", id: "st-day", "aria-label": "Day", value: S.day || "", max: S.max || null });
-    var prevB = h("button", { type: "button", class: "btn line small", text: "‹", "aria-label": "Day before" });
-    var nextB = h("button", { type: "button", class: "btn line small", text: "›", "aria-label": "Day after" });
-    var goDay = function (v) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { setMsg(err, "err", "Pick a day."); return; }
-      if (S.max && v > S.max) { setMsg(err, "err", "That day hasn't come yet."); return; }
-      S.mode = "day"; S.day = v; screenStats();
-    };
-    dayIn.addEventListener("change", function () { goDay(dayIn.value); });
-    prevB.addEventListener("click", function () { goDay(dshift(S.day || S.max || new Date().toISOString().slice(0, 10), -1)); });
-    nextB.addEventListener("click", function () { goDay(dshift(S.day || S.max || new Date().toISOString().slice(0, 10), 1)); });
-    var fromIn = h("input", { type: "date", id: "st-from", "aria-label": "From", value: S.from || "", max: S.max || null });
-    var toIn = h("input", { type: "date", id: "st-to", "aria-label": "To", value: S.to || "", max: S.max || null });
-    var showB = h("button", { type: "button", id: "st-show", class: "btn em small", text: "Show" });
-    showB.addEventListener("click", function () {
-      var f = fromIn.value, t = toIn.value;
-      if (!f || !t) { setMsg(err, "err", "Pick both days."); return; }
-      if (f > t) { setMsg(err, "err", "From is after To."); return; }
-      if ((dparse(t) - dparse(f)) / 864e5 + 1 > 400) { setMsg(err, "err", "Pick at most 400 days."); return; }
-      S.mode = "range"; S.from = f; S.to = t; screenStats();
-    });
-    var pick = h("details", { class: "pick", open: S.mode !== "period" }, [h("summary", { text: "A day or a range of days" }),
-      h("div", { class: "row dayrow" }, [h("label", { for: "st-day", text: "Day" }), prevB, dayIn, nextB]),
-      h("div", { class: "row rangerow" }, [h("label", { for: "st-from", text: "From" }), fromIn, h("label", { for: "st-to", text: "To" }), toIn, showB])]);
+    var rb = rangeBar(S, screenStats), presets = rb.presets, pick = rb.pick, err = rb.err;
     var bar = h("div", { class: "statbar card" }, [cardSeg, presets, pick, err]);
     var body = h("div", { class: "statbody" }, [h("div", { class: "skel" })]);
     show([h("div", { class: "bar" }, [h("h1", { text: "Statistics" })]), bar, body]);
-    var q = S.mode === "day" ? "day=" + S.day : S.mode === "range" ? "from=" + S.from + "&to=" + S.to : "period=" + S.period;
+    var q = rb.query();
     var seq = ++S.seq, card = S.card;
     api("GET", "stats/" + card + "?" + q).then(function (d) {
       if (seq !== S.seq || st.tab !== "stats") return;   // a newer request or another tab: drop this answer
       body.textContent = "";
       if (!d.ok && d.status >= 400) { setMsg(err, "err", d.error || "Couldn't load these numbers."); return; }
-      if (d.partial_last && d.to && d.basis !== "UTC days") { S.max = d.to; [dayIn, fromIn, toIn].forEach(function (i) { i.max = d.to; }); }
+      rb.seen(d);
       if (!d.ok) {
         body.appendChild(unavailable(d.why || d.error));
         if (card === "toolkit" && d.sales) renderStats(body, card, { days: d.sales.days, series: {}, totals: {}, sales: d.sales,
@@ -2065,7 +2088,7 @@
   // 🔔 deep links (owner, 11 Dec 2026): a tapped notification opens /admin#work/order/612, #orders/pending/612,
   // #work/tickets/7, #work/chat, #work/utd/problem:4, #shop/stock, #inbox, #security. Kept through the sign-in (also
   // Telegram's round trip and the trusted device's automatic one) in sessionStorage, routed once the panel is ready.
-  var DEEP = /^(work\/order\/\d{1,9}|orders\/pending(\/\d{1,9})?|work\/tickets\/\d{1,9}|work\/chat|work\/utd\/(renewal|registration|problem|utdorder):\d{1,9}|shop\/stock|inbox|security)$/;
+  var DEEP = /^(work\/order\/\d{1,9}|orders\/pending(\/\d{1,9})?|work\/tickets\/\d{1,9}|work\/chat|work\/utd\/(renewal|registration|problem|utdorder):\d{1,9}|shop\/stock|shop\/cw|coworkers(\/(\d{1,9}|prices))?|inbox|security)$/;
   function keepDeep(hash) {
     if (!DEEP.test(hash || "")) return false;
     try { sessionStorage.setItem("ma_deep", hash); } catch (e) { /* private mode */ }
@@ -2082,7 +2105,9 @@
     else if (p[0] === "work" && p[1] === "chat") { st.work.seg = "chat"; st.tab = "work"; }
     else if (p[0] === "work" && p[1] === "utd") { utdOpen(p[2]); return true; }
     else if (p[0] === "orders") { st.tab = MAPanel.tabs.orders ? "orders" : "work"; if (p[2] && !MAPanel.tabs.orders) st.work.order = Number(p[2]); }
+    else if (p[0] === "shop" && p[1] === "cw" && MAPanel.openCoworkers) { MAPanel.openCoworkers("prices"); return true; }   // moved (G16)
     else if (p[0] === "shop") { MAPanel.openStock(); return true; }
+    else if (p[0] === "coworkers" && MAPanel.openCoworkers) { MAPanel.openCoworkers(p[1] || null); return true; }
     else st.tab = p[0];
     screenReady();
     return true;
@@ -2098,6 +2123,7 @@
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
     money: money, num: num, when: when, stepUp: stepUp, guessDevice: guessDevice, deepRoute: deepRoute, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, copyButton: copyButton, kvCopy: kvCopy, textCopy: textCopy, imdSerialBox: imdSerialBox,
+    rangeBar: rangeBar, renderStats: function (body, card, d) { renderStats(body, card, d); }, dlong: dlong, dshort: dshort, fmt: fmt,
     screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
     openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); st.noAuto = true; start(); });
