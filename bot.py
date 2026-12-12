@@ -26050,6 +26050,24 @@ async def http_admin_coworker_ledger(request):
     return web.json_response(out, headers=_imd_search_cors_headers())
 
 
+def coworker_mark_all_paid_core(cid: int, only_ids=None) -> list:
+    """Marks the coworker's delivered, unsettled on-credit orders as paid (settled_at = now) and returns those orders.
+    only_ids: the panel's list of what the owner saw; an order outside it is left alone (Mini App: None = all)."""
+    billable = [o for o in _ledger_orders(cid) if not o["settled"] and o["delivered"]]
+    if only_ids is not None:
+        billable = [o for o in billable if o["id"] in only_ids]
+    if not billable:
+        return []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.executemany("UPDATE orders SET settled_at = ? WHERE id = ? AND settled_at IS NULL",
+                               [(datetime.utcnow().isoformat(), o["id"]) for o in billable])
+        conn.commit()
+    finally:
+        conn.close()
+    return billable
+
+
 async def http_admin_coworker_settle(request):
     """{id, action: 'mark_all_paid'} — marks every fully delivered unpaid order of this coworker as paid."""
     from aiohttp import web
@@ -26062,14 +26080,9 @@ async def http_admin_coworker_settle(request):
         return _admin_bad("Invalid request")
     if not db_get_coworker(cid):
         return _admin_bad("That coworker no longer exists.", 404)
-    billable = [o for o in _ledger_orders(cid) if not o["settled"] and o["delivered"]]
+    billable = coworker_mark_all_paid_core(cid)
     if not billable:
         return _admin_bad("Nothing to mark — no delivered unpaid orders.", 409)
-    conn = sqlite3.connect(DB_PATH)
-    conn.executemany("UPDATE orders SET settled_at = ? WHERE id = ? AND settled_at IS NULL",
-                     [(datetime.utcnow().isoformat(), o["id"]) for o in billable])
-    conn.commit()
-    conn.close()
     amount = round(sum(o["total"] for o in billable), 2)
     return web.json_response({"ok": True, "count": len(billable), "amount": amount,
                               "note": f"Marked {len(billable)} order(s) as paid — {CURRENCY}{amount:.2f}."}, headers=_post_cors_headers())

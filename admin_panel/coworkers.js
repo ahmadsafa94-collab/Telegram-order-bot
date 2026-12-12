@@ -31,6 +31,7 @@
     P.show([h("div", { class: "bar" }, [h("h1", { text: "Coworkers" }), seg]), box, body]);
     var ui = P.shopUi;
     if (ui && ui.S.flash) { setMsg(box, ui.S.flash[0], ui.S.flash[1]); ui.S.flash = null; }   // after a price change (review sheet)
+    if (K.flash) { setMsg(box, K.flash[0], K.flash[1]); K.flash = null; }   // after 💰 Mark all as paid
     if (K.seg === "prices") {
       if (P.shopCw && ui) return P.shopCw(body, box, screen);
       body.textContent = ""; body.appendChild(msg("err", "The price editor didn't load. Reload the page."));
@@ -156,7 +157,7 @@
     try { P.renderStats(sbox, "cw", d); } catch (e) { sbox.appendChild(msg("err", "Couldn't show these numbers.")); }
     if (d.sheet && d.sheet.orders) out.appendChild(h("p", { class: "muted small note", text: "Not counted above: " + d.sheet.orders +
       " order" + (d.sheet.orders === 1 ? "" : "s") + " you registered for " + p.name + " on the delivered sheet (" + money(d.sheet.revenue) + "); 📊 Statistics' “Each coworker” adds them." }));
-    if (c) out.appendChild(credit(c, p));
+    if (c) out.appendChild(credit(c, p, d.can || {}));
     out.appendChild(h("h3", { text: "Orders in this range (" + d.orders.length + (d.orders_more ? "+" : "") + ")" }));
     var ol = h("div", { class: "inbox", id: "cwOrders" });
     d.orders.forEach(function (o) {
@@ -170,7 +171,7 @@
     if (!d.orders.length) ol.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: "No orders in this range." })]));
     out.appendChild(ol);
   }
-  function credit(c, p) {
+  function credit(c, p, can) {
     var box = h("div", { class: "card stack", id: "cwCredit" }, [h("h3", { text: "Unpaid orders" + (p.mode !== "postpaid" ? " (orders on credit from when they were postpaid)" : "") })]);
     box.appendChild(h("div", { class: "kpis" }, [
       h("div", { class: "kpi gold" }, [h("b", { id: "cwOwed", text: money(c.owed_total) }), h("span", { text: "Owed now · " + c.owed_orders + " delivered order" + (c.owed_orders === 1 ? "" : "s") })]),
@@ -182,6 +183,26 @@
     }), [3]);
     box.appendChild(t || h("p", { class: "muted", text: "Nothing unpaid." }));
     if (c.owed_orders) box.appendChild(P.textCopy(c.report));
+    if (c.owed_orders && can.cw) {   // 💰 the Mini App's "mark all as paid" (owner, 12 Dec 2026)
+      var ids = c.unpaid.filter(function (o) { return o.delivered; }).map(function (o) { return o.id; });
+      var pm = h("div", { id: "cwPayMsg" });
+      var pay = h("button", { class: "btn", type: "button", id: "cwMarkPaid",
+        text: "💰 Mark all as paid (" + c.owed_orders + " · " + money(c.owed_total) + ")" });
+      pay.addEventListener("click", async function () {
+        if (!confirm("Mark all " + c.owed_orders + " delivered unpaid order" + (c.owed_orders === 1 ? "" : "s") + " (" +
+          money(c.owed_total) + ") of " + p.name + " as paid? The unpaid report will be cleared.")) return;
+        P.busy(pay, true);
+        var key = P.idem(), r = await P.withStepUp(function () {
+          return api("POST", "cw/settle", { coworker: p.id, expect: ids, idem: key }); });
+        P.busy(pay, false);
+        if (r && r.code === "stepup") return;
+        if (r && r.ok) { K.flash = ["ok", r.note]; screen(); return; }
+        setMsg(pm, "err", (r && r.code === "changed") ? "What they owe changed meanwhile (in Telegram or the Mini App). " +
+          "The page is reloaded: check it and try again." : ((r && r.error) || "That didn't work."));
+        if (r && r.code === "changed") setTimeout(screen, 1500);
+      });
+      box.appendChild(pay); box.appendChild(pm);
+    }
     var s = table("Settled in this range", ["Order", "Placed", "Settled", "Items", "Amount"], c.settled.map(function (o) {
       return ["#" + o.id, o.date, o.settled_date, o.items, o.total];
     }), [4]);

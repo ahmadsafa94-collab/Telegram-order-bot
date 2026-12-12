@@ -245,3 +245,35 @@ def date_of(body):
     from datetime import date
     days = body.get("days") or []
     return date.fromisoformat(days[0]) if days else ap._local_today()
+
+
+@route("cw/settle", "POST")
+async def api_cw_tab_settle(request, sess):
+    """{coworker, expect: [order ids the page showed as owed], idem}: 💰 Mark all as paid — the Mini App's
+    "mark all as paid" (bot.coworker_mark_all_paid_core) from the panel (owner, 12 Dec 2026). Only when what is owed
+    now is exactly what the page showed, else 409 "changed"."""
+    import panel_shop as PSH
+    data, replay = await ap._shop_action(request, sess, "coworker", stepup=True)
+    if replay is not None:
+        return replay
+    s = S()
+    cid = PSH._cw_id(data)
+    exp = data.get("expect")
+    if not isinstance(exp, list) or not exp or len(exp) > 1000 or \
+            any(isinstance(i, bool) or not isinstance(i, int) for i in exp):
+        PSH._bad(data, "Invalid request.")
+    async with PSH._EDIT_LOCK:
+        cw = s.db_get_coworker(cid)
+        if not cw:
+            ap._idem_drop(data)
+            raise PanelError(404, "That coworker no longer exists.", "not_found")
+        owed = sorted(o["id"] for o in s._ledger_orders(cid) if not o["settled"] and o["delivered"])
+        if owed != sorted(set(exp)):
+            return PSH._changed(data, None, {"owed": owed})
+        done = s.coworker_mark_all_paid_core(cid, set(owed))
+    amount = round(sum(o["total"] for o in done), 2)
+    ap.audit("cw_mark_all_paid", request, sess, {"coworker": cid, "name": cw[1][:60], "orders": [o["id"] for o in done],
+                                                 "amount": amount})
+    return ap._done(data, {"ok": True, "count": len(done), "amount": amount,
+                           "note": f"Marked {len(done)} order{'s' if len(done) != 1 else ''} of {cw[1]} as paid — "
+                                   f"{s.CURRENCY}{amount:.2f}."})
