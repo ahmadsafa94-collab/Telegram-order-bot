@@ -62,11 +62,11 @@ def sale_rows(S, first: date, last: date) -> list:
     try:
         rows = conn.execute(
             f"SELECT items_json, total, {SALE_WHEN} w, costs_json, payment_method, source, coworker_id, admin_coworker, "
-            f"user_id FROM orders WHERE {sale_filter(S)} AND {SALE_WHEN} >= ? AND {SALE_WHEN} < ?", (lo, hi)).fetchall()
+            f"user_id, id FROM orders WHERE {sale_filter(S)} AND {SALE_WHEN} >= ? AND {SALE_WHEN} < ?", (lo, hi)).fetchall()
     finally:
         conn.close()
     out = []
-    for items_json, total, when, costs_json, method, source, cw_id, admin_cw, user_id in rows:
+    for items_json, total, when, costs_json, method, source, cw_id, admin_cw, user_id, oid in rows:
         try:
             items = json.loads(items_json)
             day = (datetime.fromisoformat(when) + off).date()
@@ -85,7 +85,36 @@ def sale_rows(S, first: date, last: date) -> list:
                     "coworker": bool(cw_id) or (bool((admin_cw or "").strip()) and (admin_cw or "").strip() != "Me"),
                     "cw_id": cw_id if isinstance(cw_id, int) else None,
                     "cw_name": (admin_cw or "").strip() if (admin_cw or "").strip() not in ("", "Me") else "",
-                    "user_id": user_id if isinstance(user_id, int) else 0})
+                    "user_id": user_id if isinstance(user_id, int) else 0, "id": oid})
+    return out
+
+
+def _unit_kinds(S, order_ids) -> dict:
+    """{(order id, item): {"new": n, "renew": n}} from each unit's account_type (fulfilment.info_json): what the
+    customer chose (a new account or a renewal of theirs). Units without one aren't counted here ("other")."""
+    out: dict = {}
+    ids = [i for i in order_ids if isinstance(i, int)]
+    if not ids:
+        return out
+    conn = sqlite3.connect(S.DB_PATH, timeout=5)
+    try:
+        for n in range(0, len(ids), 500):
+            chunk = ids[n:n + 500]
+            for oid, item, info in conn.execute(
+                    f"SELECT order_id, item_id, info_json FROM fulfilment WHERE order_id IN ({','.join('?' * len(chunk))})",
+                    chunk):
+                try:
+                    at = str((json.loads(info) if info else {}).get("account_type") or "").lower()
+                except (TypeError, ValueError, AttributeError):
+                    at = ""
+                kind = "renew" if at in ("renew", "renewal", "existing") else "new" if at == "new" else None
+                if kind:
+                    d = out.setdefault((oid, item), {})
+                    d[kind] = d.get(kind, 0) + 1
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        conn.close()
     return out
 
 
@@ -150,6 +179,8 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
     new_by_day = collections.defaultdict(set)
     ret_by_day = collections.defaultdict(set)
     units_without_cost = 0
+    kinds = _unit_kinds(S, [r.get("id") for r in rows])   # (order, item) -> {"new": n, "renew": n}
+    subs: dict = {}        # (item, kind) -> [units, orders, cost, revenue cents] (owner, 13 Dec 2026)
     for r in rows:
         i = index[r["day"].isoformat()]
         units = cost = 0
@@ -187,6 +218,28 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
                 share = left if j == len(lines) - 1 else int(round(whole * weights[j] / wsum))
                 left -= share
                 products[k][3] += share
+                # per subscription and new / renewal: the line's units, cost and revenue split by its units' kind
+                each_cost = r["snapshot"].get(k, current_costs.get(k, 0.0))
+                try:
+                    each_cost = float(each_cost)
+                except (TypeError, ValueError):
+                    each_cost = 0.0
+                kc = dict(kinds.get((r.get("id"), k)) or {})
+                known = sum(kc.values())
+                if known < q:
+                    kc["other"] = kc.get("other", 0) + (q - known)
+                elif known > q:     # more units than ordered (an edit): scale to the line
+                    kc = {"other": q}
+                sleft = share
+                kl = [(kk, cnt) for kk, cnt in sorted(kc.items()) if cnt > 0]
+                for jj, (kk, cnt) in enumerate(kl):
+                    part = sleft if jj == len(kl) - 1 else int(round(share * cnt / q)) if q else 0
+                    sleft -= part
+                    sb = subs.setdefault((k, kk), [0, set(), 0.0, 0])
+                    sb[0] += cnt
+                    sb[1].add(r.get("id"))
+                    sb[2] += cnt * each_cost
+                    sb[3] += part
         tku = sum(q for k, q in lines if k in tk)
         series["orders"][i] += 1
         series["units"][i] += units
@@ -253,6 +306,11 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
                              for m, v in sorted(methods.items(), key=lambda kv: (-kv[1][1], kv[0]))]},
         "channels": {"cols": ["Channel", "Orders", "Accounts", "Revenue"],
                      "rows": [[k, v[0], v[1], round(v[2], 2)] for k, v in channels.items()]},
+        "subscriptions": {"cols": ["Subscription", "Accounts", "Orders", "Cost", "≈ Revenue", "≈ Profit"],
+                          "rows": [[title(k) + {"new": " · New", "renew": " · Renewal"}.get(kk, ""), v[0], len(v[1]),
+                                    round(v[2], 2), round(v[3] / 100, 2), round(v[3] / 100 - v[2], 2)]
+                                   for (k, kk), v in sorted(subs.items(), key=lambda kv: (title(kv[0][0]).lower(),
+                                                            {"new": 0, "renew": 1}.get(kv[0][1], 2)))]},
         "buyers": {"cols": ["Buyer", "Orders", "Accounts", "Revenue", "Profit"],
                    "rows": [[k, v[0], v[1], round(v[2], 2), round(v[3], 2)] for k, v in buyers.items()]},
         "coworkers": {"cols": ["Coworker", "Orders", "Accounts", "Revenue", "Profit"],
