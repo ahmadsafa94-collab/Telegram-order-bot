@@ -89,6 +89,18 @@ def sale_rows(S, first: date, last: date) -> list:
     return out
 
 
+# Products that are the same subscription under an old id (owner, 13 Dec 2026: "merge the subscriptions that are
+# actually the same"): iMD was four products (New/Renewal × 6 months/1 year) before New vs Renewal moved to the
+# details page. id -> (today's id, "new"|"renew").
+SAME_SUBSCRIPTION = {"imd_new_6m": ("imd_6m", "new"), "imd_renew_6m": ("imd_6m", "renew"),
+                     "imd_new_1y": ("imd_1y", "new"), "imd_renew_1y": ("imd_1y", "renew")}
+
+
+def same_subscription(item_id: str) -> tuple:
+    """(the id the subscription is counted under, its new/renewal kind when the old id says it, else None)."""
+    return SAME_SUBSCRIPTION.get(item_id, (item_id, None))
+
+
 def _unit_kinds(S, order_ids) -> dict:
     """{(order id, item): {"new": n, "renew": n}} from each unit's account_type (fulfilment.info_json): what the
     customer chose (a new account or a renewal of theirs). Units without one aren't counted here ("other")."""
@@ -166,7 +178,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
     title = lambda k: S.MENU.get(k, (k,))[0]
     price = lambda k: float(S.MENU[k][1]) if k in S.MENU and len(S.MENU[k]) > 1 and \
         isinstance(S.MENU[k][1], (int, float)) else 0.0
-    products: dict = {}    # item -> [units, orders, cost, revenue cents]
+    products: dict = {}    # same subscription -> [units, orders, cost, revenue cents, new, renewals, not recorded]
     methods: dict = {}     # method -> [orders, revenue]
     channels = {"Telegram": [0, 0, 0.0], "Website": [0, 0, 0.0], "By admin": [0, 0, 0.0]}
     buyers = {"Customers": [0, 0, 0.0, 0.0], "Coworkers": [0, 0, 0.0, 0.0]}
@@ -180,7 +192,6 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
     ret_by_day = collections.defaultdict(set)
     units_without_cost = 0
     kinds = _unit_kinds(S, [r.get("id") for r in rows])   # (order, item) -> {"new": n, "renew": n}
-    subs: dict = {}        # (item, kind) -> [units, orders, cost, revenue cents] (owner, 13 Dec 2026)
     for r in rows:
         i = index[r["day"].isoformat()]
         units = cost = 0
@@ -203,9 +214,9 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
             units += qty
             cost += qty * each
             lines.append((item, qty))
-            p = products.setdefault(item, [0, 0, 0.0, 0])
+            p = products.setdefault(same_subscription(item)[0], [0, set(), 0.0, 0, 0, 0, 0])
             p[0] += qty
-            p[1] += 1
+            p[1].add(r.get("id") or id(r))
             p[2] += qty * each
         # ≈ revenue per product: the order's total split by list price × quantity, the remainder on the last item
         if lines:
@@ -217,29 +228,19 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
             for j, (k, q) in enumerate(lines):
                 share = left if j == len(lines) - 1 else int(round(whole * weights[j] / wsum))
                 left -= share
-                products[k][3] += share
-                # per subscription and new / renewal: the line's units, cost and revenue split by its units' kind
-                each_cost = r["snapshot"].get(k, current_costs.get(k, 0.0))
-                try:
-                    each_cost = float(each_cost)
-                except (TypeError, ValueError):
-                    each_cost = 0.0
-                kc = dict(kinds.get((r.get("id"), k)) or {})
-                known = sum(kc.values())
-                if known < q:
-                    kc["other"] = kc.get("other", 0) + (q - known)
-                elif known > q:     # more units than ordered (an edit): scale to the line
-                    kc = {"other": q}
-                sleft = share
-                kl = [(kk, cnt) for kk, cnt in sorted(kc.items()) if cnt > 0]
-                for jj, (kk, cnt) in enumerate(kl):
-                    part = sleft if jj == len(kl) - 1 else int(round(share * cnt / q)) if q else 0
-                    sleft -= part
-                    sb = subs.setdefault((k, kk), [0, set(), 0.0, 0])
-                    sb[0] += cnt
-                    sb[1].add(r.get("id"))
-                    sb[2] += cnt * each_cost
-                    sb[3] += part
+                canon, forced = same_subscription(k)
+                pp = products[canon]
+                pp[3] += share
+                # new / renewal (owner, 13 Dec 2026): each unit's account_type; the old iMD New/Renewal products say it
+                if forced:
+                    kc = {forced: q}
+                else:
+                    kc = dict(kinds.get((r.get("id"), k)) or {})
+                    if sum(kc.values()) > q:     # more units than ordered (an edit): not recorded
+                        kc = {}
+                pp[4] += kc.get("new", 0)
+                pp[5] += kc.get("renew", 0)
+                pp[6] += max(q - kc.get("new", 0) - kc.get("renew", 0), 0)
         tku = sum(q for k, q in lines if k in tk)
         series["orders"][i] += 1
         series["units"][i] += units
@@ -299,18 +300,15 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
         w[0] += 1
         w[1] += r["total"]
     breakdowns = {
-        "products": {"cols": ["Product", "Accounts", "Orders", "Cost", "≈ Revenue"],
-                     "rows": [[title(k), v[0], v[1], round(v[2], 2), round(v[3] / 100, 2)] for k, v in plist]},
+        "products": {"cols": ["Subscription", "Accounts", "Orders", "Cost", "≈ Revenue", "New", "Renewals", "Not recorded",
+                              "≈ Profit"],
+                     "rows": [[title(k), v[0], len(v[1]), round(v[2], 2), round(v[3] / 100, 2), v[4], v[5], v[6],
+                               round(v[3] / 100 - v[2], 2)] for k, v in plist]},
         "methods": {"cols": ["Payment method", "Orders", "Revenue", "Share %"],
                     "rows": [[S.payment_method_display(m), v[0], round(v[1], 2), round(100 * v[1] / rev, 1) if revenue else 0]
                              for m, v in sorted(methods.items(), key=lambda kv: (-kv[1][1], kv[0]))]},
         "channels": {"cols": ["Channel", "Orders", "Accounts", "Revenue"],
                      "rows": [[k, v[0], v[1], round(v[2], 2)] for k, v in channels.items()]},
-        "subscriptions": {"cols": ["Subscription", "Accounts", "Orders", "Cost", "≈ Revenue", "≈ Profit"],
-                          "rows": [[title(k) + {"new": " · New", "renew": " · Renewal"}.get(kk, ""), v[0], len(v[1]),
-                                    round(v[2], 2), round(v[3] / 100, 2), round(v[3] / 100 - v[2], 2)]
-                                   for (k, kk), v in sorted(subs.items(), key=lambda kv: (title(kv[0][0]).lower(),
-                                                            {"new": 0, "renew": 1}.get(kv[0][1], 2)))]},
         "buyers": {"cols": ["Buyer", "Orders", "Accounts", "Revenue", "Profit"],
                    "rows": [[k, v[0], v[1], round(v[2], 2), round(v[3], 2)] for k, v in buyers.items()]},
         "coworkers": {"cols": ["Coworker", "Orders", "Accounts", "Revenue", "Profit"],
