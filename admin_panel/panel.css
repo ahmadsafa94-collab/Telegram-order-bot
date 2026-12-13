@@ -240,6 +240,8 @@ input[type=date]{min-height:40px;border:1.5px solid var(--line2);border-radius:1
 .tblwrap tbody th,.tblwrap tfoot th{text-align:left;font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line)}
 .tblwrap tfoot td,.tblwrap tfoot th{font-weight:700;border-top:1.5px solid var(--line2)}
 .tblwrap th:first-child{position:sticky;left:0;background:var(--card)}
+.tblwrap table.bdtable tbody th{white-space:normal;overflow-wrap:break-word;min-width:10em;max-width:46vw;font-size:13px;line-height:1.3}
+.tblwrap table.bdtable td{padding-left:6px;padding-right:6px}
 .daydetails summary{cursor:pointer;font-weight:700;font-size:13.5px;margin-bottom:8px}
 @media (max-width:640px){
   .statkpis{grid-template-columns:repeat(2,1fr)}
