@@ -587,7 +587,8 @@
   var STAT_LABELS = {
     shop: [["orders", "Orders"], ["units", "Accounts sold"], ["revenue", "Revenue", 1], ["costs", "Costs", 1], ["profit", "Profit", 1],
       ["new_customers", "New customers"], ["returning_customers", "Returning customers"], ["toolkit_units", "Toolkit plans"],
-      ["toolkit_revenue", "Toolkit-only revenue", 1]],
+      ["toolkit_revenue", "Toolkit-only revenue", 1], ["new_units", "New registrations"], ["renew_units", "Renewals"],
+      ["new_revenue", "Revenue from new registrations", 1], ["renew_revenue", "Revenue from renewals", 1]],
     web: [["visitors", "Visitors"], ["pageviews", "Page views"], ["step_view", "Viewed a product"], ["step_cart", "Added to cart"],
       ["step_checkout", "Reached checkout"], ["step_pay", "Reached payment"], ["signups", "Sign-ups"], ["logins", "Logins"],
       ["orders_placed", "Orders placed"], ["orders_paid", "Orders paid"], ["revenue", "Paid revenue", 1]],
@@ -604,7 +605,7 @@
   var KPI_KEYS = { cw: ["orders", "units", "revenue", "profit"], shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
     utdreg: ["renewals_done", "registrations_done", "renewals_failed", "registrations_failed"],
     chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "visits_bot", "ai_cost_usd", "ai_calls"] };
-  var BD_TITLES = { products: "Per subscription (new and renewals)", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
+  var BD_TITLES = { kinds: "New registrations vs renewals", products: "Per subscription (new and renewals)", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
     weekdays: "By weekday (average a day)", funnel: "Visitors who…", sources: "Came from", devices: "Devices", browsers: "Browsers",
     signup_methods: "Sign-up methods", login_methods: "Login methods", sites: "Per site", features: "AI cost by feature",
     channels_tk: "Visits per place", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };

@@ -16,8 +16,9 @@ from datetime import date, datetime, time as dtime, timedelta
 EXCLUDED = "('awaiting_payment', 'awaiting_receipt', 'awaiting_confirmation', 'cancelled', 'rejected')"
 SALE_WHEN = "COALESCE(settled_at, paid_at, created_at)"
 SALES_SERIES = ("orders", "units", "revenue", "costs", "profit", "new_customers", "returning_customers",
-                "toolkit_units", "toolkit_revenue")
-MONEY = ("revenue", "costs", "profit", "toolkit_revenue")
+                "toolkit_units", "toolkit_revenue", "new_units", "renew_units", "new_revenue", "renew_revenue")
+MONEY = ("revenue", "costs", "profit", "toolkit_revenue", "new_revenue", "renew_revenue")
+KIND_LABELS = {"new": "New registrations", "renew": "Renewals", "other": "Not recorded"}
 WEB_SERIES = ("visitors", "pageviews", "step_view", "step_cart", "step_checkout", "step_pay", "signups", "logins",
               "orders_placed", "orders_paid", "revenue")
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -178,6 +179,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
     title = lambda k: S.MENU.get(k, (k,))[0]
     price = lambda k: float(S.MENU[k][1]) if k in S.MENU and len(S.MENU[k]) > 1 and \
         isinstance(S.MENU[k][1], (int, float)) else 0.0
+    by_kind = {k: [0, set(), 0, 0.0] for k in KIND_LABELS}   # new/renew/other -> [accounts, orders, rev cents, cost]
     products: dict = {}    # same subscription -> [units, orders, cost, revenue cents, new, renewals, not recorded]
     methods: dict = {}     # method -> [orders, revenue]
     channels = {"Telegram": [0, 0, 0.0], "Website": [0, 0, 0.0], "By admin": [0, 0, 0.0]}
@@ -241,6 +243,27 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
                 pp[4] += kc.get("new", 0)
                 pp[5] += kc.get("renew", 0)
                 pp[6] += max(q - kc.get("new", 0) - kc.get("renew", 0), 0)
+                # new registrations vs renewals overall (owner, 13 Dec 2026): the line's revenue and cost by its units
+                each_cost = r["snapshot"].get(k, current_costs.get(k, 0.0))
+                try:
+                    each_cost = float(each_cost)
+                except (TypeError, ValueError):
+                    each_cost = 0.0
+                parts = [("new", kc.get("new", 0)), ("renew", kc.get("renew", 0)),
+                         ("other", max(q - kc.get("new", 0) - kc.get("renew", 0), 0))]
+                parts = [(kk, c) for kk, c in parts if c > 0]
+                sleft = share
+                for jj, (kk, c) in enumerate(parts):
+                    part = sleft if jj == len(parts) - 1 else int(round(share * c / q))
+                    sleft -= part
+                    b = by_kind[kk]
+                    b[0] += c
+                    b[1].add(r.get("id") or id(r))
+                    b[2] += part
+                    b[3] += c * each_cost
+                    if kk != "other":
+                        series[kk + "_units"][i] += c
+                        series[kk + "_revenue"][i] += part / 100
         tku = sum(q for k, q in lines if k in tk)
         series["orders"][i] += 1
         series["units"][i] += units
@@ -281,6 +304,8 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
         series["profit"][i] = round(series["revenue"][i] - series["costs"][i], 2)
         series["revenue"][i] = round(series["revenue"][i], 2)
         series["toolkit_revenue"][i] = round(series["toolkit_revenue"][i], 2)
+        series["new_revenue"][i] = round(series["new_revenue"][i], 2)
+        series["renew_revenue"][i] = round(series["renew_revenue"][i], 2)
         series["new_customers"][i] = len(new_by_day[i])
         series["returning_customers"][i] = len(ret_by_day[i] - new_by_day[i])
     new_all = set().union(*new_by_day.values()) if new_by_day else set()
@@ -289,6 +314,8 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
               "costs": round(cost_raw, 2), "profit": round(revenue - round(cost_raw, 2), 2),
               "new_customers": len(new_all), "returning_customers": len(ret_all),
               "toolkit_units": sum(series["toolkit_units"]), "toolkit_revenue": round(sum(series["toolkit_revenue"]), 2),
+              "new_units": by_kind["new"][0], "renew_units": by_kind["renew"][0],
+              "new_revenue": round(by_kind["new"][2] / 100, 2), "renew_revenue": round(by_kind["renew"][2] / 100, 2),
               "avg_order": round(revenue / len(rows), 2) if rows else 0.0, "units_without_cost": units_without_cost}
     plist = sorted(products.items(), key=lambda kv: (-kv[1][0], title(kv[0]).lower()))
     rev = revenue or 1.0
@@ -300,6 +327,10 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
         w[0] += 1
         w[1] += r["total"]
     breakdowns = {
+        "kinds": {"cols": ["Type", "Accounts", "Orders", "≈ Revenue", "≈ Profit", "Share of revenue %"],
+                  "rows": [[KIND_LABELS[k], v[0], len(v[1]), round(v[2] / 100, 2), round(v[2] / 100 - v[3], 2),
+                            round(100 * v[2] / 100 / rev, 1) if revenue else 0]
+                           for k, v in by_kind.items() if v[0] or k != "other"]},
         "products": {"cols": ["Subscription", "Accounts", "Orders", "Cost", "≈ Revenue", "New", "Renewals", "Not recorded",
                               "≈ Profit"],
                      "rows": [[title(k), v[0], len(v[1]), round(v[2], 2), round(v[3] / 100, 2), v[4], v[5], v[6],
