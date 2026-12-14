@@ -4242,9 +4242,10 @@ _UTD_SERIES = ("renewals_done", "registrations_done", "renewals_failed", "regist
                "renewal_requests_new", "problems_new")
 _UTD_NOW = ("renewal_requests", "awaiting_approval", "pending_orders", "open_problems")
 _TK_SERIES = ("new_users", "visits_bot", "visits_miniapp", "visits_website", "people_bot", "people_miniapp",
-              "people_website", "ai_cost_usd", "ai_calls")
+              "people_website", "ai_cost_usd", "ai_calls", "ai_cost_customers", "ai_calls_customers",
+              "ai_cost_admin", "ai_calls_admin")   # customers vs the admin's own AI use (owner, 14 Dec 2026)
 _TK_NOW = ("users_total", "premium_users", "active_7d", "active_30d", "stats_since")
-_TK_BREAKDOWNS = ("features", "channels", "top_bot", "top_miniapp", "top_website")
+_TK_BREAKDOWNS = ("ai_who", "features", "channels", "top_bot", "top_miniapp", "top_website")
 NEEDS_UPDATE = "this bot needs its update for date ranges"
 
 

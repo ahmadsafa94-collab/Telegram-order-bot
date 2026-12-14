@@ -549,6 +549,9 @@
     toolkit: function (b, d) {
       b.appendChild(kpis([[num(d.users_total), d.stats_since ? "Users since start" : "Users", false], [num(d.premium_users), "Premium now"],
         [money(d.ai_cost_usd), "AI cost", true]]));
+      if (d.ai_cost_customers !== undefined) b.appendChild(mini("AI cost: customers and you", [   // owner, 14 Dec 2026
+        ["Customers", money(d.ai_cost_customers) + " · " + num(d.ai_calls_customers) + " calls"],
+        ["Admin and system (you)", money(d.ai_cost_admin) + " · " + num(d.ai_calls_admin) + " calls"]]));
       b.appendChild(mini("Users", [["New in this period", num(d.new_users)], ["Active 7 days · 30 days", num(d.active_7d) + " · " + num(d.active_30d)],
         ["AI calls in this period", num(d.ai_calls)]]));
       var c = mini("AI cost by feature", (d.cost_by_feature || []).map(function (r) { return [r[0], money(r[1])]; }));
@@ -598,17 +601,19 @@
       ["owner_replies", "Your replies"], ["handovers", "Hand-overs"], ["new_chats", "New chats"]],
     toolkit: [["new_users", "New users"], ["visits_bot", "Bot actions"], ["visits_miniapp", "Mini App opens"], ["visits_website", "Website visits"],
       ["people_bot", "Bot people"], ["people_miniapp", "Mini App people"], ["people_website", "Website people"],
-      ["ai_cost_usd", "AI cost", 1], ["ai_calls", "AI calls"]]
+      ["ai_cost_usd", "AI cost (all)", 1], ["ai_calls", "AI calls (all)"],
+      ["ai_cost_customers", "AI cost: customers", 1], ["ai_calls_customers", "AI calls: customers"],
+      ["ai_cost_admin", "AI cost: admin and system (you)", 1], ["ai_calls_admin", "AI calls: admin and system (you)"]]
   };
   STAT_LABELS.cw = [["orders", "Paid orders"], ["units", "Accounts"], ["revenue", "Revenue", 1], ["costs", "Costs", 1], ["profit", "Profit", 1]];   // 🤝 one coworker
   var DEFAULT_METRIC = { cw: "revenue", shop: "revenue", web: "visitors", utdreg: "renewals_done", chatbot: "customers", toolkit: "new_users" };
   var KPI_KEYS = { cw: ["orders", "units", "revenue", "profit"], shop: ["revenue", "profit", "orders", "units"], web: ["visitors", "pageviews", "orders_paid", "revenue"],
     utdreg: ["renewals_done", "registrations_done", "renewals_failed", "registrations_failed"],
-    chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "visits_bot", "ai_cost_usd", "ai_calls"] };
+    chatbot: ["customers", "customer_messages", "bot_replies", "handovers"], toolkit: ["new_users", "ai_cost_usd", "ai_cost_customers", "ai_cost_admin"] };
   var BD_TITLES = { kinds: "New registrations vs renewals", products: "Per subscription (new and renewals)", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
     weekdays: "By weekday (average a day)", funnel: "Visitors who…", sources: "Came from", devices: "Devices", browsers: "Browsers",
     signup_methods: "Sign-up methods", login_methods: "Login methods", sites: "Per site", features: "AI cost by feature",
-    channels_tk: "Visits per place", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };
+    channels_tk: "Visits per place", ai_who: "AI use: customers vs you", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function dparse(iso) { var p = iso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
