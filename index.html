@@ -4592,15 +4592,15 @@ function goPayment(){if(!validateDetails(document.getElementById('detForms')))re
 // ── How Medical Toolkit works (owner, 14 Dec 2026): the app's features with screenshots, Mini App only ──
 // (the same screenshots and words as the website's Toolkit page, WT_TK_FEATURES in web_theme.js)
 const TK_FEATURES=[
-  ['shelf','Book shelf','Your library, always at hand','Upload your own PDFs or add a ready-made specialty library, with chapters, bookmarks, highlights and notes.'],
-  ['ask','Ask AI','Answers from your books, with the page','Ask in plain words. Answers come only from your books, each statement cited with the book and page.'],
-  ['summaries','Summaries','A chapter in one minute','Summarize a chapter, a page range or a whole book into key points, management and pitfalls.'],
-  ['quizzes','Quizzes','Test yourself on what you read','Multiple-choice questions from the chapters you choose, each answer explained.'],
-  ['flashcards','Flashcards','Remember it with spaced repetition','Turn chapters into flashcards that come back when you are due. Export them to Anki.'],
-  ['cases','Patient case practice','Practise on virtual patients','Take the history, examine, order tests and give your diagnosis, then get scored feedback.'],
-  ['drugs','Drug interactions','Check up to 15 drugs at once','Every pair checked against FDA label text and graded by severity, with management.'],
-  ['patients','Patient drug lists','Safer prescribing for each patient','Interactions, kidney dosing and risks for older adults checked for each patient’s list.'],
-  ['calculators','Clinical calculators','53 calculators with interpretation','eGFR, CHA₂DS₂-VASc, CURB-65, MELD and more, with what the result means.']
+  ['img/toolkit-shelf.webp','Book shelf','Your library, always at hand','Upload your own PDFs or add a ready-made specialty library, with chapters, bookmarks, highlights and notes.'],
+  ['img/toolkit-ask.webp','Ask AI','Answers from your books, with the page','Ask in plain words. Answers come only from your books, each statement cited with the book and page.'],
+  ['img/toolkit-summaries.webp','Summaries','A chapter in one minute','Summarize a chapter, a page range or a whole book into key points, management and pitfalls.'],
+  ['img/toolkit-quizzes.webp','Quizzes','Test yourself on what you read','Multiple-choice questions from the chapters you choose, each answer explained.'],
+  ['img/toolkit-flashcards.webp','Flashcards','Remember it with spaced repetition','Turn chapters into flashcards that come back when you are due. Export them to Anki.'],
+  ['img/toolkit-cases.webp','Patient case practice','Practise on virtual patients','Take the history, examine, order tests and give your diagnosis, then get scored feedback.'],
+  ['img/toolkit-drugs.webp','Drug interactions','Check up to 15 drugs at once','Every pair checked against FDA label text and graded by severity, with management.'],
+  ['img/toolkit-patients.webp','Patient drug lists','Safer prescribing for each patient','Interactions, kidney dosing and risks for older adults checked for each patient’s list.'],
+  ['img/toolkit-calculators.webp','Clinical calculators','53 calculators with interpretation','eGFR, CHA₂DS₂-VASc, CURB-65, MELD and more, with what the result means.']
 ];
 function tkFeatures(){
   const box=document.createElement('div'); box.className='tkf';
@@ -4614,7 +4614,7 @@ function tkFeatures(){
   TK_FEATURES.forEach((f,i)=>{
     const c=document.createElement('div'); c.className='tkf-card';
     const img=document.createElement('img'); img.className='tkf-shot'; img.loading='lazy'; img.decoding='async';
-    img.src='img/toolkit-'+f[0]+'.webp'; img.alt=f[1];
+    img.src=f[0]; img.alt=f[1];
     const n=document.createElement('p'); n.className='tkf-n'; n.textContent=(i+1)+' · '+f[1];
     const t=document.createElement('p'); t.className='tkf-t'; t.textContent=f[2];
     const d=document.createElement('p'); d.className='tkf-d'; d.textContent=f[3];
