@@ -823,3 +823,45 @@ html.web .wt-find-top .wt-qchips{justify-content:center;margin:0}
 @media (min-width:641px) and (max-width:899px){html.web .wt-ad-img img{object-fit:contain;background:#fff}}
 html.web .wt-legal-contact a,html.web .wt-legal-contact a *{color:#fff}
 @media (min-width:900px){html.web body.wc-open #wcBtn{display:none}}   /* the panel has its own ×; no pill half under it */
+
+/* ── the Medical Toolkit page (owner, 14 Dec 2026): what the app does, a screenshot of each feature in a phone frame, then the plans ── */
+html.web .page#pToolkit{max-width:1040px}
+html.web .wt-tkp-back{display:inline-flex;align-items:center;gap:2px;min-height:44px;margin:0 0 6px -6px;padding:0 10px 0 4px;font:inherit;font-weight:650;color:var(--d-em);background:none;border:0;cursor:pointer}
+html.web .wt-tkp-back .wt-ic{width:18px;height:18px;transform:rotate(180deg)}
+html.web .wt-tkp-hero{display:flex;flex-direction:column;gap:16px;padding:24px 20px;border-radius:28px;background:linear-gradient(135deg,#e8f0fb,#dcebf7 60%,#e5f1ea);border:1px solid var(--d-line);box-shadow:var(--d-sh)}
+html.web .wt-tkp-logo{display:grid;place-items:center;width:72px;height:72px;border-radius:20px;background:#fffdf8;box-shadow:0 8px 20px -12px rgba(19,38,30,.5);flex:none}
+html.web .wt-tkp-logo img{width:56px;height:56px;object-fit:contain;border-radius:12px}
+html.web .wt-tkp-kick{margin:0 0 6px;font-size:13px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:var(--d-em)}
+html.web .wt-tkp-hero h1{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.12;margin:0}
+html.web .wt-tkp-lede{margin:12px 0 18px;font-size:16px;line-height:1.55;color:var(--d-ink2);max-width:620px}
+html.web .wt-tkp-cta{display:flex;flex-wrap:wrap;gap:10px}
+html.web .wt-tkp-cta .wt-btn-line{width:auto;min-height:44px;font-size:15px;border-radius:14px}
+html.web .wt-tkp-note{margin:12px 0 0;font-size:13.5px;color:var(--d-mid)}
+html.web .wt-tkp-feats{display:flex;flex-direction:column;gap:20px;margin-top:28px}
+html.web .wt-tkp-f{display:grid;grid-template-columns:minmax(0,1fr);gap:22px;align-items:center;padding:24px 20px;border-radius:28px;background:var(--d-card);border:1px solid var(--d-line);box-shadow:var(--d-sh)}
+html.web .wt-tkp-n{display:inline-grid;place-items:center;width:32px;height:32px;margin-bottom:10px;border-radius:50%;background:var(--d-gold-grad);color:var(--d-on-gold);font-weight:800;font-size:15px}
+html.web .wt-tkp-f h3{font-size:24px;font-weight:800;letter-spacing:-.03em;line-height:1.2;margin:0 0 10px}
+html.web .wt-tkp-f p{margin:0;font-size:16px;line-height:1.6;color:var(--d-ink2)}
+html.web .wt-tkp-f .wt-tkp-kick{margin-bottom:6px}
+html.web .wt-phone{margin:0;justify-self:center;width:min(250px,72vw);padding:8px;border-radius:38px;background:#13261e;box-shadow:0 28px 44px -26px rgba(19,38,30,.6)}
+html.web .wt-phone img{display:block;width:100%;height:auto;aspect-ratio:390/844;border-radius:30px;background:#e8f0fb}
+html.web .wt-tkp-plans{margin-top:44px;scroll-margin-top:90px}
+html.web .wt-tkp-plans .wt-prod-head{display:none}
+html.web .wt-tkp-where{margin:40px 0 8px;padding:24px 20px;border-radius:24px;background:var(--d-soft);border:1px solid var(--d-line)}
+html.web .wt-tkp-where h2{font-size:22px;font-weight:800;letter-spacing:-.03em;margin:0 0 8px}
+html.web .wt-tkp-where p{margin:0;font-size:15.5px;line-height:1.6;color:var(--d-ink2)}
+html.web .wt-tkp-where a{color:var(--d-em);font-weight:650}
+@media (min-width:760px){
+  html.web .wt-tkp-hero{flex-direction:row;align-items:center;gap:32px;padding:40px 44px}
+  html.web .wt-tkp-logo{width:120px;height:120px;border-radius:32px}
+  html.web .wt-tkp-logo img{width:92px;height:92px;border-radius:20px}
+  html.web .wt-tkp-hero h1{font-size:44px}
+  html.web .wt-tkp-lede{font-size:18px}
+  html.web .wt-tkp-feats{gap:28px;margin-top:40px}
+  html.web .wt-tkp-f{grid-template-columns:minmax(0,1fr) auto;gap:56px;padding:36px 56px}
+  html.web .wt-tkp-f:nth-child(even) .wt-phone{order:-1}
+  html.web .wt-tkp-f h3{font-size:30px}
+  html.web .wt-tkp-f p{font-size:17px}
+  html.web .wt-phone{width:260px}
+  html.web .wt-tkp-where{padding:32px 40px}
+}

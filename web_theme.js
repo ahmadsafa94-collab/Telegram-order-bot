@@ -326,6 +326,51 @@ function wtBuildHome(){
     +'<p>Can’t find what you need? Our team replies on WhatsApp and Telegram.</p><div class="wt-contact">'+wtContactLinks()+'</div></div>'
     +'<div class="wt-faq-list">'+wtFaqHtml('wtf')+'</div></section>'));
 }
+// ── the Medical Toolkit page (owner, 14 Dec 2026): the Toolkit card opens a page of its own: what it is, every feature
+// with a screenshot of the real app (img/toolkit-*.webp, taken from medicaltoolkit.app with demo data), then the plans.
+// Website only. The plan rows are the shop's own (#cat-toolkit, moved in here), so buying works exactly as before.
+// 53 = the number of calculators in the Toolkit app (calculators.py).
+const WT_TK_APP='https://medicaltoolkit.app', WT_TK_BOT='https://t.me/Medicaltoolkit_bot';
+const WT_TK_FEATURES=[
+  ['shelf','Book shelf','Your library, always at hand','Upload your own PDFs or add a ready-made specialty library. Each book opens in a reader with chapters, bookmarks, highlights and notes.'],
+  ['ask','Ask AI','Answers from your books, with the page','Pick the books to search and ask in plain words. Answers come only from those books, and every statement is cited with the book and page: tap a citation to see the passage.'],
+  ['summaries','Summaries','A chapter in one minute','Summarize a chapter, a range of pages or a whole book into key points, management steps and pitfalls, ready to revise.'],
+  ['quizzes','Quizzes','Test yourself on what you read','Generate multiple-choice questions from the chapters you choose, at the difficulty you want. Each answer comes with an explanation, and your results are kept in your history.'],
+  ['flashcards','Flashcards','Remember it with spaced repetition','Turn chapters or pages into flashcards, rate each one Again, Hard, Good or Easy, and the app brings them back when you are due. Export them to Anki.'],
+  ['cases','Patient case practice','Practise on virtual patients','Take the history, examine, order tests and give your diagnosis and plan. You get scored feedback, what you missed and the learning points, all from the chapter you chose.'],
+  ['drugs','Drug interactions','Check up to 15 drugs at once','Every pair is checked against FDA prescribing-label text and graded by severity, from contraindicated to minor, with the warning, management and source. Ask questions about a single drug label too.'],
+  ['patients','Patient drug lists','Safer prescribing for each patient','Keep a medication list per patient. It is checked for interactions, kidney dosing from creatinine clearance, and risks for older adults, and an AI review reads each dose against the label.'],
+  ['calculators','Clinical calculators','53 calculators with interpretation','From eGFR and CHA₂DS₂-VASc to CURB-65, MELD and the Parkland formula: enter the values and get the result, what it means and the reference.']
+];
+function wtBuildToolkit(){
+  const p1=document.getElementById('p1'), cat=document.getElementById('cat-toolkit');
+  if(!p1||!cat||document.getElementById('pToolkit')) return;
+  const logo=(typeof LOGOS!=='undefined'&&LOGOS.toolkit)||'img/logo-medical-toolkit.png';
+  const feats=WT_TK_FEATURES.map((f,i)=>'<article class="wt-tkp-f" aria-labelledby="wtTkF'+f[0]+'">'
+    +'<div class="wt-tkp-f-txt"><span class="wt-tkp-n" aria-hidden="true">'+(i+1)+'</span><p class="wt-tkp-kick">'+wtEsc(f[1])+'</p>'
+    +'<h3 id="wtTkF'+f[0]+'">'+wtEsc(f[2])+'</h3><p>'+wtEsc(f[3])+'</p></div>'
+    +'<figure class="wt-phone"><img src="img/toolkit-'+f[0]+'.webp" width="780" height="1688" loading="lazy" decoding="async" alt="Medical Toolkit: '+wtEsc(f[1])+'"></figure></article>').join('');
+  const page=wtEl('<div class="page" id="pToolkit">'
+    +'<button type="button" class="wt-tkp-back" onclick="switchTab(\'catalog\')">'+wtIc('chev')+'All tools</button>'
+    +'<header class="wt-tkp-hero"><span class="wt-tkp-logo"><img src="'+wtEsc(logo)+'" alt="" width="72" height="72"></span>'
+    +'<div class="wt-tkp-hero-body"><p class="wt-tkp-kick">Medical Toolkit</p><h1>Your AI study and clinical assistant</h1>'
+    +'<p class="wt-tkp-lede">Ask your own books, study with quizzes and flashcards, check drugs and use 53 clinical calculators, in Telegram and on the web.</p>'
+    +'<div class="wt-tkp-cta"><a class="wt-btn wt-btn-gold" href="'+WT_TK_APP+'" target="_blank" rel="noopener">Try it free'+wtIc('chev')+'</a>'
+    +'<button type="button" class="wt-btn wt-btn-line" onclick="wtTkPlans()">See plans</button></div>'
+    +'<p class="wt-tkp-note">Open it as a guest, no sign-up: 3 AI questions a day to try.</p></div></header>'
+    +'<section class="wt-tkp-feats" aria-label="What is in the app">'+feats+'</section>'
+    +'<section id="wtTkPlans" class="wt-tkp-plans" aria-labelledby="wtTkPlansT"><div class="wt-sec-head"><h2 id="wtTkPlansT">Choose a plan</h2></div></section>'
+    +'<section class="wt-tkp-where" aria-labelledby="wtTkWhereT"><h2 id="wtTkWhereT">Works in Telegram and on the web</h2>'
+    +'<p>Your plan works in both places: open <a href="'+WT_TK_BOT+'" target="_blank" rel="noopener">@Medicaltoolkit_bot</a> in Telegram, or go to <a href="'+WT_TK_APP+'" target="_blank" rel="noopener">medicaltoolkit.app</a> in any browser.</p></section>'
+    +'</div>');
+  page.querySelector('#wtTkPlans').appendChild(cat);   // the shop's own plan rows
+  p1.parentNode.insertBefore(page,document.getElementById('pShop')||p1.nextSibling);
+}
+function wtTkPlans(){ wtScrollTo(document.getElementById('wtTkPlans')); }
+function wtOpenToolkit(){
+  const cat=document.getElementById('cat-toolkit'); if(cat) cat.style.display='block';
+  switchTab('toolkit');
+}
 // ── the Shop tab (owner, 6 Dec 2026): everything the website sells, in one list. First the popular ones (iMD, UpToDate,
 // AMBOSS open their plans; MKSAP and BoardVitals are added right there), then the rest of "More subscriptions" in their
 // own order (no heading), then "All subscriptions" A–Z with a letter bar. A product is listed once: whatever is above
@@ -729,7 +774,7 @@ function wtBuildCheckout(){
 }
 function wtSyncNav(){
   const on=id=>{ const p=document.getElementById(id); return !!(p&&p.classList.contains('on')); };
-  const cur=on('p1')?'home':on('pShop')?'shop':(on('pPending')||on('pSubs'))?'orders':on('pContact')?'help':'';
+  const cur=(on('p1')||on('pToolkit'))?'home':on('pShop')?'shop':(on('pPending')||on('pSubs'))?'orders':on('pContact')?'help':'';
   document.querySelectorAll('.wt-bb-i').forEach(b=>{ const c=b.dataset.wt===cur; b.classList.toggle('wt-cur',c); if(c) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   const navCur=cur;
   document.querySelectorAll('.wt-nav button').forEach(b=>{ const c=b.dataset.wt===navCur; if(c) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
@@ -750,10 +795,12 @@ function webThemeInit(){
   // the home page keeps five cards; "More subscriptions" and "All subscriptions" live in the Shop tab
   document.querySelectorAll('#tabsMore .tab[data-catid="other"],#tabsMore .tab[data-catid="panel"]').forEach(t=>t.remove());
   wtBuildExtraCats();
-  // Medical Toolkit (owner, 14 Dec 2026): on the website a card the same size as the others, last in the grid, not a wide bar on top
-  { const tk=document.querySelector('#tabsTop .tab[data-catid="toolkit"]'), tabs=document.getElementById('tabs'); if(tk&&tabs) tabs.appendChild(tk); }
-  wtBuildHeader(); wtBuildHero(); wtBuildHome(); wtBuildShop();
+  // Medical Toolkit (owner, 14 Dec 2026): on the website a card the same size as the others, not a wide bar; since 14 Dec 2026
+  // (later) the first card of the grid, and it opens its own page (wtBuildToolkit)
+  { const tk=document.querySelector('#tabsTop .tab[data-catid="toolkit"]'), tabs=document.getElementById('tabs'); if(tk&&tabs) tabs.insertBefore(tk,tabs.firstChild); }
+  wtBuildHeader(); wtBuildHero(); wtBuildHome(); wtBuildShop(); wtBuildToolkit();
   TAB_PAGES.shop='pShop'; TAB_TITLES.shop='Shop';
+  if(document.getElementById('pToolkit')){ TAB_PAGES.toolkit='pToolkit'; TAB_TITLES.toolkit='Medical Toolkit'; }
   // the checkout bar is shown on the home page and the Shop tab
   { const fc=document.getElementById('floatingCheckout'); if(fc) document.body.appendChild(fc); }
    wtBuildFooter(); wtBuildBottomBar(); wtBuildAccountTabs(); wtBuildCheckout();
@@ -783,6 +830,8 @@ function webThemeInit(){
   { const sc=window.switchCat, sci=window.showCatalogItem, extra=WT_EXTRA.map(e=>e.id);
     if(typeof sc==='function') window.switchCat=function(id){
       if(id==='other'||id==='panel'){ switchTab('shop'); return; }
+      if(id==='toolkit'&&document.getElementById('pToolkit')){ wtOpenToolkit(); return; }   // its own page, not the plain plan list
+      if(wtOn('pToolkit')) switchTab('catalog');
       extra.forEach(x=>{ const el=document.getElementById('cat-'+x); if(el) el.style.display='none'; });
       return sc.apply(this,arguments);
     };
@@ -902,7 +951,7 @@ function wtRestore(){
 let wtNav={wt:1,i:0,tab:'catalog',co:'',sheet:''}, wtNavStack=[], wtNavOn=false, wtNavApplying=false, wtNavExpect=0, wtUploading=false;
 function wtNavSnap(){
   const co=wtOn('p3')?'payment':wtOn('p2')?'details':'';
-  const tab=wtOn('p1')?'catalog':wtOn('pShop')?'shop':(wtOn('pPending')||wtOn('pSubs'))?'pending':wtOn('pContact')?'contact':(wtNav.tab||'catalog');
+  const tab=wtOn('p1')?'catalog':wtOn('pShop')?'shop':wtOn('pToolkit')?'toolkit':(wtOn('pPending')||wtOn('pSubs'))?'pending':wtOn('pContact')?'contact':(wtNav.tab||'catalog');
   const sh=[...document.querySelectorAll('.overlay.on')].map(o=>o.id).filter(Boolean);
   if(document.body.classList.contains('wc-open')) sh.push('chat');
   return {tab,co,sheet:sh.join(',')};
@@ -1211,7 +1260,7 @@ function wtAuditCInit(){
   const wrap=(name,after)=>{ const f=window[name]; if(typeof f!=='function') return; window[name]=function(){ const r=f.apply(this,arguments); try{ after.apply(this,arguments); }catch(e){ console.error(e); } return r; }; };
   document.title='Medic Accounts — UpToDate, AMBOSS, iMD subscriptions';
   // C5: names
-  wtNameData(); ['catSec','tabs','tabsMore','pShop'].forEach(id=>wtNameDom(document.getElementById(id)));
+  wtNameData(); ['catSec','tabs','tabsMore','pShop','pToolkit'].forEach(id=>wtNameDom(document.getElementById(id)));
   wrap('wtSubsDraw',()=>document.querySelectorAll('#pPending .wt-sub-name,#pPending .wn').forEach(e=>{ e.textContent=wtName(e.textContent); }));
   wrap('wtDrawCard',body=>{ if(body) body.querySelectorAll('.wt-card-head b,.wt-f-sub').forEach(e=>{ e.textContent=wtName(e.textContent); }); });
   wrap('renderBasket',()=>document.querySelectorAll('#basketItems .ci').forEach(r=>{ const n=r.querySelector('.ci-name'), x=r.querySelector('.rm');
