@@ -572,6 +572,7 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
   line-height:1.35;color:var(--text);background:rgba(var(--acc-rgb),.12);border:1px solid rgba(var(--acc-rgb),.35)}
 .tk-instant b{color:var(--teal2)}
 /* How Medical Toolkit works (owner, 14 Dec 2026): a swipeable row of the app's features, Mini App only */
+.tkp-back{display:inline-flex;align-items:center;margin:4px 0 6px -4px;padding:8px 10px;font-size:14px;font-weight:700;color:var(--teal2);background:none;border:0;cursor:pointer}
 .tkf-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 8px}
 .tkf-head b{font-size:15px}
 .tkf-try{font-size:12.5px;font-weight:700;color:#fff;background:var(--teal);border:0;border-radius:99px;padding:7px 12px;cursor:pointer}
@@ -3004,6 +3005,7 @@ const TAB_PAGES={catalog:'p1',subs:'pSubs',pending:'pPending',contact:'pContact'
 const TAB_TITLES={catalog:'Medic SalesBot',subs:ADMIN_EDIT?'Delivered Subscriptions':(IS_COWORKER?'Delivered Orders':'My Subscriptions'),pending:'Pending Orders',contact:'Support'};
 function switchTab(name){
   if(!TAB_PAGES[name]) name='catalog';
+  try{ if(document.getElementById('pToolkit')){ tg.BackButton.offClick(tkBack); tg.BackButton.hide(); } }catch(e){}   // leaving the Toolkit page
   showPage(TAB_PAGES[name]);
   document.querySelectorAll('.tabbar .tb').forEach(b=>b.classList.toggle('on',b.dataset.tab===name));
   document.getElementById('hdrTitle').textContent=TAB_TITLES[name];
@@ -4906,7 +4908,32 @@ function makeRow(itm,solo){
 
 // KEY FIX: use data-catid so extra non-catalog tabs can't break iteration
 let catalogLandingDismissed=false;
+// Medical Toolkit on a page of its own (owner, 14 Dec 2026), Mini App only: tapping its tab opens pToolkit with the
+// features and the plans (#cat-toolkit moved into it), a "← Back" button and Telegram's own Back button to the home page.
+// The website has its own Toolkit page (web_theme.js).
+function tkBack(){ closeToolkitPage(); }
+function openToolkitPage(){
+  let pg=document.getElementById('pToolkit');
+  if(!pg){
+    pg=document.createElement('div'); pg.className='page'; pg.id='pToolkit';
+    const back=document.createElement('button'); back.type='button'; back.className='tkp-back'; back.textContent='← Back';
+    back.onclick=closeToolkitPage; pg.appendChild(back);
+    const sec=document.getElementById('cat-toolkit'); if(sec) pg.appendChild(sec);
+    document.getElementById('p1').after(pg);
+  }
+  const sec=document.getElementById('cat-toolkit'); if(sec) sec.style.display='block';
+  showPage('pToolkit');
+  document.getElementById('hdrTitle').textContent='Medical Toolkit';
+  try{ tg.BackButton.offClick(tkBack); tg.BackButton.onClick(tkBack); tg.BackButton.show(); }catch(e){}
+  window.scrollTo(0,0);
+}
+function closeToolkitPage(){
+  try{ tg.BackButton.offClick(tkBack); tg.BackButton.hide(); }catch(e){}
+  document.querySelectorAll('.tabs .tab[data-catid="toolkit"]').forEach(t=>t.classList.remove('active'));
+  if(document.getElementById('pToolkit')&&document.getElementById('pToolkit').classList.contains('on')) switchTab('catalog');
+}
 function switchCat(id){
+  if(id==='toolkit'&&!WEB_MODE){ openToolkitPage(); return; }
   catalogLandingDismissed=true;
   const landing=document.getElementById('catLanding'); if(landing) landing.style.display='none';
   CATALOG.forEach(c=>{const el=document.getElementById('cat-'+c.id); if(el) el.style.display='none';});
