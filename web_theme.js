@@ -54,6 +54,7 @@ function webFromItem(cat){
   let best=null, n=0;
   ids.forEach(id=>{
     if(!IMAP[id]||OOS_IDS.has(id)||REMOVED_IDS.has(id)||promoHiddenNow(id)) return;
+    if(/^mtk_credits_/.test(id)) return;   // Toolkit: "From" is the cheapest plan, not an extra-credits pack (owner, 14 Dec 2026)
     const p=Number(promoLivePrice(id));
     if(!(isFinite(p)&&p>0)) return;
     n++;

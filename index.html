@@ -571,6 +571,18 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 .tk-instant{display:flex;align-items:center;gap:8px;margin:10px 0 4px;padding:10px 12px;border-radius:14px;font-size:12.5px;
   line-height:1.35;color:var(--text);background:rgba(var(--acc-rgb),.12);border:1px solid rgba(var(--acc-rgb),.35)}
 .tk-instant b{color:var(--teal2)}
+/* How Medical Toolkit works (owner, 14 Dec 2026): a swipeable row of the app's features, Mini App only */
+.tkf-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 8px}
+.tkf-head b{font-size:15px}
+.tkf-try{font-size:12.5px;font-weight:700;color:#fff;background:var(--teal);border:0;border-radius:99px;padding:7px 12px;cursor:pointer}
+.tkf-row{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 10px;margin:0 -2px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.tkf-row::-webkit-scrollbar{display:none}
+.tkf-card{flex:0 0 72%;max-width:260px;scroll-snap-align:start;border-radius:16px;padding:10px;background:rgba(var(--acc-rgb),.08);border:1px solid rgba(var(--acc-rgb),.25)}
+.tkf-shot{display:block;width:100%;aspect-ratio:390/600;object-fit:cover;object-position:top;border-radius:12px;background:rgba(var(--acc-rgb),.12)}
+.tkf-n{font-size:10.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--teal2);margin:9px 0 2px}
+.tkf-t{font-size:14px;font-weight:700;line-height:1.25;margin:0 0 4px}
+.tkf-d{font-size:12.5px;line-height:1.4;opacity:.8;margin:0}
+.tkf-hint{font-size:11.5px;opacity:.6;text-align:center;margin:0 0 4px}
 #tabsTop .tab-logo{height:30px;width:30px;border-radius:8px;padding:0;background:none;vertical-align:0}
 #tabsTop .tab .tk-new{font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#fff;background:var(--teal);
   padding:2px 7px;border-radius:99px}
@@ -4573,6 +4585,43 @@ function goDetails(){
 }
 function goPayment(){if(!validateDetails(document.getElementById('detForms')))return;buildPaymentPage();showPage('p3');document.getElementById('hdrTitle').textContent='Payment';window.scrollTo(0,0)}
 
+// ── How Medical Toolkit works (owner, 14 Dec 2026): the app's features with screenshots, Mini App only ──
+// (the same screenshots and words as the website's Toolkit page, WT_TK_FEATURES in web_theme.js)
+const TK_FEATURES=[
+  ['shelf','Book shelf','Your library, always at hand','Upload your own PDFs or add a ready-made specialty library, with chapters, bookmarks, highlights and notes.'],
+  ['ask','Ask AI','Answers from your books, with the page','Ask in plain words. Answers come only from your books, each statement cited with the book and page.'],
+  ['summaries','Summaries','A chapter in one minute','Summarize a chapter, a page range or a whole book into key points, management and pitfalls.'],
+  ['quizzes','Quizzes','Test yourself on what you read','Multiple-choice questions from the chapters you choose, each answer explained.'],
+  ['flashcards','Flashcards','Remember it with spaced repetition','Turn chapters into flashcards that come back when you are due. Export them to Anki.'],
+  ['cases','Patient case practice','Practise on virtual patients','Take the history, examine, order tests and give your diagnosis, then get scored feedback.'],
+  ['drugs','Drug interactions','Check up to 15 drugs at once','Every pair checked against FDA label text and graded by severity, with management.'],
+  ['patients','Patient drug lists','Safer prescribing for each patient','Interactions, kidney dosing and risks for older adults checked for each patient’s list.'],
+  ['calculators','Clinical calculators','53 calculators with interpretation','eGFR, CHA₂DS₂-VASc, CURB-65, MELD and more, with what the result means.']
+];
+function tkFeatures(){
+  const box=document.createElement('div'); box.className='tkf';
+  const head=document.createElement('div'); head.className='tkf-head';
+  head.innerHTML='<b>How Medical Toolkit works</b>';
+  const tryBtn=document.createElement('button'); tryBtn.type='button'; tryBtn.className='tkf-try'; tryBtn.textContent='Try it free';
+  tryBtn.onclick=()=>{ const u='https://t.me/Medicaltoolkit_bot';
+    try{ if(tg.openTelegramLink){ tg.openTelegramLink(u); return; } }catch(e){} window.open(u,'_blank'); };
+  head.appendChild(tryBtn); box.appendChild(head);
+  const row=document.createElement('div'); row.className='tkf-row';
+  TK_FEATURES.forEach((f,i)=>{
+    const c=document.createElement('div'); c.className='tkf-card';
+    const img=document.createElement('img'); img.className='tkf-shot'; img.loading='lazy'; img.decoding='async';
+    img.src='img/toolkit-'+f[0]+'.webp'; img.alt=f[1];
+    const n=document.createElement('p'); n.className='tkf-n'; n.textContent=(i+1)+' · '+f[1];
+    const t=document.createElement('p'); t.className='tkf-t'; t.textContent=f[2];
+    const d=document.createElement('p'); d.className='tkf-d'; d.textContent=f[3];
+    c.append(img,n,t,d); row.appendChild(c);
+  });
+  box.appendChild(row);
+  const hint=document.createElement('p'); hint.className='tkf-hint'; hint.textContent='Swipe to see all 9 features · plans below';
+  box.appendChild(hint);
+  return box;
+}
+
 // ── Catalog build ─────────────────────────────────────────────────────
 function buildCatalog(){
   // Structured categories (iMD, Uptodate, Amboss) get the first row of
@@ -4604,6 +4653,7 @@ function buildCatalog(){
       fast.className='tk-instant';
       fast.innerHTML='⚡ <span><b>Delivered instantly</b> · your account is ready the moment your payment is confirmed</span>';
       sec.appendChild(fast);
+      if(!WEB_MODE) sec.appendChild(tkFeatures());   // the website has its own Toolkit page (web_theme.js)
     }
     if(cat.groups) cat.groups.forEach(g=>{
       if(g.hidden) return;
