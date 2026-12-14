@@ -152,6 +152,7 @@ html.web .tab[data-catid=amboss]{background:#e6f3f1!important}
 html.web .tab[data-catid=other]{background:#f8efdb!important}
 html.web .tab[data-catid=mksap]{background:#f8efdb!important}
 html.web .tab[data-catid=boardvitals]{background:#f1ece0!important}
+html.web .tab[data-catid=toolkit]{background:#e8f0fb!important}
 html.web .tab[data-catid=panel]{background:#f1ece0!important}
 @media (hover:hover){html.web #tabs .tab:hover,html.web #tabsMore .tab:hover{transform:translateY(-3px);box-shadow:0 22px 40px -22px rgba(19,38,30,.4),0 0 0 2px rgba(232,196,106,.7)}}
 html.web #tabs .tab.active,html.web #tabsMore .tab.active{box-shadow:0 0 0 2px var(--d-em),0 0 0 6px rgba(232,196,106,.45),var(--d-sh-h);color:var(--d-ink)}

@@ -750,6 +750,8 @@ function webThemeInit(){
   // the home page keeps five cards; "More subscriptions" and "All subscriptions" live in the Shop tab
   document.querySelectorAll('#tabsMore .tab[data-catid="other"],#tabsMore .tab[data-catid="panel"]').forEach(t=>t.remove());
   wtBuildExtraCats();
+  // Medical Toolkit (owner, 14 Dec 2026): on the website a card the same size as the others, last in the grid, not a wide bar on top
+  { const tk=document.querySelector('#tabsTop .tab[data-catid="toolkit"]'), tabs=document.getElementById('tabs'); if(tk&&tabs) tabs.appendChild(tk); }
   wtBuildHeader(); wtBuildHero(); wtBuildHome(); wtBuildShop();
   TAB_PAGES.shop='pShop'; TAB_TITLES.shop='Shop';
   // the checkout bar is shown on the home page and the Shop tab
