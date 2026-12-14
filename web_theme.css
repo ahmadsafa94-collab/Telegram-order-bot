@@ -859,6 +859,7 @@ html.web .wt-tkp-where a{color:var(--d-em);font-weight:650}
   html.web .wt-tkp-lede{font-size:18px}
   html.web .wt-tkp-feats{gap:28px;margin-top:40px}
   html.web .wt-tkp-f{grid-template-columns:minmax(0,1fr) auto;gap:56px;padding:36px 56px}
+  html.web .wt-tkp-f:nth-child(even){grid-template-columns:auto minmax(0,1fr)}
   html.web .wt-tkp-f:nth-child(even) .wt-phone{order:-1}
   html.web .wt-tkp-f h3{font-size:30px}
   html.web .wt-tkp-f p{font-size:17px}
