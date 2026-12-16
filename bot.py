@@ -25143,8 +25143,9 @@ async def _sheet_import(application, data: dict, action: str) -> tuple:
 
 
 async def http_delivered_sheet_renewal(request):
-    """POST {username, number, date?} from @Utdreg_bot (X-Api-Key) when a renewal is approved: the row with that
-    username gets its next renewal date (or End near the expiry) and the R number."""
+    """POST {username, number, date?, uni?} from @Utdreg_bot (X-Api-Key) when a renewal is approved: the row with that
+    username gets its next renewal date (or End near the expiry) and the R number; `uni`, the university the renewal
+    was done with, replaces its Uni (H) when that differs (owner, 16 Dec 2026)."""
     from aiohttp import web
     if not _reply_bot_authorized(request):
         return web.json_response({"error": "Unauthorized"}, status=401)
@@ -25154,11 +25155,12 @@ async def http_delivered_sheet_renewal(request):
         number = str(body.get("number") or "").strip()[:20]
         when = str(body.get("date") or datetime.utcnow().date().isoformat())[:10]
         datetime.fromisoformat(when)
+        uni = str(body.get("uni") or "").strip()[:60]
     except (KeyError, TypeError, ValueError, AttributeError):
         return web.json_response({"error": "invalid request body"}, status=400)
     if not username:
         return web.json_response({"error": "username is needed"}, status=400)
-    oid = dsheet.enqueue_renewal(DB_PATH, username, number, when)
+    oid = dsheet.enqueue_renewal(DB_PATH, username, number, when, uni)
     # Written right away when Google answers, so @Utdreg_bot can tell the admin what happened (row updated, or the
     # username isn't in the sheet); otherwise it stays queued and sheet_outbox_job sends it later.
     if dsheet.configured():
@@ -25197,6 +25199,10 @@ async def http_delivered_sheet_lookup(request):
 # Renewals approved before the new year got its own row (owner, 20 Nov 2026): (order, username, R number), queued once.
 ONEOFF_RENEWAL_ROWS = [(650, "alshehry1399", "R96")]
 
+# Renewed with another university before H followed the renewal (owner, 16 Dec 2026): (key, the H correction) queued
+# once through the sheet outbox. YaminiVaishnav@… (row 2521) was buap and renewed with uic.
+ONEOFF_UNI_FIXES = [("yaminivaishnav_2521", {"username_prefix": "yaminivaishnav@", "row": 2521, "old": "buap", "uni": "uic"})]
+
 
 def _queue_oneoff_renewal_row(order_id: int, username: str, number: str) -> bool:
     """The delivered row of that order goes right under the old subscription's row, as a paid renewal does now."""
@@ -25222,6 +25228,11 @@ async def sheet_outbox_job(context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             logger.exception("Delivered sheet: couldn't tell the admin")
     if dsheet.configured():
+        for key, fix in ONEOFF_UNI_FIXES:
+            if not db_get_meta(f"oneoff_uni:{key}"):
+                db_set_meta(f"oneoff_uni:{key}", datetime.utcnow().isoformat(timespec="seconds"))
+                dsheet.enqueue_set_uni(DB_PATH, fix)
+                logger.info("Delivered sheet: Uni fix %s queued (%s → %s)", key, fix.get("old"), fix.get("uni"))
         for order_id, username, number in ONEOFF_RENEWAL_ROWS:
             key = f"oneoff_row_below:{order_id}"
             if db_get_meta(key):

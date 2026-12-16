@@ -387,11 +387,15 @@ def queued_rows(db_path: str, tab: str) -> list:
     return out
 
 
-def enqueue_renewal(db_path: str, username: str, number: str, when: str) -> int:
+def enqueue_renewal(db_path: str, username: str, number: str, when: str, uni: str = "") -> int:
+    """`uni`: the university (site) the renewal was done with; kept in the queued entry so a later flush applies it.
+    Empty: H isn't looked at (callers from before 16 Dec 2026)."""
     conn = sqlite3.connect(db_path)
+    data = {"username": username, "number": number, "date": when}
+    if (uni or "").strip():
+        data["uni"] = uni.strip()
     cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('renewal', ?, ?, ?)",
-                 (MAIN_TAB, json.dumps({"username": username, "number": number, "date": when}),
-                  datetime.utcnow().isoformat(timespec="seconds")))
+                 (MAIN_TAB, json.dumps(data), datetime.utcnow().isoformat(timespec="seconds")))
     conn.commit()
     conn.close()
     return cur.lastrowid
@@ -945,9 +949,80 @@ async def _apply_renewal(tab: str, payload: dict) -> str:
     rs = (row[12] if len(row) > 12 else "").strip()
     rs = ", ".join(x for x in (rs, payload.get("number") or "") if x)
     n = hit + 1
+    data = [{"range": f"'{tab}'!C{n}", "values": [[value]]}, {"range": f"'{tab}'!M{n}", "values": [[rs]]}]
+    # renewed with another university: H follows (owner, 16 Dec 2026); the same one (any case/spaces) is left alone
+    old_uni = (row[7] if len(row) > 7 else "").strip()
+    new_uni = uni_like(old_uni, payload.get("uni") or "")
+    if new_uni and uni_key(old_uni) != uni_key(new_uni):
+        data.append({"range": f"'{tab}'!H{n}", "values": [[new_uni]]})
+    await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": data})
+    return (f"row {n}: renewal date {value}, {payload.get('number')}"
+            + (f"; Uni {old_uni or '(empty)'} → {new_uni}" if len(data) > 2 else ""))
+
+
+def uni_key(text: str) -> str:
+    """How two Uni names are compared: case and spaces ignored ('Mexico UDG' == 'mexico udg')."""
+    return re.sub(r"\s+", "", (text or "")).lower()
+
+
+def uni_like(old: str, new: str) -> str:
+    """`new` written in the case style of the old cell: all lower ("buap" → "uic"), all upper, or Capitalized
+    ("Zimb" → "Uic"); otherwise (or an empty cell) as it was given."""
+    old, new = (old or "").strip(), (new or "").strip()
+    letters = [c for c in old if c.isalpha()]
+    if not new or not letters:
+        return new
+    if all(c.islower() for c in letters):
+        return new.lower()
+    if len(letters) > 1 and all(c.isupper() for c in letters):
+        return new.upper()
+    if letters[0].isupper() and all(c.islower() for c in letters[1:]):
+        return new[:1].upper() + new[1:].lower()
+    return new
+
+
+def enqueue_set_uni(db_path: str, payload: dict) -> int:
+    """A one-off Uni (H) correction: {username (or username_prefix), row, old, uni}. See _apply_set_uni."""
+    conn = sqlite3.connect(db_path)
+    cur = conn.execute("INSERT INTO sheet_outbox (kind, tab, payload, created_at) VALUES ('set_uni', ?, ?, ?)",
+                       (MAIN_TAB, json.dumps(payload), datetime.utcnow().isoformat(timespec="seconds")))
+    conn.commit()
+    conn.close()
+    return cur.lastrowid
+
+
+async def _apply_set_uni(tab: str, payload: dict) -> str:
+    """H of one UpToDate row becomes `uni`, only while it still says `old` (case/spaces ignored) and the row isn't
+    🗑 deleted. The row: `row` when its F is that username (or starts with username_prefix); else the one such row
+    whose H is still `old`. Several candidates or none: nothing is changed (never a guess)."""
+    rows = await read_tab(tab, wide=True)
+    cell = lambda r, i: (r[i] if len(r) > i else "").strip()
+    user, prefix = (payload.get("username") or "").strip().lower(), (payload.get("username_prefix") or "").strip().lower()
+    match = lambda r: (cell(r, 5).lower() == user) if user else bool(prefix) and cell(r, 5).lower().startswith(prefix)
+    who = user or f"{prefix}…"
+    mine = [i for i, r in enumerate(rows) if i > 0 and match(r) and row_kind(cell(r, 0)) != "other"]
+    want = payload.get("row")
+    if isinstance(want, int) and want - 1 in mine:
+        hits = [want - 1]
+    else:   # moved (rows inserted above it): the one row still on the old uni, if it's the one renewals go to
+        hits = [i for i in mine if uni_key(cell(rows[i], 7)) == uni_key(payload.get("old"))]
+        live = [i for i in mine if not deleted_text(rows[i])]
+        latest = max(live, key=lambda i: _renewal_order(cell(rows[i], 0), cell(rows[i], 2), i)) if live else None
+        if len(hits) == 1 and hits[0] != latest and not deleted_text(rows[hits[0]]):
+            return (f"Uni of {who} not changed: row {hits[0] + 1} has {cell(rows[hits[0]], 7)} but isn't its latest "
+                    "UpToDate row, so it isn't certain it's the renewed one")
+    if len(hits) != 1:
+        return f"Uni of {who} not changed: {len(hits)} UpToDate rows fit, so it isn't certain which one"
+    i = hits[0]
+    if deleted_text(rows[i]):
+        return f"Uni of {who} not changed: row {i + 1} is DELETED ({deleted_text(rows[i])})"
+    old = cell(rows[i], 7)
+    if uni_key(old) != uni_key(payload.get("old")):
+        return f"Uni of {who} not changed: row {i + 1} has {old or '(empty)'}, not {payload.get('old')}"
+    new = uni_like(old, payload.get("uni") or "")
     await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": [
-        {"range": f"'{tab}'!C{n}", "values": [[value]]}, {"range": f"'{tab}'!M{n}", "values": [[rs]]}]})
-    return f"row {n}: renewal date {value}, {payload.get('number')}"
+        {"range": f"'{tab}'!H{i + 1}", "values": [[new]]}]})
+    return f"row {i + 1}: Uni {old} → {new}"
 
 
 # ── sending ──────────────────────────────────────────────────────────
@@ -1009,7 +1084,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
         header_ok = False
         held_back = False
         for oid, kind, tab, payload, tries in pending:
-            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace", "delete", "redate"):
+            if held_back and kind in ("edit", "renewal", "row_below", "transfer", "replace", "delete", "redate", "set_uni"):
                 break   # it may change a row that is still waiting: keep the order, try again later
             try:
                 if not header_ok:
@@ -1021,6 +1096,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                         else await _apply_replace(db_path, tab, data) if kind == "replace"
                         else await _apply_delete(tab, data) if kind == "delete"
                         else await _apply_redate(tab, data) if kind == "redate"
+                        else await _apply_set_uni(tab, data) if kind == "set_uni"
                         else await _insert_below(db_path, oid, tab, data, retry=tries > 0) if kind == "row_below"
                         else await _send_rows(db_path, oid, tab, data, retry=tries > 0) if kind == "rows"
                         else await _send_rows(db_path, oid, tab, [data], retry=tries > 0))
@@ -1057,6 +1133,8 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                                  f"{note}, so the row wasn't changed there. "
                                  + ("Mark it red with DELETED in column N yourself." if data.get("on") else
                                     "Make it pink and empty column N yourself."))
+                if kind == "set_uni" and notify:   # a one-off Uni correction: the admin sees what it did
+                    await notify(f"📑 Delivered sheet: {note}." if note.startswith("row ") else f"⚠️ 📑 Delivered sheet: {note}.")
                 if kind == "redate" and notify and not note.startswith("row "):
                     await notify(f"⚠️ 📑 Delivered sheet: 🧾 the start date of order #{data.get('order_id')} "
                                  f"({data.get('old_user') or 'no username'}): {note}, so nothing was changed there. Set "
