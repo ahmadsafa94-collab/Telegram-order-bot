@@ -6400,6 +6400,38 @@ def db_hold_serial(serial_id: int, order_id: int, note: dict = None):
     _serial_low_kick(row[0] if row else None)
 
 
+def db_imd_reserial(order_id: int, pool: str) -> tuple:
+    """🔁 Retry with another serial (owner, 16 Dec 2026): the serials set aside for this order in this pool (an unclear
+    try: iMD may have used them, or left a registration link waiting) go to not_working for checking, never back in
+    the pool by themselves (♻️ Put back in Shop → Stock), and the oldest available serial is reserved ('pending') for
+    the order's next run. Holds of a 2nd year (kind 2y) are left alone. Synchronous, one transaction: nothing changes
+    unless both are there. Returns ([old codes], (serial_id, code) or None)."""
+    old = [n for n in db_held_notes(order_id, pool) if n.get("kind") != "2y"]
+    if not old:
+        return [], None
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT id, code FROM serials WHERE duration = ? AND status = 'available' ORDER BY id LIMIT 1",
+                           (pool,)).fetchone()
+        if not row:
+            return [n["code"] for n in old], None
+        ids = [n["serial_id"] for n in old]
+        moved = conn.execute(f"UPDATE serials SET status = 'not_working' WHERE status = 'held' AND used_for_order = ? "
+                             f"AND id IN ({','.join('?' for _ in ids)})", (order_id, *ids)).rowcount
+        took = conn.execute("UPDATE serials SET status = 'pending', used_for_order = ? WHERE id = ? AND status = 'available'",
+                            (order_id, row[0])).rowcount
+        if moved != len(ids) or took != 1:
+            conn.rollback()
+            return [], None
+        conn.commit()
+    finally:
+        conn.close()
+    for n in old:
+        db_del_meta(f"imd_hold:{n['serial_id']}")
+    _serial_low_kick(pool)
+    return [n["code"] for n in old], (row[0], row[1])
+
+
 def imd_email_locked(order_id) -> list:
     """The emails an unclear iMD registration of this order was submitted with (its serial is still held): while any,
     the email can't be corrected, iMD may have emailed the link already (review, 9 Dec 2026). [] when free."""
@@ -33182,6 +33214,53 @@ async def reg_go(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.application.create_task(run_imd_registration(context, order_id))   # in the background (audit)
 
 
+def imd_reserial_start(context, order_id: int) -> tuple:
+    """The checks and the serial swap of 🔁 Retry with another serial, with no await in between (a double tap finds
+    nothing set aside any more, or the run going on). Returns (problem or None, [old codes], (serial_id, code))."""
+    order = db_get_order(order_id)
+    if not order:
+        return f"Order #{order_id} doesn't exist any more; nothing changed.", [], None
+    if order[5] in ORDER_CLOSED_STATUSES:
+        return f"Order #{order_id} is {order[5]}; nothing changed.", [], None
+    if order_id in _IMD_RUNS_IN_PROGRESS:
+        return f"An iMD run for order #{order_id} is going on already; nothing changed.", [], None
+    data = context.application.bot_data.get("pending_registrations", {}).get(order_id)
+    if not isinstance(data, dict) or "duration" not in data:
+        data = db_recover_imd_registration_data(order_id)
+    fid = (data or {}).get("fulfilment_id") or db_imd_unit_for_order(order_id)[0]
+    unit = db_get_fulfilment(fid) if fid else None
+    if not data or not unit or unit[5] == "delivered":
+        return f"Order #{order_id} is already delivered; nothing changed.", [], None
+    pool = IMD_POOL_FOR_DURATION.get(data.get("duration"), data.get("duration"))
+    old, new = db_imd_reserial(order_id, pool)
+    if not old:
+        return f"No serial is set aside for order #{order_id} any more (already retried?); nothing changed.", [], None
+    if not new:
+        label = SERIAL_POOL_LABELS.get(pool, pool).replace(" — ", " ")
+        return f"No other free serial for {label}; nothing changed.", old, None
+    context.application.create_task(run_imd_registration(context, order_id, reserved=new))
+    return None, old, new
+
+
+async def reg_go_new_serial(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """🔁 Retry with another serial on a failed iMD try whose serial is set aside (owner, 16 Dec 2026)."""
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    order_id = int(query.data.split(":", 1)[1])
+    problem, old, new = imd_reserial_start(context, order_id)   # before any await
+    if problem:
+        await query.answer(problem, show_alert=True)
+        await _safe_admin_send(context, f"⚠️ {problem}")
+        return
+    await query.answer()
+    await _safe_admin_send(
+        context, f"🔁 Order #{order_id}: serial {', '.join(old)} put aside for checking (❌ Not working in 🔑 Serials; "
+                 "iMD may have used it). If iMD didn't, put it back with ♻️ in the admin panel's Shop → Stock.\n"
+                 f"Trying {new[1]}...")
+
+
 def db_recover_imd_registration_data(order_id: int):
     """Fallback for when the in-memory pending_registrations[order_id] entry
     is missing or corrupted (lost across a restart, or left broken by a
@@ -33245,16 +33324,19 @@ IMD_RESULT_WORDS = {
 }
 
 
-async def run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: int):
+async def run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: int, reserved: tuple = None):
     """Runs one iMD registration/renewal step for the order; a second call for the same order
-    while one is running is ignored, so a retry can never use two serials at once."""
+    while one is running is ignored, so a retry can never use two serials at once.
+    reserved: (serial_id, code) already taken for this order by 🔁 Retry with another serial."""
     if order_id in _IMD_RUNS_IN_PROGRESS:
         logger.warning("iMD run for order #%s is already in progress; not starting another", order_id)
+        if reserved:
+            db_finalize_serial(reserved[0], order_id, success=False)   # never submitted: back in the pool
         return
     _IMD_RUNS_IN_PROGRESS.add(order_id)
     result = None
     try:
-        result = await _run_imd_registration(context, order_id)
+        result = await _run_imd_registration(context, order_id, reserved)
     finally:
         _IMD_RUNS_IN_PROGRESS.discard(order_id)
     if isinstance(result, tuple) and result[0] == "advance":
@@ -33761,7 +33843,7 @@ async def http_imd2y_username(request):
     return web.json_response({"ok": True, "order_id": meta.get("order_id"), "fulfilment_id": fid, "started": True})
 
 
-async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: int):
+async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: int, reserved: tuple = None):
     """Pulls a serial from the pool matching this order's duration and
     performs the registration or renewal, then handles the outcome.
 
@@ -33791,6 +33873,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
             )
         else:
             logger.warning("iMD result for order #%s: not run, no registration data (details must be collected again)", order_id)
+            if reserved:
+                db_finalize_serial(reserved[0], order_id, success=False)   # never submitted: back in the pool
             if ADMIN_CHAT_ID:
                 await context.bot.send_message(
                     chat_id=ADMIN_CHAT_ID,
@@ -33841,6 +33925,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         # A new account is registered by email (9 Dec 2026): without a usable one no serial is used; the customer is
         # asked for another (Mini App cart details are stored unchecked).
         logger.info("iMD result for order #%s (%s): not run, the email isn't usable", order_id, action_label)
+        if reserved:
+            db_finalize_serial(reserved[0], order_id, success=False)   # never submitted: back in the pool
         await _imd_ask_other_email(context, order_id, data, order, customer_user_id, action_label,
                                    "The email on file isn't a usable email address.", None)
         return
@@ -33851,7 +33937,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     held_notes = [n for n in db_held_notes(order_id, pool_duration)
                   if n.get("kind") in (None, "renew" if step_is_renew else "register")]
     was_held = bool(held_notes)
-    popped = db_pop_serial(pool_duration, order_id=order_id)   # the serial held for this order first
+    # the serial 🔁 Retry with another serial took, else the serial held for this order first
+    popped = reserved or db_pop_serial(pool_duration, order_id=order_id)
     if not popped:
         pool_label = "1 Year" if pool_duration == "1y" else "6 Months"
         logger.warning("iMD result for order #%s (%s): not run, no %s serials in stock", order_id, action_label, pool_label)
@@ -34048,6 +34135,7 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         db_hold_serial(serial_id, order_id, hold_note)
         buttons = ([[InlineKeyboardButton("📤 Send iMD Details Now", callback_data=f"imddeliver:{fid}")]] if fid else [])
         buttons.append([InlineKeyboardButton(f"🔁 Retry {action_label}", callback_data=f"reg_go:{order_id}")])
+        buttons.append([InlineKeyboardButton("🔁 Retry with another serial", callback_data=f"reg_newserial:{order_id}")])
         if step_is_renew:
             earlier = ", ".join(sorted({n.get("username") or "?" for n in held_notes}))
             await _safe_admin_send(
@@ -34196,6 +34284,10 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
     fallback_buttons.append(
         [InlineKeyboardButton(f"🔁 Retry {action_label}", callback_data=f"reg_go:{order_id}")]
     )
+    if status not in ("serial_error", "username_error", "email_error"):    # its serial is set aside for the order
+        fallback_buttons.append(
+            [InlineKeyboardButton("🔁 Retry with another serial", callback_data=f"reg_newserial:{order_id}")]
+        )
 
     if imd2y_step == 2:
         who = data.get("imd2y_username")
@@ -34217,7 +34309,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         text=(
             f"⚠️ COULD NOT CONFIRM — Order #{order_id} ({action_label})\n\n"
             f"Nothing was sent to the customer. Serial {serial_code} is set aside for this order (iMD may have used it), "
-            "so no other order gets it; 🔁 Retry tries it again.\n\n"
+            "so no other order gets it; 🔁 Retry tries it again, 🔁 Retry with another serial puts it aside for checking "
+            "and uses the next free one.\n\n"
             f"{step2_note}"
             f"{'Username' if step_is_renew else 'Email'}: {who}\n"
             f"{raw_email_line}"
@@ -37953,6 +38046,7 @@ def main():
     app.add_handler(CallbackQueryHandler(edit_delivery_cancel, pattern=r"^editdeliv_cancel:"))
     app.add_handler(CallbackQueryHandler(edit_delivery_notify_choice, pattern=r"^editdelivnotify:"))
     app.add_handler(CallbackQueryHandler(reg_go, pattern=r"^reg_go:"))
+    app.add_handler(CallbackQueryHandler(reg_go_new_serial, pattern=r"^reg_newserial:"))
     app.add_handler(CallbackQueryHandler(imd2y_second_button, pattern=r"^imd2y2:"))
     app.add_handler(CallbackQueryHandler(imd2y_done_button, pattern=r"^imd2ydone:"))
     app.add_handler(CallbackQueryHandler(imd2y_add_button, pattern=r"^imd2yadd:"))
