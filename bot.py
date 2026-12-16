@@ -7133,20 +7133,25 @@ def db_order_reductions(order_id: int):
 # unusable for ever. An order whose receipt is being checked keeps its reservation whatever its age. If the old
 # order is paid after all, the confirmation finds the credits gone and holds it (_settle_order_payment).
 CREDIT_RESERVATION_HOURS = 24
+# 🧾 an order whose receipt the admin asked for again keeps its credits reserved this long after the ask (review,
+# 16 Dec 2026): bounded, so a customer who never answers doesn't lock the credits for ever. Paid later after all, the
+# confirmation finds them gone and holds it, as above.
+RECEIPT_AGAIN_HOLD_DAYS = 7
 
 
 def db_credits_reserved_elsewhere(user_id: int, exclude_order_id: int = None) -> int:
     """Credits the customer already reserved on their other open, unpaid orders (audit, 26 Nov 2026): they are
     deducted when that order is confirmed, so they can't be counted as available again for another order. An order
     still without a receipt counts for CREDIT_RESERVATION_HOURS only; one whose receipt the admin asked for again (🧾,
-    16 Dec 2026) keeps its reservation like one being checked."""
+    16 Dec 2026) keeps it for RECEIPT_AGAIN_HOLD_DAYS after the ask."""
     since = (datetime.utcnow() - timedelta(hours=CREDIT_RESERVATION_HOURS)).isoformat()
+    again_since = (datetime.utcnow() - timedelta(days=RECEIPT_AGAIN_HOLD_DAYS)).isoformat()
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute(
         "SELECT COALESCE(SUM(credits_applied), 0) FROM orders WHERE user_id = ? AND id != ? "
         "AND COALESCE(credits_applied, 0) > 0 AND (status = 'awaiting_confirmation' "
-        "OR (status IN ('awaiting_payment', 'awaiting_receipt') AND (created_at >= ? OR receipt_again_at IS NOT NULL)))",
-        (user_id, exclude_order_id or -1, since),
+        "OR (status IN ('awaiting_payment', 'awaiting_receipt') AND (created_at >= ? OR receipt_again_at >= ?)))",
+        (user_id, exclude_order_id or -1, since, again_since),
     ).fetchone()
     conn.close()
     return int(row[0] or 0)
@@ -13119,6 +13124,9 @@ RECEIPT_AGAIN_TEXT = ("🧾 We couldn't verify your payment receipt for order #{
                       "Send it here as a photo or PDF: your next photo or file is taken as the receipt for this order.")
 
 
+RECEIPT_AGAIN_COMMENT_MAX = 3000
+
+
 def _receipt_again_refusal(order_id: int, status: str, paid: bool) -> str:
     if paid or status in ORDER_PAID_STATUSES:
         return f"Order #{order_id} is already confirmed as paid{' and delivered' if status == 'delivered' else ''}: nothing sent."
@@ -13135,7 +13143,7 @@ async def ask_receipt_again_core(context, order_id: int, comment: str = None) ->
     a Confirm/Reject at the same moment never sends two messages or pulls a paid order back. The receipt it had
     (photo, payer name, references) is appended to receipt_history. Returns {"code": "ok" | "missing" | "refused",
     "text": the refusal in words, "notified": bool}."""
-    comment = (comment or "").strip() or None
+    comment = (comment or "").strip()[:RECEIPT_AGAIN_COMMENT_MAX] or None
     async with order_lock(order_id):
         order = db_get_order(order_id)
         if not order:
@@ -13186,7 +13194,6 @@ async def ask_receipt_again_core(context, order_id: int, comment: str = None) ->
         text = RECEIPT_AGAIN_TEXT.format(order_id=order_id)
         if comment:
             text += f"\n\n💬 Note from the admin:\n{comment}"
-            db_add_message(order_id, user_id, "to_customer", comment, delivered=True)
         out = {"code": "ok", "text": "", "notified": False}
         try:
             with web_event("receipt_again", order_id):   # 🌐 a website customer: emailed, the order page has the upload
@@ -13200,6 +13207,8 @@ async def ask_receipt_again_core(context, order_id: int, comment: str = None) ->
             out["notified"] = True
         except Exception:
             logger.exception("Couldn't ask the customer of order #%s for the receipt again", order_id)
+        if comment:
+            db_add_message(order_id, user_id, "to_customer", comment, delivered=out["notified"])
         return out
 
 
@@ -13321,6 +13330,14 @@ async def receipt_again_comment_reply(update: Update, context: ContextTypes.DEFA
     if comment.lower() in ("/cancel", "cancel"):
         (context.user_data.get("receipt_again_msgs") or {}).pop(order_id, None)
         await update.message.reply_text(f"✖️ Not asked: order #{order_id}'s receipt request was cancelled.")
+        return
+    if not comment or len(comment) > RECEIPT_AGAIN_COMMENT_MAX:
+        # Telegram takes 4096 characters a message: a longer note would fail to reach the customer after the order
+        # had already gone back to waiting (review, 16 Dec 2026). Still waiting for the comment.
+        context.user_data["awaiting_receipt_again_comment_for_order"] = order_id
+        await update.message.reply_text(
+            f"⚠️ The comment must be 1–{RECEIPT_AGAIN_COMMENT_MAX} characters (yours has {len(comment)}). "
+            "Type it again, or send /cancel:")
         return
     result = await ask_receipt_again_core(context, order_id, comment)
     await _receipt_again_done(context, order_id, result, True, update.message.reply_text)
