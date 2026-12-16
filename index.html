@@ -2294,6 +2294,8 @@ function wtDay(at){ const t=String(at||'').slice(0,10); if(!/^\d{4}-\d\d-\d\d$/.
 // why a subscription is still pending, in plain words, from the order's and its units' real state
 function wtPendReason(o,units,need){
   const st=o.status;
+  if(st==='awaiting_receipt'&&o.again)   // 🧾 the admin asked for the receipt again (16 Dec 2026)
+    return ['pay','We need your receipt again','Please upload the full receipt below, showing the amount and the transaction/reference ID.'];
   if(st==='awaiting_payment'||st==='awaiting_receipt')
     return ['pay','Waiting for your payment receipt',need.some(n=>!n.imd_retry)?'Pay and upload your receipt; we also need your account details (the button below).':'Pay and upload your receipt below.'];
   if(st==='awaiting_confirmation')
@@ -2695,7 +2697,7 @@ function maDrawPending(el){
     const info=oi[String(oid)]||[], st=rows.map(r=>r[1]);
     const status=st.find(s=>MA_UNPAID.has(s))||'paid';
     const need=rows.filter(r=>r[1]==='needs_info');
-    const r=wtPendReason({status,payment_method:info[2]?'Discount Code (Full)':''},[],need);
+    const r=wtPendReason({status,payment_method:info[2]?'Discount Code (Full)':'',again:info[3]===1},[],need);
     const names=rows.map(x=>String(x[0]));
     const mine=rows.some(x=>x[5]!==0)&&!PREVIEW_CW;   // an admin previewing a coworker, or another account's order: view only
     const many=rows.length>1, fid0=+rows[0][2]||0;

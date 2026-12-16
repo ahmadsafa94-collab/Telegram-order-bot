@@ -2555,6 +2555,9 @@ def db_init():
         # 🔁 Register again (owner, 29 Nov 2026): set on the order that registers a delivered subscription again (the
         # "carrier"): the order it replaces, 0 for a row of the delivered sheet with no bot order. Never a sale.
         ("replaces_id", "INTEGER"),
+        # 🧾 Ask for receipt again (owner, 16 Dec 2026): when the admin last sent the order back to "waiting for a
+        # receipt", and each receipt it had before then (JSON list, kept for reference; ask_receipt_again_core)
+        ("receipt_again_at", "TEXT"), ("receipt_history", "TEXT"),
     ]:
         try:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {coltype}")
@@ -7135,13 +7138,14 @@ CREDIT_RESERVATION_HOURS = 24
 def db_credits_reserved_elsewhere(user_id: int, exclude_order_id: int = None) -> int:
     """Credits the customer already reserved on their other open, unpaid orders (audit, 26 Nov 2026): they are
     deducted when that order is confirmed, so they can't be counted as available again for another order. An order
-    still without a receipt counts for CREDIT_RESERVATION_HOURS only."""
+    still without a receipt counts for CREDIT_RESERVATION_HOURS only; one whose receipt the admin asked for again (🧾,
+    16 Dec 2026) keeps its reservation like one being checked."""
     since = (datetime.utcnow() - timedelta(hours=CREDIT_RESERVATION_HOURS)).isoformat()
     conn = sqlite3.connect(DB_PATH)
     row = conn.execute(
         "SELECT COALESCE(SUM(credits_applied), 0) FROM orders WHERE user_id = ? AND id != ? "
         "AND COALESCE(credits_applied, 0) > 0 AND (status = 'awaiting_confirmation' "
-        "OR (status IN ('awaiting_payment', 'awaiting_receipt') AND created_at >= ?))",
+        "OR (status IN ('awaiting_payment', 'awaiting_receipt') AND (created_at >= ? OR receipt_again_at IS NOT NULL)))",
         (user_id, exclude_order_id or -1, since),
     ).fetchone()
     conn.close()
@@ -7699,6 +7703,8 @@ def db_promo_lapsed_orders() -> list:
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
         "SELECT id, user_id, promo_ends FROM orders WHERE promo_ends IS NOT NULL AND status IN (?, ?) "
+        # an order whose receipt the admin asked for again had sent one in time: it never lapses (16 Dec 2026)
+        "AND receipt_again_at IS NULL "
         "AND coworker_id IS NULL AND COALESCE(source, '') != 'admin' AND user_id != ?",
         (*PROMO_LAPSE_STATUSES, ADMIN_ORDER_USER_ID),
     ).fetchall()
@@ -7960,6 +7966,7 @@ ADMIN_LABELS = [
 ADMIN_FLOW_KEYS = [
     "awaiting_admin_input",
     "awaiting_comment_for_order",
+    "awaiting_receipt_again_comment_for_order",
     "awaiting_reject_comment_for_order",
     "awaiting_ticket_resolution",
     "awaiting_ticket_edit_answer",
@@ -8015,6 +8022,7 @@ ADMIN_STEP_WORDS = {
     "awaiting_admin_message_for_order": "your message to the customer",
     "awaiting_admin_note_for_order": "the order's 📝 admin note",
     "awaiting_comment_for_order": "your comment",
+    "awaiting_receipt_again_comment_for_order": "your comment for 🧾 Ask for receipt again",
     "awaiting_reject_comment_for_order": "the rejection reason",
     "awaiting_resend_message_for_fulfilment": "the message to send again",
     "awaiting_edit_delivery": "the corrected delivery",
@@ -8049,7 +8057,7 @@ ADMIN_AS_CUSTOMER_KEYS = [
 def _admin_step_order(user_data: dict):
     """The order number the admin's current step is about, if it is about one."""
     for key in ("awaiting_admin_message_for_order", "awaiting_comment_for_order", "awaiting_reject_comment_for_order",
-                "awaiting_admin_note_for_order"):
+                "awaiting_admin_note_for_order", "awaiting_receipt_again_comment_for_order"):
         if isinstance(user_data.get(key), int) and not isinstance(user_data.get(key), bool):
             return user_data[key]
     fid = user_data.get("awaiting_credentials_fulfilment") or (user_data.get("imd_manual_cred") or {}).get("fulfilment_id")
@@ -8150,16 +8158,18 @@ COWORKER_TAB_LIMIT = 60
 
 def _pending_order_info(order_ids) -> dict:
     """{order id: [day "YYYY-MM-DD", total, 1 when a discount code paid it all]} for the Mini App's Pending Orders cards
-    (the subs blob's "oi"; owner, 10 Dec 2026)."""
+    (the subs blob's "oi"; owner, 10 Dec 2026), plus a 4th element 1 when the admin asked for its receipt again and it
+    is waiting for it (🧾, 16 Dec 2026)."""
     ids = [int(i) for i in order_ids][:60]
     if not ids:
         return {}
     conn = sqlite3.connect(DB_PATH)
-    rows = conn.execute(f"SELECT id, created_at, total, payment_method FROM orders WHERE id IN ({','.join('?' * len(ids))})",
-                        ids).fetchall()
+    rows = conn.execute("SELECT id, created_at, total, payment_method, "
+                        "status = 'awaiting_receipt' AND receipt_again_at IS NOT NULL "
+                        f"FROM orders WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()
     conn.close()
     return {str(i): [(at or "")[:10], round(float(t or 0), 2), 1 if m == "Discount Code (Full)" else 0]
-            for i, at, t, m in rows}
+            + ([1] if again else []) for i, at, t, m, again in rows}
 
 
 def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: bool = False, open_view: str = "") -> str:
@@ -8499,7 +8509,9 @@ def cart_keyboard(cart: dict = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def admin_review_keyboard(order_id: int) -> InlineKeyboardMarkup:
+def admin_review_keyboard(order_id: int, receipt_again: bool = True) -> InlineKeyboardMarkup:
+    """✅ Confirm / ❌ Reject / 💬 Send Comment, and 🧾 Ask for receipt again (16 Dec 2026) unless receipt_again=False
+    (an order with no receipt, e.g. a free website order)."""
     return InlineKeyboardMarkup(
         [
             [
@@ -8507,7 +8519,8 @@ def admin_review_keyboard(order_id: int) -> InlineKeyboardMarkup:
                 InlineKeyboardButton("❌ Reject", callback_data=f"admin_reject:{order_id}"),
             ],
             [InlineKeyboardButton("💬 Send Comment", callback_data=f"admin_comment:{order_id}")],
-        ]
+        ] + ([[InlineKeyboardButton("🧾 Ask for receipt again", callback_data=f"rcpt_again:{order_id}")]]
+             if receipt_again else [])
     )
 
 
@@ -13097,6 +13110,222 @@ async def admin_comment_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
     await update.message.reply_text(f"✅ Comment sent to the customer for order #{order_id}.")
 
 
+# 🧾 Ask for receipt again (owner, 16 Dec 2026): a button on the admin's "Receipt received" message. The order goes back
+# to awaiting_receipt (the state after "I've Paid"), never rejected or cancelled; the customer is asked for the full
+# receipt (optionally with the admin's comment) and their next photo/PDF is taken for this order, which then goes
+# through the usual checks and "Receipt received" message again. The receipt it had is kept in receipt_history.
+RECEIPT_AGAIN_TEXT = ("🧾 We couldn't verify your payment receipt for order #{order_id}.\n\n"
+                      "Please send the full receipt again, showing the amount and the transaction/reference ID. "
+                      "Send it here as a photo or PDF: your next photo or file is taken as the receipt for this order.")
+
+
+def _receipt_again_refusal(order_id: int, status: str, paid: bool) -> str:
+    if paid or status in ORDER_PAID_STATUSES:
+        return f"Order #{order_id} is already confirmed as paid{' and delivered' if status == 'delivered' else ''}: nothing sent."
+    if status == "awaiting_receipt":
+        return f"Order #{order_id} is already waiting for a new receipt: nothing sent twice."
+    if status == "awaiting_payment":
+        return f"Order #{order_id} has no receipt yet (waiting for payment): nothing sent."
+    return f"Order #{order_id} is {status}: nothing sent."
+
+
+async def ask_receipt_again_core(context, order_id: int, comment: str = None) -> dict:
+    """Sends the order back to awaiting_receipt and asks its customer for the receipt again. Only from
+    awaiting_confirmation (a receipt is being checked), in one atomic UPDATE under the order's lock, so a double tap or
+    a Confirm/Reject at the same moment never sends two messages or pulls a paid order back. The receipt it had
+    (photo, payer name, references) is appended to receipt_history. Returns {"code": "ok" | "missing" | "refused",
+    "text": the refusal in words, "notified": bool}."""
+    comment = (comment or "").strip() or None
+    async with order_lock(order_id):
+        order = db_get_order(order_id)
+        if not order:
+            return {"code": "missing", "text": "Order not found.", "notified": False}
+        user_id, status = order[1], order[5]
+        paid = db_order_payment_confirmed(order_id)
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute("SELECT payment_method, receipt_photo_file_id, payer_name, receipt_reference, "
+                           "receipt_history FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if status != "awaiting_confirmation" or paid or (row and row[0] == "Discount Code (Full)"):
+            conn.close()
+            text = (f"Order #{order_id} was paid in full with a discount code: there is no receipt to ask for."
+                    if row and row[0] == "Discount Code (Full)" and status == "awaiting_confirmation"
+                    else _receipt_again_refusal(order_id, status, paid))
+            return {"code": "refused", "text": text, "notified": False}
+        try:
+            history = json.loads(row[4] or "[]") if row else []
+            if not isinstance(history, list):
+                history = []
+        except ValueError:
+            history = []
+        now = datetime.utcnow().isoformat()
+        history.append({"asked_at": now, "photo": row[1] if row else None, "payer_name": row[2] if row else None,
+                        "references": row[3] if row else None, "comment": comment})
+        cur = conn.execute("UPDATE orders SET status = 'awaiting_receipt', receipt_again_at = ?, receipt_history = ? "
+                           "WHERE id = ? AND status = 'awaiting_confirmation'", (now, json.dumps(history), order_id))
+        conn.commit()
+        conn.close()
+        if cur.rowcount != 1:
+            return {"code": "refused", "text": _receipt_again_refusal(order_id, (db_get_order(order_id) or order)[5],
+                                                                      db_order_payment_confirmed(order_id)),
+                    "notified": False}
+        logger.info("Order #%s: receipt asked again (%s comment)", order_id, "with" if comment else "without")
+
+        # The customer's next photo/PDF goes to this order (the same queue "I've Paid" uses); a half-finished upload
+        # for it is dropped.
+        customer = _customer_user_data(context.application, user_id)
+        pending = customer.setdefault("pending_receipt_orders", [])
+        if order_id in pending:
+            pending.remove(order_id)
+        pending.insert(0, order_id)
+        customer["awaiting_receipt_for_order"] = order_id
+        for key in ("collecting_receipts_for_order", "awaiting_payer_name_for_order"):
+            if customer.get(key) == order_id:
+                customer.pop(key, None)
+                customer.pop("pending_receipt_items", None)
+
+        text = RECEIPT_AGAIN_TEXT.format(order_id=order_id)
+        if comment:
+            text += f"\n\n💬 Note from the admin:\n{comment}"
+            db_add_message(order_id, user_id, "to_customer", comment, delivered=True)
+        out = {"code": "ok", "text": "", "notified": False}
+        try:
+            with web_event("receipt_again", order_id):   # 🌐 a website customer: emailed, the order page has the upload
+                await context.bot.send_message(
+                    chat_id=user_id, text=text,
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("📸 Send the receipt", callback_data=f"rcpt_send:{order_id}")],
+                        [InlineKeyboardButton("↩️ Reply", callback_data=f"cust_reply:{order_id}")],
+                    ]),
+                )
+            out["notified"] = True
+        except Exception:
+            logger.exception("Couldn't ask the customer of order #%s for the receipt again", order_id)
+        return out
+
+
+def _receipt_again_choice_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📨 Send without comment", callback_data=f"rcpt_again_go:{order_id}")],
+        [InlineKeyboardButton("✍️ Add a comment", callback_data=f"rcpt_again_cmt:{order_id}")],
+        [InlineKeyboardButton("✖️ Cancel", callback_data=f"rcpt_again_x:{order_id}")],
+    ])
+
+
+async def _receipt_again_mark_source(context, order_id: int, note: str):
+    """Marks the "Receipt received" message the button was on (its caption or text gets the note, its buttons go)."""
+    src = (context.user_data.get("receipt_again_msgs") or {}).pop(order_id, None)
+    if not src:
+        return
+    chat_id, message_id, body, is_caption = src
+    new = (body or "") + f"\n\n{note}"
+    try:
+        if is_caption:
+            await context.bot.edit_message_caption(chat_id=chat_id, message_id=message_id, caption=new[:1024],
+                                                   reply_markup=None)
+        else:
+            await context.bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=new[:4096],
+                                                reply_markup=None)
+    except Exception:
+        logger.info("Couldn't mark the receipt message of order #%s", order_id)
+
+
+async def receipt_again_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """🧾 Ask for receipt again and its choices: rcpt_again:<id> (offer the choices), rcpt_again_go:<id> (send without
+    comment), rcpt_again_cmt:<id> (wait for the comment), rcpt_again_x:<id> (cancel). Admin only."""
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    action, oid = query.data.split(":", 1)
+    order_id = int(oid)
+    order = db_get_order(order_id)
+    if action == "rcpt_again_x":
+        await query.answer()
+        if context.user_data.get("awaiting_receipt_again_comment_for_order") == order_id:
+            context.user_data.pop("awaiting_receipt_again_comment_for_order", None)
+        (context.user_data.get("receipt_again_msgs") or {}).pop(order_id, None)
+        await _safe_edit_confirmation(query, f"✖️ Not asked: order #{order_id}'s receipt request was cancelled.")
+        return
+    if not order or order[5] != "awaiting_confirmation" or db_order_payment_confirmed(order_id):
+        text = "Order not found." if not order else _receipt_again_refusal(order_id, order[5],
+                                                                          db_order_payment_confirmed(order_id))
+        await query.answer(text, show_alert=True)
+        return
+    await query.answer()
+    if action == "rcpt_again":
+        msg = query.message
+        if msg is not None:
+            is_caption = getattr(msg, "caption", None) is not None
+            context.user_data.setdefault("receipt_again_msgs", {})[order_id] = (
+                msg.chat_id, msg.message_id, msg.caption if is_caption else msg.text, is_caption)
+        await context.bot.send_message(
+            chat_id=ADMIN_CHAT_ID,
+            text=(f"🧾 Ask the customer of order #{order_id} for the receipt again?\n"
+                  "The order goes back to waiting for a receipt (not rejected or cancelled)."),
+            reply_markup=_receipt_again_choice_keyboard(order_id),
+        )
+        return
+    if action == "rcpt_again_cmt":
+        clear_admin_flow_state(context.user_data)
+        context.user_data["awaiting_receipt_again_comment_for_order"] = order_id
+        await _safe_edit_confirmation(
+            query, f"✍️ Type the comment for the customer of order #{order_id} (sent with the request for the receipt), "
+                   "or tap Cancel:")
+        try:
+            await query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("✖️ Cancel", callback_data=f"rcpt_again_x:{order_id}")]]))
+        except Exception:
+            pass
+        return
+    # rcpt_again_go: without comment
+    result = await ask_receipt_again_core(context, order_id, None)
+    await _receipt_again_done(context, order_id, result, False, lambda t: _safe_edit_confirmation(query, t))
+
+
+async def _receipt_again_done(context, order_id: int, result: dict, with_comment: bool, say):
+    if result["code"] != "ok":
+        await say(f"⚠️ {result['text']}")
+        return
+    note = f"🧾 Asked for the receipt again ({'with' if with_comment else 'without'} comment)"
+    await say(note + (f" for order #{order_id}." if result["notified"]
+                      else f" for order #{order_id}, but the customer couldn't be reached live."))
+    await _receipt_again_mark_source(context, order_id, note + ".")
+
+
+async def receipt_send_tap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The customer's 📸 Send the receipt (on the "send the receipt again" message): the next photo/PDF is taken for
+    this order (queue_receipt_request, as "I've Paid" does). A new message, so the admin's note above stays."""
+    query = update.callback_query
+    await query.answer()
+    order_id = int(query.data.split(":", 1)[1])
+    order = db_get_order(order_id)
+    if not order or order[1] != query.from_user.id:
+        await context.bot.send_message(chat_id=query.from_user.id, text="Could not find that order. Please contact support.")
+        return
+    if order[5] not in PAYABLE_ORDER_STATUSES:
+        await context.bot.send_message(chat_id=query.from_user.id, text=(
+            f"Order #{order_id} isn't waiting for a receipt ({ORDER_STATUS_MEANINGS.get(order[5], order[5])})."))
+        return
+    queue_receipt_request(context, order_id)
+    await context.bot.send_message(chat_id=query.from_user.id, text=(
+        f"📸 Please send the full receipt for order #{order_id} here, as a photo or PDF "
+        "(showing the amount and the transaction/reference ID)."))
+
+
+async def receipt_again_comment_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The admin's comment for 🧾 Ask for receipt again (✍️ Add a comment)."""
+    order_id = context.user_data.pop("awaiting_receipt_again_comment_for_order", None)
+    if not order_id:
+        return
+    comment = (update.message.text or "").strip()
+    if comment.lower() in ("/cancel", "cancel"):
+        (context.user_data.get("receipt_again_msgs") or {}).pop(order_id, None)
+        await update.message.reply_text(f"✖️ Not asked: order #{order_id}'s receipt request was cancelled.")
+        return
+    result = await ask_receipt_again_core(context, order_id, comment)
+    await _receipt_again_done(context, order_id, result, True, update.message.reply_text)
+
+
 def item_is_removed(item_id: str) -> bool:
     """True when the admin removed the product in 📦 Manage Stock → Remove (it can't be ordered any more)."""
     return bool(ITEM_OVERRIDES.get(item_id, (None, None, None, False))[3])
@@ -16582,6 +16811,8 @@ _WEB_ORDER_EMAILS = {
     "payment_ok": ("Payment confirmed for order {o}", "", "you placed order {o} at medicaccounts.app"),
     "payment_rejected": ("About your payment for order {o}", "We couldn't confirm the payment for order {o}.",
                          "you placed order {o} at medicaccounts.app"),
+    "receipt_again": ("Please send your receipt again for order {o}", "",
+                      "you placed order {o} at medicaccounts.app"),
     "details_needed": ("We need your account details for order {o}", "",
                        "you placed order {o} at medicaccounts.app"),
     # Delivery emails carry no details (owner, 6 Dec 2026): only that the order is ready, updated or replaced, and the
@@ -19297,11 +19528,14 @@ def _web_order_row(order_id: int, user_id: int):
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     row = conn.execute("SELECT id, user_id, items_json, total, status, created_at, payment_method, payer_name, "
-                       "discount_code FROM orders WHERE id = ? AND user_id = ?", (order_id, user_id)).fetchone()
+                       "discount_code, receipt_again_at FROM orders WHERE id = ? AND user_id = ?",
+                       (order_id, user_id)).fetchone()
     conn.close()
     return dict(row) if row else None
 
 
+WEB_RECEIPT_AGAIN_STATUS = ("We need your receipt again: please upload the full receipt, showing the amount and "
+                            "the transaction/reference ID")
 _WEB_STATUS_TEXT = {
     "awaiting_payment": "Waiting for your payment and receipt",
     "awaiting_receipt": "Waiting for your payment receipt",
@@ -19324,13 +19558,16 @@ def _web_order_view(row: dict) -> dict:
     status_text = _WEB_STATUS_TEXT.get(status, status)
     if status == "awaiting_confirmation" and row["payment_method"] == "Discount Code (Full)":
         status_text = "Free with your discount code: waiting for our confirmation"
+    if status == "awaiting_receipt" and row.get("receipt_again_at"):
+        status_text = WEB_RECEIPT_AGAIN_STATUS   # 🧾 the admin asked for the receipt again (16 Dec 2026)
     return {"order_id": row["id"], "status": status, "status_text": status_text,
             "total": round(float(row["total"] or 0), 2), "payment_method": row["payment_method"] or "",
             "local_amount": local, "local_currency": code, "created_at": row["created_at"],
             "items": [f"{q}× {MENU.get(i, (i,))[0]}" for i, q in (items.items() if isinstance(items, dict) else [])],
             "can_pay": can_pay, "can_cancel": status in PAYABLE_ORDER_STATUSES,
             "discount_code": row["discount_code"] or "",
-            "missing_details": db_order_missing_details(row["id"]) if status not in ("cancelled", "rejected") else []}
+            "missing_details": db_order_missing_details(row["id"]) if status not in ("cancelled", "rejected") else [],
+            **({"again": True} if status == "awaiting_receipt" and row.get("receipt_again_at") else {})}
 
 
 async def web_orders(request):
@@ -19624,7 +19861,7 @@ async def _web_free_order_for_admin(context, message, order_id: int, user_id: in
             await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
                 f"🌐 WEB order #{order_id} · {_who(user_id, None)[2:]}\n🎟 Free with discount code {code or '—'} "
                 f"(total {CURRENCY}{total:.2f}): no receipt.\n\n{summary}\n\nA free website order is never delivered "
-                "by itself: confirm it to deliver, or reject it."), reply_markup=admin_review_keyboard(order_id))
+                "by itself: confirm it to deliver, or reject it."), reply_markup=admin_review_keyboard(order_id, receipt_again=False))
         except Exception:
             logger.exception("web: couldn't send free order #%s to the admin", order_id)
         await _web_unit_notices(context.bot, order_id, why="free order, no receipt")
@@ -21573,7 +21810,8 @@ After ordering:
 # What each order status means for the customer, for the reply bot.
 ORDER_STATUS_MEANINGS = {
     "awaiting_payment": "order created, payment not received yet (no receipt uploaded)",
-    "awaiting_receipt": "customer said they paid but hasn't uploaded the receipt in the shop bot yet",
+    "awaiting_receipt": "customer said they paid but hasn't uploaded the receipt in the shop bot yet (or the admin "
+                        "asked for the full receipt again)",
     "awaiting_confirmation": "receipt uploaded, payment being verified",
     "paid": "payment confirmed",
     "delivered": "delivered",
@@ -22296,6 +22534,12 @@ async def _reuse_unpaid_order(application, user_id: int, existing, order_items: 
     are kept); the answer says what is still missing."""
     from aiohttp import web
     order_id, items_json, credits, discount_code, on_credit = existing
+    # 🧾 its receipt was asked for again (16 Dec 2026): a receipt was already sent for these products at this price, so
+    # the order is neither repriced nor changed to other products
+    conn = sqlite3.connect(DB_PATH)
+    again_row = conn.execute("SELECT receipt_again_at FROM orders WHERE id = ?", (order_id,)).fetchone()
+    conn.close()
+    receipt_again = bool(again_row and again_row[0])
 
     def details_here(items):
         # an order made by an older chatbot has no units yet: they're added now, as for a Mini App order
@@ -22311,7 +22555,7 @@ async def _reuse_unpaid_order(application, user_id: int, existing, order_items: 
         promo = _open_promo_order_total(user_id, order_items, with_id=True)
         if promo is not None and promo[0] == order_id:
             body["total"] = promo[1]   # made at the promo price: kept after the promo ended (owner, 27 Nov 2026)
-        elif not (credits or discount_code or on_credit):
+        elif not (credits or discount_code or on_credit or receipt_again):
             # priced as now (e.g. an order from before a promo started), like a new one
             total = _reply_bot_order_total(user_id, order_items)
             conn = sqlite3.connect(DB_PATH)
@@ -22325,10 +22569,12 @@ async def _reuse_unpaid_order(application, user_id: int, existing, order_items: 
             body["total"] = total
         body.update(details_here(order_items))
         return web.json_response(body, status=409)
-    if credits or discount_code or on_credit:
+    if credits or discount_code or on_credit or receipt_again:
+        why = ("whose receipt the owner asked for again" if receipt_again and not (credits or discount_code or on_credit)
+               else "with credits or a discount on it")
         return web.json_response(
-            {"error": f"the customer has unpaid order #{order_id} with other products and credits or a discount "
-                      "on it; the owner has to sort it out", "existing_order_id": order_id, "items": current},
+            {"error": f"the customer has unpaid order #{order_id} with other products {why}; "
+                      "the owner has to sort it out", "existing_order_id": order_id, "items": current},
             status=409,
         )
     total = _reply_bot_order_total(user_id, order_items)
@@ -31625,6 +31871,9 @@ async def text_state_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if context.user_data.get("awaiting_comment_for_order"):
             await admin_comment_reply(update, context)
             return
+        if context.user_data.get("awaiting_receipt_again_comment_for_order"):
+            await receipt_again_comment_reply(update, context)
+            return
         if context.user_data.get("awaiting_book_message_for"):
             await book_msg_reply(update, context)
             return
@@ -38043,6 +38292,8 @@ def main():
     app.add_handler(CallbackQueryHandler(customer_cancel_flow, pattern=r"^cust_cancel$"))
     app.add_handler(CallbackQueryHandler(admin_action, pattern=r"^admin_(confirm|reject):"))
     app.add_handler(CallbackQueryHandler(admin_comment_start, pattern=r"^admin_comment:"))
+    app.add_handler(CallbackQueryHandler(receipt_again_tap, pattern=r"^rcpt_again(_go|_cmt|_x)?:"))
+    app.add_handler(CallbackQueryHandler(receipt_send_tap, pattern=r"^rcpt_send:"))
     app.add_handler(CallbackQueryHandler(deliver_start, pattern=r"^deliver:"))
     app.add_handler(CallbackQueryHandler(toolkit_register_tap, pattern=r"^tkreg:"))
     app.add_handler(CallbackQueryHandler(edit_delivery_start, pattern=r"^editdeliv:"))

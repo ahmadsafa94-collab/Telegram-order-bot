@@ -2189,7 +2189,7 @@ def _ref_of(text: str) -> str:
 # ✅ Confirm / ❌ Reject / 💬 Send Comment, 💬 Message Customer, ✅ Confirm without the credits → its order; a ticket's
 # ✅ Mark Resolved → the ticket. The guessed ref (_ref_of) can be wrong: "⚠️ Same receipt image as Order #12" heads the
 # receipt of order 55 (review finding 3), so actions and Telegram edits only ever go by these.
-_CB_REFS = ((re.compile(r"^(?:admin_confirm|admin_reject|admin_comment|admin_msg|confirm_nocredits):(\d{1,18})$"), "order"),
+_CB_REFS = ((re.compile(r"^(?:admin_confirm|admin_reject|admin_comment|admin_msg|confirm_nocredits|rcpt_again):(\d{1,18})$"), "order"),
             (re.compile(r"^ticketresolve:(\d{1,18})$"), "ticket"))
 
 
