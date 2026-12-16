@@ -25155,7 +25155,9 @@ async def http_delivered_sheet_renewal(request):
         number = str(body.get("number") or "").strip()[:20]
         when = str(body.get("date") or datetime.utcnow().date().isoformat())[:10]
         datetime.fromisoformat(when)
-        uni = str(body.get("uni") or "").strip()[:60]
+        # a site's name, written into H as plain text (RAW): no control characters, nothing a sheet reads as a formula
+        uni = body.get("uni") if isinstance(body.get("uni"), str) else ""
+        uni = re.sub(r"[\x00-\x1f\x7f]+", " ", uni).strip().lstrip("=+-@'").strip()[:60]
     except (KeyError, TypeError, ValueError, AttributeError):
         return web.json_response({"error": "invalid request body"}, status=400)
     if not username:
