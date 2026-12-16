@@ -33229,8 +33229,10 @@ def imd_reserial_start(context, order_id: int) -> tuple:
         data = db_recover_imd_registration_data(order_id)
     fid = (data or {}).get("fulfilment_id") or db_imd_unit_for_order(order_id)[0]
     unit = db_get_fulfilment(fid) if fid else None
-    if not data or not unit or unit[5] == "delivered":
+    if not unit or unit[5] == "delivered":
         return f"Order #{order_id} is already delivered; nothing changed.", [], None
+    if not data:
+        return f"No registration details for order #{order_id} any more; nothing changed.", [], None
     pool = IMD_POOL_FOR_DURATION.get(data.get("duration"), data.get("duration"))
     old, new = db_imd_reserial(order_id, pool)
     if not old:
@@ -34135,7 +34137,8 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
         db_hold_serial(serial_id, order_id, hold_note)
         buttons = ([[InlineKeyboardButton("📤 Send iMD Details Now", callback_data=f"imddeliver:{fid}")]] if fid else [])
         buttons.append([InlineKeyboardButton(f"🔁 Retry {action_label}", callback_data=f"reg_go:{order_id}")])
-        buttons.append([InlineKeyboardButton("🔁 Retry with another serial", callback_data=f"reg_newserial:{order_id}")])
+        # No 🔁 Retry with another serial here (owner, 16 Dec 2026): iMD most likely applied the serial already, so
+        # another one could renew or register the account twice. Only ⚠️ COULD NOT CONFIRM offers it.
         if step_is_renew:
             earlier = ", ".join(sorted({n.get("username") or "?" for n in held_notes}))
             await _safe_admin_send(
