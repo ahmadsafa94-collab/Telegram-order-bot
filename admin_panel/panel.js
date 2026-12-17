@@ -613,7 +613,8 @@
   var BD_TITLES = { kinds: "New registrations vs renewals", products: "Per subscription (new and renewals)", methods: "By payment method", channels: "By channel", buyers: "Customers and coworkers", coworkers: "Each coworker",
     weekdays: "By weekday (average a day)", funnel: "Visitors who…", sources: "Came from", devices: "Devices", browsers: "Browsers",
     signup_methods: "Sign-up methods", login_methods: "Login methods", sites: "Per site", features: "AI cost by feature",
-    channels_tk: "Visits per place", ai_who: "AI use: customers vs you", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed" };
+    channels_tk: "Visits per place", ai_who: "AI use: customers vs you", top_bot: "Bot: features used", top_miniapp: "Mini App: screens viewed", top_website: "Website: screens viewed",
+    tk_funnel: "Funnel: started → bought (only since the funnel was added; see the notes)" };
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var WDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   function dparse(iso) { var p = iso.split("-"); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }

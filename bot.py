@@ -31094,6 +31094,7 @@ async def pending_clear_delivered(update: Update, context: ContextTypes.DEFAULT_
     if row[3] in IMD_TRIGGER_ITEMS:
         db_use_held_serials(row[1], fulfilment_id)
     _end_customer_steps_for_unit(context, row[2], fulfilment_id)
+    await toolkit_gift_on_delivery(context, fulfilment_id, row[1], row[2], row[3])   # 🎁 iMD 1 Year bonus
     await query.edit_message_text(f"✅ Order #{row[1]} cleared from Pending Orders. The delivery stays as it was.", reply_markup=back)
 
 
@@ -31215,6 +31216,7 @@ async def imd_manual_deliver(update: Update, context: ContextTypes.DEFAULT_TYPE)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     (context.application.bot_data.get("imd_valid_until") or {}).pop(str(fulfilment_id), None)  # used: not for a re-run
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
+    await toolkit_gift_on_delivery(context, fulfilment_id, order_id, user_id, item_id)   # 🎁 iMD 1 Year bonus
 
     await query.edit_message_text(
         (f"✅ iMD details sent to you to forward (🧾 admin order #{order_id})." if user_id == ADMIN_ORDER_USER_ID
@@ -31464,6 +31466,7 @@ async def _finish_imd_manual_delivery(context: ContextTypes.DEFAULT_TYPE, order_
         _kick_replacement_notify(context, order_id)
     context.application.bot_data.get("pending_registrations", {}).pop(order_id, None)
     _end_customer_steps_for_unit(context, user_id, fulfilment_id)
+    await toolkit_gift_on_delivery(context, fulfilment_id, order_id, user_id, item_id)   # 🎁 iMD 1 Year bonus
 
     await context.bot.send_message(
         chat_id=ADMIN_CHAT_ID,
@@ -32265,6 +32268,7 @@ async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str
                        + (f" as {MENU.get(result['item'], (result['item'],))[0]}" if result.get("item") not in (None, item_id) else "")
                        + "; send the customer a text with 📤 Send Credentials"), {}
     note = f"Order #{order_id} unit {fulfilment_id}"
+    buyer = _toolkit_buyer_id(order_id)   # 📊 the Toolkit's funnel ("bought") and a running free trial ends
     if item_id in TOOLKIT_CREDITS:
         path, payload = "/api/shop/account/credits", {"username": username, "credits": TOOLKIT_CREDITS[item_id], "note": note}
     elif item_id in TOOLKIT_PLANS:
@@ -32274,6 +32278,8 @@ async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str
         else:
             path, payload = "/api/shop/account", {"username": username, "password": str(info.get("password") or ""),
                                                   "email": info.get("email"), "tier": tier, "days": days, "note": note}
+        if buyer:
+            payload["buyer_id"] = buyer
     else:
         return False, "not a Medical Toolkit item", {}
     status, body = await _toolkit_post(path, payload)
@@ -32284,6 +32290,141 @@ async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str
     if status == 0:
         return False, detail, {}
     return False, f"the Medical Toolkit answered {status}" + (f": {detail}" if detail else ""), {}
+
+
+def _toolkit_buyer_id(order_id: int):
+    """The order's Telegram customer, or None (an order by the admin, a website customer)."""
+    try:
+        order = db_get_order(order_id)
+        uid = order[1] if order else None
+    except Exception:
+        return None
+    if not uid or uid == ADMIN_ORDER_USER_ID or is_web_user(uid):
+        return None
+    return int(uid)
+
+
+# ── 🎁 15 days of Medical Toolkit Basic with every iMD 1 Year (owner, 17 Dec 2026) ──
+# When a unit of TOOLKIT_GIFT_ITEMS is marked delivered (new or renewal; not a 🔁 registration again's carrier order),
+# it is queued once in toolkit_gift_outbox (one row per unit, so a retry or a second delivery never grants twice) and
+# the customer is told in the delivery's chat. toolkit_gift_job sends each queued unit to the Toolkit
+# (POST /api/shop/imd_gift, same key and address as the plans; the Toolkit applies each key once) and tries again
+# every TOOLKIT_GIFT_EVERY seconds while it can't be reached; the admin hears once after TOOLKIT_GIFT_ALERT_AFTER
+# tries. Nothing here can delay or fail the delivery. A Telegram customer is sent by their id; a website customer by
+# their account's email; an order by the admin has no customer and is skipped (logged).
+TOOLKIT_GIFT_ITEMS = {"imd_1y"}
+TOOLKIT_GIFT_DAYS = 15
+TOOLKIT_GIFT_EVERY = 120
+TOOLKIT_GIFT_ALERT_AFTER = 30
+TOOLKIT_GIFT_MESSAGE = (f"🎁 Bonus: 15 days of Medical Toolkit Basic free with your iMD subscription. Open {TOOLKIT_BOT} "
+                        "(or medicaltoolkit.app) to start.")
+
+
+def _tk_gift_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("CREATE TABLE IF NOT EXISTS toolkit_gift_outbox (fulfilment_id INTEGER PRIMARY KEY, order_id INTEGER, "
+                 "user_id INTEGER, telegram_id INTEGER, email TEXT, created_at TEXT, sent_at TEXT, status TEXT, "
+                 "tries INTEGER NOT NULL DEFAULT 0, error TEXT, alerted INTEGER NOT NULL DEFAULT 0)")
+    return conn
+
+
+def toolkit_gift_queue(fulfilment_id: int, order_id: int, user_id: int, item_id: str) -> bool:
+    """Queues the bonus of a delivered unit. True only the first time for that unit (then the customer is told)."""
+    if item_id not in TOOLKIT_GIFT_ITEMS:
+        return False
+    if user_id == ADMIN_ORDER_USER_ID or not user_id:
+        logger.info("🎁 order #%s unit %s: an order by the admin, no Toolkit bonus (no customer)", order_id, fulfilment_id)
+        return False
+    if db_replacement_for_order(order_id) is not None:
+        logger.info("🎁 order #%s unit %s: a registration again, no second Toolkit bonus", order_id, fulfilment_id)
+        return False
+    tg, email = None, None
+    if is_web_user(user_id):
+        acct = db_web_account(user_id=user_id) or {}
+        email = (acct.get("email") or "").strip() or None
+        if not email:
+            logger.warning("🎁 order #%s unit %s: website customer %s has no email; no Toolkit bonus", order_id,
+                           fulfilment_id, user_id)
+            return False
+    else:
+        tg = int(user_id)
+    conn = _tk_gift_db()
+    try:
+        cur = conn.execute("INSERT OR IGNORE INTO toolkit_gift_outbox (fulfilment_id, order_id, user_id, telegram_id, "
+                           "email, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                           (fulfilment_id, order_id, user_id, tg, email, datetime.utcnow().isoformat(timespec="seconds")))
+        conn.commit()
+        return cur.rowcount == 1
+    finally:
+        conn.close()
+
+
+async def toolkit_gift_on_delivery(context, fulfilment_id: int, order_id: int, user_id: int, item_id: str) -> None:
+    """Right after a delivery: queue the bonus, tell the customer once, and try sending it now. Never raises."""
+    try:
+        if not toolkit_gift_queue(fulfilment_id, order_id, user_id, item_id):
+            return
+    except Exception:
+        logger.exception("🎁 order #%s unit %s: the Toolkit bonus couldn't be queued", order_id, fulfilment_id)
+        return
+    try:
+        with web_event("message", order_id):   # 🌐 a website customer: in Messages
+            await context.bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE)
+    except Exception:
+        logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
+    try:
+        task = asyncio.ensure_future(toolkit_gift_push_once(context.bot))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    except Exception:
+        logger.exception("🎁 couldn't start sending the Toolkit bonus")
+
+
+_TK_GIFT_LOCK = asyncio.Lock()
+
+
+async def toolkit_gift_push_once(bot=None) -> int:
+    """Sends every queued bonus not yet taken by the Toolkit. Returns how many were taken."""
+    if not os.environ.get("MEDICAL_TOOLKIT_API_KEY", "").strip():
+        return 0
+    async with _TK_GIFT_LOCK:
+        conn = _tk_gift_db()
+        rows = conn.execute("SELECT fulfilment_id, order_id, telegram_id, email, tries, alerted FROM toolkit_gift_outbox "
+                            "WHERE sent_at IS NULL ORDER BY fulfilment_id").fetchall()
+        conn.close()
+        done = 0
+        for fid, order_id, tg, email, tries, alerted in rows:
+            payload = {"key": f"shop-unit-{fid}", "days": TOOLKIT_GIFT_DAYS, "order_id": order_id}
+            payload.update({"telegram_id": tg} if tg else {"email": email})
+            status, body = await _toolkit_post("/api/shop/imd_gift", payload, timeout=15)
+            conn = _tk_gift_db()
+            if status == 200:
+                conn.execute("UPDATE toolkit_gift_outbox SET sent_at = ?, status = ?, error = ? WHERE fulfilment_id = ?",
+                             (datetime.utcnow().isoformat(timespec="seconds"), str(body.get("status") or "")[:20],
+                              str(body.get("detail") or "")[:300] or None, fid))
+                done += 1
+                logger.info("🎁 order #%s unit %s: Toolkit bonus %s", order_id, fid, body.get("status"))
+            else:
+                error = str(body.get("detail") or f"answered {status}")[:300]
+                tries = (tries or 0) + 1
+                conn.execute("UPDATE toolkit_gift_outbox SET tries = ?, error = ? WHERE fulfilment_id = ?",
+                             (tries, error, fid))
+                logger.warning("🎁 order #%s unit %s: Toolkit bonus not sent yet (%s)", order_id, fid, error)
+                if tries >= TOOLKIT_GIFT_ALERT_AFTER and not alerted and bot is not None and ADMIN_CHAT_ID:
+                    conn.execute("UPDATE toolkit_gift_outbox SET alerted = 1 WHERE fulfilment_id = ?", (fid,))
+                    conn.commit()
+                    try:
+                        await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
+                            f"⚠️ Order #{order_id}: the 15 free days of Medical Toolkit Basic (iMD 1 Year bonus) "
+                            f"couldn't be given yet: {error}. Still trying by itself."))
+                    except Exception:
+                        logger.exception("🎁 couldn't tell the admin")
+            conn.commit()
+            conn.close()
+        return done
+
+
+async def toolkit_gift_job(context: ContextTypes.DEFAULT_TYPE):
+    await toolkit_gift_push_once(context.bot)
 
 
 _TOOLKIT_UNIT_LOCKS: dict = {}
@@ -34416,6 +34557,9 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
                     await step()
                 except Exception:
                     logger.exception("iMD order #%s: a message after the delivery failed", order_id)
+            if data.get("fulfilment_id") and customer_user_id is not None:   # 🎁 iMD 1 Year: Toolkit Basic bonus
+                await toolkit_gift_on_delivery(context, data["fulfilment_id"], order_id, customer_user_id,
+                                               data.get("item_id"))
             # This order may contain more items: run_imd_registration moves on to the next one once this run has
             # ended (a call from here would find this run still in progress).
             return ("advance", customer_user_id)
@@ -35174,6 +35318,8 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
         _kick_replacement_notify(context, order_id)   # 🔁 a registration again: the customer is told now
         for a in no_code:   # the pool was empty: delivered anyway, the admin sends the code (24 Nov 2026)
             await _tell_admin_addon_pool_empty(context, order_id, user_id, a)
+    if item_id in TOOLKIT_GIFT_ITEMS:   # 🎁 15 days of Medical Toolkit Basic (never fails the delivery)
+        await toolkit_gift_on_delivery(context, fulfilment_id, order_id, user_id, item_id)
     if on_delivered:
         await on_delivered(name, order_id, delivery_id)
 
@@ -38302,6 +38448,8 @@ def main():
         app.job_queue.run_repeating(replacement_notify_job, interval=60, first=50, name="replacement_notify")
         # Paid UpToDate orders go to @Utdreg_bot's 📥 Pending orders by themselves (18 Nov 2026).
         app.job_queue.run_repeating(automation_push_job, interval=60, first=45, name="automation_push")
+        # 🎁 iMD 1 Year bonus: queued 15 days of Medical Toolkit Basic go to the Toolkit (tried again while it's down)
+        app.job_queue.run_repeating(toolkit_gift_job, interval=TOOLKIT_GIFT_EVERY, first=75, name="toolkit_gift")
         # 🌐 web shop: emails what was captured for web customers (nothing to do until a web account exists)
         app.job_queue.run_repeating(web_email_job, interval=20, first=40, name="web_email")
         # 🌐 web chat: a website message the assistant hasn't answered in 90 s (nothing to do while WEB_CHAT_ENABLED is off)

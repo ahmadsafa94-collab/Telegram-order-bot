@@ -4245,7 +4245,7 @@ _TK_SERIES = ("new_users", "visits_bot", "visits_miniapp", "visits_website", "pe
               "people_website", "ai_cost_usd", "ai_calls", "ai_cost_customers", "ai_calls_customers",
               "ai_cost_admin", "ai_calls_admin")   # customers vs the admin's own AI use (owner, 14 Dec 2026)
 _TK_NOW = ("users_total", "premium_users", "active_7d", "active_30d", "stats_since")
-_TK_BREAKDOWNS = ("ai_who", "features", "channels", "top_bot", "top_miniapp", "top_website")
+_TK_BREAKDOWNS = ("tk_funnel", "ai_who", "features", "channels", "top_bot", "top_miniapp", "top_website")   # tk_funnel: 17 Dec 2026
 NEEDS_UPDATE = "this bot needs its update for date ranges"
 
 
