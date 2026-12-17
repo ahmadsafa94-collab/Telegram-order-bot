@@ -12064,13 +12064,28 @@ async def send_receipt_items_to_admin(context: ContextTypes.DEFAULT_TYPE, items:
                                          caption=caption, reply_markup=keyboard)
         return
 
-    media = []
-    for item in items:
-        if item["type"] == "pdf":
-            media.append(InputMediaDocument(media=item["file_id"]))
-        else:
-            media.append(InputMediaPhoto(media=item["file_id"]))
-    await context.bot.send_media_group(chat_id=ADMIN_CHAT_ID, media=media)
+    # Telegram can't mix PDFs and photos in one album (owner, 17 Dec 2026: order #924's photo + PDF never reached the
+    # admin), and an album holds at most 10: photos and PDFs go out as separate albums of up to 10 (one item alone is a
+    # plain photo/document). If sending them fails, the caption with the buttons still goes out, saying so.
+    sent_all = True
+    for kind in ("photo", "pdf"):
+        group = [i for i in items if (i["type"] == "pdf") == (kind == "pdf")]
+        for n in range(0, len(group), 10):
+            chunk = group[n:n + 10]
+            try:
+                if len(chunk) == 1:
+                    if kind == "pdf":
+                        await context.bot.send_document(chat_id=ADMIN_CHAT_ID, document=chunk[0]["file_id"])
+                    else:
+                        await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=chunk[0]["file_id"])
+                else:
+                    cls = InputMediaDocument if kind == "pdf" else InputMediaPhoto
+                    await context.bot.send_media_group(chat_id=ADMIN_CHAT_ID, media=[cls(media=i["file_id"]) for i in chunk])
+            except Exception:
+                sent_all = False
+                logger.exception("Couldn't send %d receipt %s(s) to the admin", len(chunk), kind)
+    if not sent_all:
+        caption = "⚠️ Some receipt files couldn't be shown here; open the order in the panel to see them.\n" + caption
     await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=caption, reply_markup=keyboard)
 
 
