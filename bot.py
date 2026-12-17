@@ -32312,7 +32312,7 @@ def _toolkit_buyer_id(order_id: int):
 # every TOOLKIT_GIFT_EVERY seconds while it can't be reached; the admin hears once after TOOLKIT_GIFT_ALERT_AFTER
 # tries. Nothing here can delay or fail the delivery. A Telegram customer is sent by their id; a website customer by
 # their account's email; an order by the admin has no customer and is skipped (logged).
-TOOLKIT_GIFT_ITEMS = {"imd_1y"}
+TOOLKIT_GIFT_ITEMS = {"imd_1y", "imd_2y"}   # iMD 2 Years too (owner, 17 Dec 2026)
 TOOLKIT_GIFT_DAYS = 15
 TOOLKIT_GIFT_EVERY = 120
 TOOLKIT_GIFT_ALERT_AFTER = 30
