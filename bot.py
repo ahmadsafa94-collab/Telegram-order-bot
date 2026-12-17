@@ -25516,6 +25516,30 @@ ONEOFF_RENEWAL_ROWS = [(650, "alshehry1399", "R96")]
 ONEOFF_UNI_FIXES = [("yaminivaishnav_2521", {"username_prefix": "yaminivaishnav@", "row": 2521, "old": "buap", "uni": "uic"})]
 
 
+# Receipts whose admin notice failed (owner, 17 Dec 2026: order #924's photo + PDF went out as one album, which Telegram
+# refuses): sent again once, while the order still waits for the admin. The bot keeps only the receipt's photo.
+ONEOFF_RECEIPT_RESENDS = [924]
+
+
+async def _resend_failed_receipts(context: ContextTypes.DEFAULT_TYPE):
+    for order_id in ONEOFF_RECEIPT_RESENDS:
+        key = f"oneoff_receipt_resend:{order_id}"
+        if db_get_meta(key):
+            continue
+        db_set_meta(key, datetime.utcnow().isoformat(timespec="seconds"))
+        order = db_get_order(order_id)
+        if not order or order[5] != "awaiting_confirmation":
+            logger.info("Receipt resend: order #%s is %s now; nothing sent", order_id, order[5] if order else "gone")
+            continue
+        payment_method, payer_name, photo = db_get_payment_record(order_id)
+        await notify_admin_receipt(
+            context, order, [{"type": "photo", "file_id": photo}] if photo else [], payer_name=payer_name,
+            payment_method=payment_method,
+            warning="🔁 Sent again: this receipt's first notice failed. The bot keeps only the photo; the customer's "
+                    "PDF can't be shown here (ask for the receipt again if you need it).")
+        logger.info("Receipt resend: order #%s sent to the admin again", order_id)
+
+
 def _queue_oneoff_renewal_row(order_id: int, username: str, number: str) -> bool:
     """The delivered row of that order goes right under the old subscription's row, as a paid renewal does now."""
     conn = sqlite3.connect(DB_PATH)
@@ -25539,6 +25563,10 @@ async def sheet_outbox_job(context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=text)
         except Exception:
             logger.exception("Delivered sheet: couldn't tell the admin")
+    try:
+        await _resend_failed_receipts(context)
+    except Exception:
+        logger.exception("Receipt resend failed")
     if dsheet.configured():
         for key, fix in ONEOFF_UNI_FIXES:
             if not db_get_meta(f"oneoff_uni:{key}"):
