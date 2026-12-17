@@ -6017,6 +6017,21 @@ tg.MainButton.onClick(submitOrder);
 // Earlier ads (kept in LOGOS to bring back): @Medicaltoolkit_bot (LOGOS.adMedicToolkit, link
 // https://t.me/Medicaltoolkit_bot) and UWorld Qbanks in iMD (LOGOS.uworld, goToCategory 'imd').
 const ADS = [
+  // December gift (owner, 17 Dec 2026): 15 days of Medical Toolkit Basic with iMD 1 Year, Boardvitals, ACP MKSAP or
+  // Amboss ordered until the end of 31 December (UTC+3; the bot's TOOLKIT_GIFT_OFFER_ENDS). The first slide, in the
+  // Toolkit's look; gone by itself at its end. Not for coworkers (customer offers only). Tapping opens iMD.
+  ...(!IS_COWORKER && Date.now() < Date.parse('2026-12-31T21:00:00Z') ? [{
+    promo: true,
+    toolkit: true,
+    kicker: '🎁 December gift',
+    title: '15 days of Medical Toolkit free',
+    desc: 'With iMD 1 Year, Boardvitals, ACP MKSAP or Amboss · until 31 December',
+    chips: [],
+    price: '<b>Free</b> with your order',
+    cta: 'Order now ›',
+    goToCategory: 'imd',
+    goToItem: 'imd_1y'
+  }] : []),
   // iMD Black Friday (B3, owner 25 Nov 2026) — the FIRST slide (owner, 25 Nov 2026): only while the bot's promo runs (PROMO_DATA: from the server's
   // promo data, never for coworkers (!IS_COWORKER), gone by itself at its end time); tapping opens iMD 1 Year.
   ...(!IS_COWORKER && PROMO_DATA && PROMO_PRICES.imd_1y != null ? [{

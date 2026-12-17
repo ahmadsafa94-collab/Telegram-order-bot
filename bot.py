@@ -32305,7 +32305,7 @@ def _toolkit_buyer_id(order_id: int):
 
 
 # ── 🎁 15 days of Medical Toolkit Basic with every iMD 1 Year (owner, 17 Dec 2026) ──
-# When a unit of TOOLKIT_GIFT_ITEMS is marked delivered (new or renewal; not a 🔁 registration again's carrier order),
+# When a unit of TOOLKIT_GIFT_ITEMS (or, for orders placed in the December offer, TOOLKIT_GIFT_OFFER_ITEMS) is marked delivered (new or renewal; not a 🔁 registration again's carrier order),
 # it is queued once in toolkit_gift_outbox (one row per unit, so a retry or a second delivery never grants twice) and
 # the customer is told in the delivery's chat. toolkit_gift_job sends each queued unit to the Toolkit
 # (POST /api/shop/imd_gift, same key and address as the plans; the Toolkit applies each key once) and tries again
@@ -32313,10 +32313,16 @@ def _toolkit_buyer_id(order_id: int):
 # tries. Nothing here can delay or fail the delivery. A Telegram customer is sent by their id; a website customer by
 # their account's email; an order by the admin has no customer and is skipped (logged).
 TOOLKIT_GIFT_ITEMS = {"imd_1y", "imd_2y"}   # iMD 2 Years too (owner, 17 Dec 2026)
+# December offer (owner, 17 Dec 2026): Boardvitals, ACP MKSAP and Amboss get the same 15 days, for orders placed from
+# 17 Dec until the end of 31 December (the owner's time, UTC+3; stored in UTC like orders.created_at). Delivered
+# later, an order placed in the window still gets it. The Mini App/website banner shows it until the same end.
+TOOLKIT_GIFT_OFFER_ITEMS = {"boardvitals", "mksap_20", "amboss_premium_1y", "amboss_library"}
+TOOLKIT_GIFT_OFFER_START = "2026-12-16T21:00:00"
+TOOLKIT_GIFT_OFFER_ENDS = "2026-12-31T21:00:00"
 TOOLKIT_GIFT_DAYS = 15
 TOOLKIT_GIFT_EVERY = 120
 TOOLKIT_GIFT_ALERT_AFTER = 30
-TOOLKIT_GIFT_MESSAGE = (f"🎁 Bonus: 15 days of Medical Toolkit Basic free with your iMD subscription. Open {TOOLKIT_BOT} "
+TOOLKIT_GIFT_MESSAGE = (f"🎁 Bonus: 15 days of Medical Toolkit Basic free with your subscription. Open {TOOLKIT_BOT} "
                         "(or medicaltoolkit.app) to start.")
 
 
@@ -32328,9 +32334,29 @@ def _tk_gift_db():
     return conn
 
 
+def toolkit_gift_item(item_id: str, order_created_at) -> bool:
+    """Does a unit of this item, in an order placed at order_created_at (UTC ISO text), come with the bonus?"""
+    if item_id in TOOLKIT_GIFT_ITEMS:
+        return True
+    if item_id in TOOLKIT_GIFT_OFFER_ITEMS:
+        placed = str(order_created_at or "")
+        return bool(placed) and TOOLKIT_GIFT_OFFER_START <= placed < TOOLKIT_GIFT_OFFER_ENDS
+    return False
+
+
+def _order_created_at(order_id: int):
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT created_at FROM orders WHERE id = ?", (order_id,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
 def toolkit_gift_queue(fulfilment_id: int, order_id: int, user_id: int, item_id: str) -> bool:
     """Queues the bonus of a delivered unit. True only the first time for that unit (then the customer is told)."""
-    if item_id not in TOOLKIT_GIFT_ITEMS:
+    if item_id not in TOOLKIT_GIFT_ITEMS and not (item_id in TOOLKIT_GIFT_OFFER_ITEMS
+                                                  and toolkit_gift_item(item_id, _order_created_at(order_id))):
         return False
     if user_id == ADMIN_ORDER_USER_ID or not user_id:
         logger.info("🎁 order #%s unit %s: an order by the admin, no Toolkit bonus (no customer)", order_id, fulfilment_id)
@@ -32423,7 +32449,7 @@ async def toolkit_gift_push_once(bot=None) -> int:
                     conn.commit()
                     try:
                         await bot.send_message(chat_id=ADMIN_CHAT_ID, text=(
-                            f"⚠️ Order #{order_id}: the 15 free days of Medical Toolkit Basic (iMD 1 Year bonus) "
+                            f"⚠️ Order #{order_id}: the 15 free days of Medical Toolkit Basic (subscription bonus) "
                             f"couldn't be given yet: {error}. Still trying by itself."))
                     except Exception:
                         logger.exception("🎁 couldn't tell the admin")
@@ -35327,7 +35353,7 @@ async def _deliver_credentials(context, fulfilment_id: int, credentials_text: st
         _kick_replacement_notify(context, order_id)   # 🔁 a registration again: the customer is told now
         for a in no_code:   # the pool was empty: delivered anyway, the admin sends the code (24 Nov 2026)
             await _tell_admin_addon_pool_empty(context, order_id, user_id, a)
-    if item_id in TOOLKIT_GIFT_ITEMS:   # 🎁 15 days of Medical Toolkit Basic (never fails the delivery)
+    if item_id in TOOLKIT_GIFT_ITEMS or item_id in TOOLKIT_GIFT_OFFER_ITEMS:   # 🎁 15 days of Toolkit Basic (never fails the delivery)
         await toolkit_gift_on_delivery(context, fulfilment_id, order_id, user_id, item_id)
     if on_delivered:
         await on_delivered(name, order_id, delivery_id)
