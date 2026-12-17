@@ -32368,15 +32368,24 @@ async def toolkit_gift_on_delivery(context, fulfilment_id: int, order_id: int, u
         logger.exception("🎁 order #%s unit %s: the Toolkit bonus couldn't be queued", order_id, fulfilment_id)
         return
     try:
-        with web_event("message", order_id):   # 🌐 a website customer: in Messages
-            await context.bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE)
-    except Exception:
-        logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
-    try:
-        task = asyncio.ensure_future(toolkit_gift_push_once(context.bot))
-        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        # in the background: a slow or failing Telegram never holds up the delivery that called this
+        task = asyncio.ensure_future(_toolkit_gift_tell_and_push(context.bot, order_id, user_id))
+        _TK_GIFT_TASKS.add(task)
+        task.add_done_callback(lambda t: (_TK_GIFT_TASKS.discard(t), t.cancelled() or t.exception()))
     except Exception:
         logger.exception("🎁 couldn't start sending the Toolkit bonus")
+
+
+_TK_GIFT_TASKS: set = set()   # strong references: asyncio keeps only weak ones to running tasks
+
+
+async def _toolkit_gift_tell_and_push(bot, order_id: int, user_id: int) -> None:
+    try:
+        with web_event("message", order_id):   # 🌐 a website customer: in Messages
+            await bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE)
+    except Exception:
+        logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
+    await toolkit_gift_push_once(bot)
 
 
 _TK_GIFT_LOCK = asyncio.Lock()
