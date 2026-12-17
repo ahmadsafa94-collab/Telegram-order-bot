@@ -3064,6 +3064,15 @@ def db_init():
         )
         """
     )
+    # A photo/PDF handed over (unexpected_file) keeps this bot's file_id, so the support chatbot can submit it as the
+    # receipt of an order it is taking in its chat without asking the customer to send it again there
+    # (/api/submit_receipt {"assist_event": id}; owner, 17 Dec 2026). used_order_id: the order it went on (once).
+    for column, coltype in [("file_id", "TEXT"), ("file_type", "TEXT"), ("file_unique_id", "TEXT"),
+                            ("used_order_id", "INTEGER")]:
+        try:
+            conn.execute(f"ALTER TABLE assist_events ADD COLUMN {column} {coltype}")
+        except sqlite3.OperationalError:
+            pass  # column already exists
 
     # Owner's cost per account of each product (daily sales Excel).
     conn.execute(
@@ -15661,12 +15670,15 @@ def db_customer_chat(user_id: int, limit: int = 40, before: int = None, with_ids
 ASSIST_EVENT_RETENTION_DAYS = 7
 
 
-def db_add_assist_event(user_id: int, kind: str, body: str, waiting_for: str = None):
+def db_add_assist_event(user_id: int, kind: str, body: str, waiting_for: str = None, file: tuple = None):
+    """file: (type "photo"|"pdf", file_id, file_unique_id) of a photo/PDF handed over (17 Dec 2026)."""
     body = _mask_secrets((body or "").strip())[:CHAT_LOG_MAX_BODY]
+    file_type, file_id, file_unique_id = file or (None, None, None)
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
-        "INSERT INTO assist_events (user_id, kind, body, waiting_for, created_at) VALUES (?, ?, ?, ?, ?)",
-        (user_id, kind, body, waiting_for, datetime.utcnow().isoformat()),
+        "INSERT INTO assist_events (user_id, kind, body, waiting_for, created_at, file_type, file_id, file_unique_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, kind, body, waiting_for, datetime.utcnow().isoformat(), file_type, file_id, file_unique_id),
     )
     cutoff = (datetime.utcnow() - timedelta(days=ASSIST_EVENT_RETENTION_DAYS)).isoformat()
     conn.execute("DELETE FROM assist_events WHERE created_at < ?", (cutoff,))
@@ -15674,14 +15686,79 @@ def db_add_assist_event(user_id: int, kind: str, body: str, waiting_for: str = N
     conn.close()
 
 
-def db_assist_events(after_id: int, limit: int = 50):
+def db_assist_events(after_id: int, limit: int = 50, with_file: bool = False):
+    """(id, user_id, kind, body, waiting_for, created_at[, file_type]) after after_id, oldest first."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(
-        "SELECT id, user_id, kind, body, waiting_for, created_at FROM assist_events WHERE id > ? ORDER BY id LIMIT ?",
+        "SELECT id, user_id, kind, body, waiting_for, created_at" + (", file_type" if with_file else "")
+        + " FROM assist_events WHERE id > ? ORDER BY id LIMIT ?",
         (after_id, limit),
     ).fetchall()
     conn.close()
     return rows
+
+
+def db_assist_files(event_ids: list, user_id: int) -> dict:
+    """{event id: (file_type, file_id, file_unique_id, used_order_id)} of this customer's handed-over photos/PDFs."""
+    if not event_ids:
+        return {}
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute(
+        f"SELECT id, file_type, file_id, file_unique_id, used_order_id FROM assist_events WHERE id IN "
+        f"({','.join('?' for _ in event_ids)}) AND user_id = ? AND file_id IS NOT NULL",
+        (*event_ids, user_id),
+    ).fetchall()
+    conn.close()
+    return {r[0]: r[1:] for r in rows}
+
+
+def db_claim_assist_files(event_ids: list, user_id: int, order_id: int) -> bool:
+    """Puts these handed-over files on order_id, all or none, only if none is on an order yet (one receipt, one
+    order: a retry or two submissions at once can't use them twice)."""
+    if not event_ids:
+        return True
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.execute(
+            f"UPDATE assist_events SET used_order_id = ? WHERE id IN ({','.join('?' for _ in event_ids)}) "
+            "AND user_id = ? AND file_id IS NOT NULL AND used_order_id IS NULL",
+            (order_id, *event_ids, user_id),
+        )
+        if cur.rowcount != len(set(event_ids)):
+            conn.rollback()
+            return False
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def db_release_assist_files(event_ids: list, order_id: int):
+    """Undoes db_claim_assist_files when the submission didn't go through."""
+    if not event_ids:
+        return
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute(
+        f"UPDATE assist_events SET used_order_id = NULL WHERE id IN ({','.join('?' for _ in event_ids)}) "
+        "AND used_order_id = ?",
+        (*event_ids, order_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def db_receipt_file_order(file_key: str, exclude_order_id: int):
+    """Another order (not a cancelled one) that this receipt file already went on, or None."""
+    if not file_key:
+        return None
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute(
+        "SELECT MIN(order_id) FROM receipt_files WHERE file_key = ? AND order_id != ? "
+        "AND order_id NOT IN (SELECT id FROM orders WHERE status = 'cancelled')",
+        (file_key, exclude_order_id),
+    ).fetchone()
+    conn.close()
+    return row[0] if row else None
 
 
 def db_latest_assist_event_id() -> int:
@@ -15716,12 +15793,16 @@ async def _hand_to_assistant(update: Update, kind: str, waiting_for: str = None)
         return
     m = update.message
     body = (m.text or "") if m else ""
+    file = None
     if m and m.photo:
         body = f"[photo] {m.caption or ''}"
+        file = ("photo", m.photo[-1].file_id, getattr(m.photo[-1], "file_unique_id", None))
     elif m and m.document:
         body = f"[file: {m.document.file_name or 'document'}] {m.caption or ''}"
+        if m.document.mime_type == "application/pdf":
+            file = ("pdf", m.document.file_id, getattr(m.document, "file_unique_id", None))
     try:
-        db_add_assist_event(user.id, kind, body, waiting_for)
+        db_add_assist_event(user.id, kind, body, waiting_for, file)
         logger.info("assist: passed a %s message from user %s to the support chatbot", kind, user.id)
     except Exception:
         logger.exception("assist: couldn't record a %s message from user %s", kind, user.id)
@@ -22042,12 +22123,13 @@ async def http_assist_events(request):
     try:
         after = request.query.get("after")
         limit = min(max(int(request.query.get("limit", "50")), 1), 200)
-        rows = db_assist_events(int(after), limit) if after not in (None, "") else []
+        rows = db_assist_events(int(after), limit, with_file=True) if after not in (None, "") else []
     except ValueError:
         return web.json_response({"error": "after and limit must be numbers"}, status=400)
+    # "file": "photo"|"pdf" when the event holds one the chatbot can submit as a receipt by its event id (17 Dec 2026)
     events = [
-        {"id": i, "user_id": u, "kind": k, "text": b, "waiting_for": w, "at": at}
-        for i, u, k, b, w, at in rows
+        {"id": i, "user_id": u, "kind": k, "text": b, "waiting_for": w, "at": at, **({"file": f} if f else {})}
+        for i, u, k, b, w, at, f in rows
     ]
     latest = events[-1]["id"] if events else (int(after) if after not in (None, "") else db_latest_assist_event_id())
     return web.json_response({"events": events, "latest_id": latest})
@@ -22179,7 +22261,10 @@ async def http_submit_receipt(request):
 
     JSON body: {user_id, order_id, payer_name, receipts: [{type: "photo"|"pdf", data: base64}]}.
     The receipts are posted in the customer's chat with this bot (which is
-    also how this bot gets its own file_ids for them)."""
+    also how this bot gets its own file_ids for them).
+    A receipt may instead be {assist_event: id} (17 Dec 2026): a photo/PDF the customer sent HERE that was handed to
+    the chatbot (unexpected_file). It's used by its file_id as it is (nothing re-posted), once: refused (409) when
+    it's already on an order, or when the same file went on another order through this bot's own receipt flow."""
     import base64 as _b64
     import io
     from aiohttp import web
@@ -22194,6 +22279,7 @@ async def http_submit_receipt(request):
         order_id = int(body["order_id"])
         payer_name = " ".join(str(body.get("payer_name") or "").split())
         receipts = [
+            {"assist_event": int(r["assist_event"])} if r.get("assist_event") is not None else
             {"type": r.get("type"), "data": _b64.b64decode(r.get("data") or "", validate=True)}
             for r in (body.get("receipts") or [])
         ]
@@ -22203,7 +22289,8 @@ async def http_submit_receipt(request):
         return web.json_response({"error": "the payer's full name is required"}, status=400)
     if not 1 <= len(receipts) <= RECEIPT_MAX_FILES:
         return web.json_response({"error": f"send between 1 and {RECEIPT_MAX_FILES} receipts"}, status=400)
-    if any(r["type"] not in ("photo", "pdf") or not r["data"] or len(r["data"]) > RECEIPT_MAX_BYTES for r in receipts):
+    if any("assist_event" not in r and (r["type"] not in ("photo", "pdf") or not r["data"]
+                                        or len(r["data"]) > RECEIPT_MAX_BYTES) for r in receipts):
         return web.json_response({"error": "each receipt must be a photo or PDF up to 10 MB"}, status=400)
 
     order = db_get_order(order_id)
@@ -22221,6 +22308,22 @@ async def http_submit_receipt(request):
             status=409,
         )
 
+    # Receipts the customer sent here and the chatbot passes back by their event id (17 Dec 2026).
+    event_ids = [r["assist_event"] for r in receipts if "assist_event" in r]
+    if len(set(event_ids)) != len(event_ids):
+        return web.json_response({"error": "the same receipt was given twice"}, status=400)
+    shop_files = db_assist_files(event_ids, user_id)
+    if len(shop_files) != len(event_ids):
+        return web.json_response({"error": "that receipt isn't one this customer sent in the shop bot"}, status=404)
+    for event_id in event_ids:
+        file_type, file_id, file_unique_id, used_on = shop_files[event_id]
+        used_on = used_on or db_receipt_file_order(file_unique_id, order_id)
+        if used_on:
+            # Already on an order (this one or another, e.g. through I've Paid here): never submitted twice.
+            return web.json_response({"error": f"that receipt was already sent for order #{used_on}",
+                                      "used_on": used_on}, status=409)
+    if not db_claim_assist_files(event_ids, user_id, order_id):
+        return web.json_response({"error": "that receipt was just sent for an order"}, status=409)
     application = request.app["application"]
     bot = application.bot
     items = []
@@ -22230,6 +22333,17 @@ async def http_submit_receipt(request):
             f"(payer: {payer_name}). We're verifying it now."
             if index == 0 else None
         )
+        if "assist_event" in receipt:
+            # Already in this chat: used as it is; the customer is told in a text instead of a re-posted copy.
+            file_type, file_id, file_unique_id, _ = shop_files[receipt["assist_event"]]
+            items.append({"type": file_type, "file_id": file_id,
+                          "keys": [file_unique_id] if isinstance(file_unique_id, str) and file_unique_id else []})
+            if caption:
+                try:
+                    await bot.send_message(chat_id=user_id, text=caption)
+                except Exception:
+                    logger.warning("submit_receipt: couldn't tell user %s about order #%s", user_id, order_id)
+            continue
         sent = None
         for chat_id in (user_id, ADMIN_CHAT_ID):  # customer's chat first; admin chat if that fails
             if not chat_id:
@@ -22254,6 +22368,7 @@ async def http_submit_receipt(request):
             except Exception:
                 logger.exception("submit_receipt: couldn't post receipt for order #%s to chat %s", order_id, chat_id)
         if sent is None:
+            db_release_assist_files(event_ids, order_id)
             return web.json_response({"error": "couldn't upload the receipt to Telegram"}, status=502)
 
     # Drop any half-finished receipt upload for this order in the
@@ -22271,6 +22386,7 @@ async def http_submit_receipt(request):
 
     if not _record_receipt_submission(order_id, items, payer_name):
         # Confirmed while the receipt was uploading (the check above ran before the uploads).
+        db_release_assist_files(event_ids, order_id)
         now = db_get_order(order_id)
         now_status = now[5] if now else status
         return web.json_response(
