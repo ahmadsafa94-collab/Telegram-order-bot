@@ -2766,15 +2766,22 @@ async def api_shop_tickets(request, sess):
         for k in ("message", "answer", "resolution", "resolution_message"):
             if isinstance(t, dict) and isinstance(t.get(k), str):
                 t[k] = S._mask_secrets(t[k])
+        for e in (t.get("thread") or []) if isinstance(t, dict) else []:
+            if isinstance(e, dict) and isinstance(e.get("text"), str):
+                e["text"] = S._mask_secrets(e["text"])
     return _j({"ok": True, "tickets": tickets, "open": S.db_unresolved_ticket_count(), "can": _can()})
 
 
 @route("shop/ticket/photo", "GET")
 async def api_shop_ticket_photo(request, sess):
     ticket = S.db_get_ticket(_q_id(request))
-    if not ticket or not ticket[8]:
+    file_id = ticket[8] if ticket else None
+    if ticket and request.query.get("photo"):   # a screenshot sent with the customer's ✍️ Reply (owner, 18 Dec 2026)
+        pid = request.query.get("photo")
+        file_id = S.db_ticket_photo_file(ticket[0], int(pid)) if pid.isdigit() and len(pid) < 12 else None
+    if not file_id:
         raise PanelError(404, "No screenshot.", "not_found")
-    return await _tg_image(request, ticket[8])
+    return await _tg_image(request, file_id)
 
 
 @route("shop/messages", "GET")

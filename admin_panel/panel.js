@@ -1473,11 +1473,23 @@
         h("pre", { class: "itext", text: t.message || "(no message)" }),
         t.self_help ? h("details", null, [h("summary", { text: "Self-help shown" }), h("pre", { class: "itext", text: t.self_help })]) : null,
         t.resolved ? h("div", { class: "msg ok" }, [h("b", { text: "Answer (" + t.resolved_date + "): " }), t.answer]) : null,
-        t.photo ? h("div", { class: "row" }, [picButton("Show screenshot", "shop/ticket/photo?id=" + t.id, pic)]) : null, pic, acts]);
+        t.photo ? h("div", { class: "row" }, [picButton("Show screenshot", "shop/ticket/photo?id=" + t.id, pic)]) : null, pic,
+        ticketThread(t), acts]);
       ticketActions(t, acts, box);
       list.appendChild(card);
     });
     focusCard("ticket-" + w.focus);
+  }
+  // 💬 our questions and 📝 the customer's replies, each reply with its screenshot (owner, 18 Dec 2026)
+  function ticketThread(t) {
+    if (!t.thread || !t.thread.length) return null;
+    return h("div", { class: "stack" }, t.thread.map(function (e) {
+      var us = e.who === "us", pic = h("div");
+      return h("div", { class: "msg " + (us ? "info" : "ok") }, [
+        h("b", { text: (us ? "💬 We asked" : "📝 Customer replied") + " (" + e.at + "): " }), e.text || (us ? "" : "(a screenshot)"),
+        e.photo_id ? h("div", { class: "row" }, [picButton("Show their screenshot", "shop/ticket/photo?id=" + t.id + "&photo=" + e.photo_id, pic)]) : null,
+        pic]);
+    }));
   }
   function ticketActions(t, acts, box) {   // ✅ resolve / ✏️ correct the answer (phase 1c, S2)
     if (!st.can || !st.can.tickets) return;

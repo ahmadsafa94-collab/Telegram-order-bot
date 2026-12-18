@@ -2801,6 +2801,11 @@ def db_init():
         )
         """
     )
+    # Screenshots a customer sends with a ✍️ Reply to "Ask for more details" (owner, 18 Dec 2026), in order;
+    # the ticket card shows each under its reply.
+    conn.execute("CREATE TABLE IF NOT EXISTS ticket_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                 "ticket_id INTEGER NOT NULL, file_id TEXT NOT NULL, created_at TEXT NOT NULL)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ticket_photos_ticket ON ticket_photos (ticket_id)")
     # Added later so an edited answer can update the customer's original
     # resolution message in place instead of only sending a follow-up.
     try:
@@ -5643,6 +5648,65 @@ def db_set_ticket_message(ticket_id: int, message: str = None, photo_file_id: st
         conn.execute("UPDATE tickets SET photo_file_id = ? WHERE id = ?", (photo_file_id, ticket_id))
     conn.commit()
     conn.close()
+
+
+def db_add_ticket_photo(ticket_id: int, file_id: str) -> int:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.execute("INSERT INTO ticket_photos (ticket_id, file_id, created_at) VALUES (?, ?, ?)",
+                           (ticket_id, file_id, datetime.utcnow().isoformat()))
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def db_ticket_photo_ids(ticket_id: int) -> list:
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return [r[0] for r in conn.execute("SELECT id FROM ticket_photos WHERE ticket_id = ? ORDER BY id", (ticket_id,))]
+    finally:
+        conn.close()
+
+
+def db_ticket_photo_file(ticket_id: int, photo_id: int):
+    """The Telegram file id of one reply screenshot of that ticket, or None."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute("SELECT file_id FROM ticket_photos WHERE id = ? AND ticket_id = ?",
+                           (photo_id, ticket_id)).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
+_TICKET_THREAD_SPLIT = re.compile(r"\n\n(?=💬 We asked \(|📝 Customer added \()")
+_TICKET_THREAD_ENTRY = re.compile(r"^(💬 We asked|📝 Customer added) \(([^)]*?)(?: UTC)?\): ?(.*)$", re.S)
+
+
+def ticket_thread(message: str, photo_ids: list = ()) -> tuple:
+    """(the customer's first message, [{who: "us"|"customer", at, text, photo_id}]) from a ticket's message, where
+    "💬 We asked" and "📝 Customer added" lines are appended (owner, 18 Dec 2026). A customer's reply with a
+    screenshot takes the ticket's reply screenshots (ticket_photos) in order."""
+    parts = _TICKET_THREAD_SPLIT.split(str(message or ""))
+    first, thread, photos = parts[0], [], list(photo_ids or ())
+    for part in parts[1:]:
+        m = _TICKET_THREAD_ENTRY.match(part)
+        if not m:
+            first += "\n\n" + part
+            continue
+        who = "us" if m.group(1).startswith("💬") else "customer"
+        text, photo_id = m.group(3).strip(), None
+        if who == "customer":
+            shot = False
+            if text.endswith("[+ screenshot]"):
+                text, shot = text[:-len("[+ screenshot]")].rstrip(), True
+            elif text == "(a screenshot)":
+                text, shot = "", True
+            if shot and photos:
+                photo_id = photos.pop(0)
+        thread.append({"who": who, "at": m.group(2), "text": text, "photo_id": photo_id})
+    return first, thread
 
 
 def db_get_ticket(ticket_id: int):
@@ -26323,12 +26387,17 @@ def db_admin_tickets(status: str, limit: int = 100) -> list:
         "status, resolution_message, created_at, resolved_at FROM tickets WHERE status = ? "
         "ORDER BY id DESC LIMIT ?", (status, limit)).fetchall()
     conn.close()
-    return [{
+    out = []
+    for r in rows:
+        first, thread = ticket_thread(r[6] or "", db_ticket_photo_ids(r[0]))
+        out.append({
         "id": r[0], "user_id": r[1], "customer": _who(r[1], r[2]), "category": r[3] or "", "sub": r[4] or "",
-        "self_help": (r[5] or "")[:1500], "message": (r[6] or "")[:3000], "photo": bool(r[7]),
+        "self_help": (r[5] or "")[:1500], "message": first[:3000], "photo": bool(r[7]),
+        "thread": [dict(e, text=e["text"][:2000]) for e in thread][-30:],
         "resolved": r[8] == "resolved", "answer": (r[9] or "")[:3000],
         "date": (r[10] or "")[:16].replace("T", " "), "resolved_date": (r[11] or "")[:16].replace("T", " "),
-    } for r in rows]
+        })
+    return out
 
 
 def db_admin_book_requests() -> list:
@@ -26375,10 +26444,16 @@ async def http_admin_ticket_photo(request):
         ticket = db_get_ticket(int(request.query.get("id", "")))
     except ValueError:
         ticket = None
-    if not ticket or not ticket[8]:
+    file_id = ticket[8] if ticket else None
+    if ticket and request.query.get("photo"):   # a screenshot sent with a ✍️ Reply
+        try:
+            file_id = db_ticket_photo_file(ticket[0], int(request.query.get("photo")))
+        except ValueError:
+            file_id = None
+    if not file_id:
         return web.Response(status=404, headers=_imd_search_cors_headers())
     try:
-        tg_file = await request.app["application"].bot.get_file(ticket[8])
+        tg_file = await request.app["application"].bot.get_file(file_id)
         data = bytes(await tg_file.download_as_bytearray())
     except Exception:
         logger.exception("Couldn't fetch the screenshot of ticket %s", ticket[0])
@@ -28299,8 +28374,10 @@ async def ticket_more_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     when = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
     added = f"📝 Customer added ({when} UTC): " + (text or "(a screenshot)") + (" [+ screenshot]" if photo_file_id and text else "")
     db_set_ticket_message(ticket_id, message=((ticket[7] + "\n\n") if ticket[7] else "") + added)
-    if photo_file_id and not ticket[8]:
-        db_set_ticket_message(ticket_id, photo_file_id=photo_file_id)
+    if photo_file_id:
+        db_add_ticket_photo(ticket_id, photo_file_id)   # shown under this reply in the ticket card
+        if not ticket[8]:
+            db_set_ticket_message(ticket_id, photo_file_id=photo_file_id)
     await update.message.reply_text(f"✅ Sent to ticket #{ticket_id}. We'll get back to you as soon as possible.")
     if ADMIN_CHAT_ID:
         head = f"📝 Ticket #{ticket_id} — {_who(ticket[1], ticket[2])} sent more details:\n\n" + (text or "(a screenshot)")
