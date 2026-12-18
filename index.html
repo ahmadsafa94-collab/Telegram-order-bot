@@ -562,6 +562,12 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 #tabsMore{grid-template-columns:1fr 1fr;padding-top:8px}
 #tabs .tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px 6px 10px;font-size:13px;line-height:1.1}
 #tabs .tab-logo{height:34px;vertical-align:0}
+#tabs .tab.tk-tile .tab-logo{width:34px;border-radius:9px}   /* Medical Toolkit's square picture, Mini App tile (18 Dec 2026) */
+#tabs .tab.tk-tile{position:relative;overflow:visible}
+#tabs .tab.tk-tile .tk-new,#tabs .tab.tk-tile .tk-trial{position:absolute;top:-7px;font-size:9.5px;font-weight:800;line-height:1;
+  letter-spacing:.03em;color:#fff;padding:4px 7px;border-radius:99px;box-shadow:0 2px 6px rgba(0,0,0,.18);white-space:nowrap}
+#tabs .tab.tk-tile .tk-new{left:-4px;background:#dc2626;text-transform:uppercase;transform:rotate(-8deg)}
+#tabs .tab.tk-tile .tk-trial{right:-4px;background:linear-gradient(135deg,#f3d88e,#E8C46A 55%,#ddb04f);color:#2a1e00;transform:rotate(6deg)}
 #tabsMore .tab{display:flex;align-items:center;justify-content:center;gap:6px;padding:11px 8px;font-size:13px}
 /* Medical Toolkit (owner, 8 Dec 2026): one wide tab above all the others */
 #tabsTop{padding-bottom:0}
@@ -830,6 +836,24 @@ html:not(.web) .wh-dev-pane{margin-top:12px}
 html:not(.web) a.btn.wh-dl{display:flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box;width:100%;text-align:center}
 html:not(.web) .wh-dl2{display:block;margin-top:10px}
 html:not(.web) .wh-tip{margin:14px 2px 0;padding:10px 12px;border-radius:12px;background:var(--m-em-soft);font-size:14px;line-height:1.5}
+
+/* ══ The website's colours in the Mini App (owner, 18 Dec 2026): its emerald for accents and gold for the main
+   buttons; in Telegram's light theme a light green background (lighter than the website's), warm white cards and the
+   website's ink. The website itself (html.web) keeps web_theme.css. ══ */
+html:not(.web){--acc:#0f6b4f;--teal:#0f6b4f;--teal2:#3fae87;--acc-rgb:15,107,79;--acc2-rgb:63,174,135;
+  --gold-grad:linear-gradient(135deg,#f3d88e,#E8C46A 55%,#ddb04f);--on-gold:#2a1e00}
+html:not(.web)[data-theme="light"]{--bg:#eef7f1;--bg2:#fffdf8;--text:#13261e;--hint:#5a665e;--teal2:#0f6b4f;--acc2-rgb:15,107,79;
+  --fg-rgb:19,38,30;--card-sh:0 2px 0 rgba(19,38,30,.03),0 10px 30px -18px rgba(19,38,30,.22)}
+html:not(.web) .btn,html:not(.web) .wt-sub .pend-action.teal{background:var(--gold-grad);color:var(--on-gold);
+  box-shadow:0 10px 28px -8px rgba(232,196,106,.7);border-color:rgba(140,100,10,.25)}
+html:not(.web) .ico-btn.acc{background:linear-gradient(135deg,#0f6b4f,#0b5840);box-shadow:0 4px 14px rgba(15,107,79,.35)}
+html:not(.web) .add-btn{box-shadow:0 3px 10px rgba(15,107,79,.35)}
+html:not(.web) .logo{background:linear-gradient(135deg,#0f6b4f,#0b3d31)}
+html:not(.web) .up-cfg{background:rgba(15,107,79,.08)}
+html:not(.web) .ad-promo{background:linear-gradient(135deg,#0f6b4f 0%,#0b5840 45%,#05241d 100%)}
+html:not(.web) .ad-promo .ad-cta{color:#0b5840}
+html:not(.web)[data-theme="light"] .tab{background:#fffdf8}
+html:not(.web)[data-theme="light"] .tab.active{border-color:#0f6b4f}
 </style>
 </head>
 <body>
@@ -4719,6 +4743,30 @@ function buildCatalog(){
     }
     secEl.appendChild(sec);
   });
+  if(!WEB_MODE) maBuildHomeTiles(tabsEl,tabsTopEl,secEl);
+}
+// Mini App home (owner, 18 Dec 2026): ACP MKSAP and BoardVitals get their own logo tiles, and the Medical Toolkit tile is
+// the same size as the others (it was a wide bar above them). Their plans stay in More
+// Subscriptions too. The website builds its own cards (web_theme.js wtBuildExtraCats).
+// Order (owner, 18 Dec 2026, later): Medical Toolkit · iMD · Uptodate, then Amboss · BoardVitals · ACP MKSAP.
+const MA_EXTRA_CATS=[{id:'boardvitals',name:'BoardVitals',item:'boardvitals'},{id:'mksap',name:'ACP MKSAP',item:'mksap_20'}];
+function maBuildHomeTiles(tabsEl,tabsTopEl,secEl){
+  const other=(CATALOG.find(c=>c.id==='other')||{}).single||[];
+  MA_EXTRA_CATS.forEach(e=>{
+    const src=other.find(i=>i.id===e.item);
+    if(!src||REMOVED_IDS.has(e.item)||document.getElementById('cat-'+e.id)) return;
+    const tab=document.createElement('button'); tab.className='tab'; tab.dataset.catid=e.id;
+    tab.innerHTML=(LOGOS[e.id]?`<img src="${LOGOS[e.id]}" class="tab-logo" alt="">`:(src.e||''))+' '+escHtml(e.name);
+    tab.onclick=()=>switchCat(e.id); tabsEl.appendChild(tab);
+    const sec=document.createElement('div'); sec.id='cat-'+e.id; sec.style.display='none';
+    const lbl=document.createElement('div'); lbl.className='sl'; lbl.textContent='1 Year Subscription'; sec.appendChild(lbl);
+    sec.appendChild(makeRow({...src,sub:'1 Year'},true)); secEl.appendChild(sec);
+  });
+  const tk=tabsTopEl.querySelector('.tab[data-catid="toolkit"]');
+  if(tk){   // stickers on the tile (owner, 18 Dec 2026): NEW in red and Free trial
+    tk.classList.add('tk-tile');
+    if(!tk.querySelector('.tk-trial')){ const ft=document.createElement('span'); ft.className='tk-trial'; ft.textContent='Free trial'; tk.appendChild(ft); }
+    tabsEl.insertBefore(tk,tabsEl.firstChild); }
 }
 
 // A single product row: with several durations a button that opens their
@@ -4961,7 +5009,7 @@ function switchCat(id){
   if(id==='toolkit'&&!WEB_MODE){ openToolkitPage(); return; }
   catalogLandingDismissed=true;
   const landing=document.getElementById('catLanding'); if(landing) landing.style.display='none';
-  CATALOG.forEach(c=>{const el=document.getElementById('cat-'+c.id); if(el) el.style.display='none';});
+  CATALOG.concat(WEB_MODE?[]:MA_EXTRA_CATS).forEach(c=>{const el=document.getElementById('cat-'+c.id); if(el) el.style.display='none';});
   document.querySelectorAll('.tabs .tab').forEach(t=>t.classList.toggle('active',t.dataset.catid===id));
   const el=document.getElementById('cat-'+id); if(el) el.style.display='block';
   scrollToCategories();
