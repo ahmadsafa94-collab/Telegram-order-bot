@@ -3978,13 +3978,15 @@ async function loadAdminTickets(){
         (t.message?'<div class="t-body atk-full">'+escHtml(t.message)+'</div>':'<div class="t-meta">The customer did not write a message.</div>')+
         (t.photo?'<img class="atk-photo" data-src="'+withAuth('/api/admin_ticket_photo?id='+t.id)+'" alt="Screenshot from the customer" style="max-width:100%;border-radius:10px;margin-top:8px;display:none">':'')+
         (t.self_help?'<details style="margin-top:8px"><summary class="t-meta" style="cursor:pointer">What the customer was shown first</summary><div class="t-body" style="font-size:12px;color:var(--hint)">'+escHtml(t.self_help)+'</div></details>':'')+
-        '<div style="font-size:12px;color:var(--hint);margin:10px 0 4px">'+(t.resolved?'Our answer (edit to correct it)':'Answer to the customer')+'</div>'+
+        '<div style="font-size:12px;color:var(--hint);margin:10px 0 4px">'+(t.resolved?'Our answer (edit to correct it)':'Answer, or a question for the customer')+'</div>'+
         '<textarea id="atk-ans-'+n+'" class="cw-input" rows="4" maxlength="3500" placeholder="Type the answer…" aria-label="Answer">'+escHtml(t.resolved?t.answer:'')+'</textarea>'+
         '<div id="atk-msg-'+n+'" style="font-size:12px;margin:6px 0;min-height:14px"></div>'+
         '<div style="display:flex;gap:8px">'+
           '<button class="btn" style="margin:0;padding:10px;flex:1.6;width:auto" id="atk-send-'+n+'" onclick="answerAdminTicket('+n+',true)">'+(t.resolved?'✏️ Save corrected answer':'✅ Send answer & resolve')+'</button>'+
           (t.resolved?'':'<button class="tk-btn" style="flex:1;width:auto" onclick="answerAdminTicket('+n+',false)">Resolve only</button>')+
-        '</div></div></div>').join('');
+        '</div>'+
+        (t.resolved?'':'<button class="tk-btn" style="width:100%;margin-top:8px" id="atk-ask-'+n+'" onclick="askAdminTicket('+n+')">💬 Ask for more details</button>')+
+        '</div></div>').join('');
   }catch(e){ el.innerHTML=failHtml(e); }
 }
 function toggleAdminTicket(n){
@@ -4000,6 +4002,18 @@ async function answerAdminTicket(n,withText){
   try{
     const d=await adminPost('/api/admin_ticket_answer',{id:t.id,message:text});
     showToast(d.note||'Done'); loadAdminTickets();
+  }catch(e){ msg.style.color='#dc2626'; msg.textContent=e.message; btn.disabled=false; }
+}
+
+// 💬 Ask for more details (owner, 18 Dec 2026): the typed text goes to the customer as a question; the ticket stays open
+async function askAdminTicket(n){
+  const t=adminTk[n], msg=document.getElementById('atk-msg-'+n), btn=document.getElementById('atk-ask-'+n);
+  const text=document.getElementById('atk-ans-'+n).value.trim();
+  if(!text){ msg.style.color='#dc2626'; msg.textContent='Type your question for the customer in the box above.'; document.getElementById('atk-ans-'+n).focus(); return; }
+  btn.disabled=true; msg.style.color='var(--hint)'; msg.textContent='Sending…';
+  try{
+    const d=await adminPost('/api/admin_ticket_answer',{id:t.id,message:text,ask:true});
+    showToast(d.note||'Sent'); loadAdminTickets();
   }catch(e){ msg.style.color='#dc2626'; msg.textContent=e.message; btn.disabled=false; }
 }
 

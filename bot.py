@@ -26388,7 +26388,8 @@ async def http_admin_ticket_photo(request):
 
 async def http_admin_ticket_answer(request):
     """Answers a ticket from the Shop: resolves it with the typed message (or the standard one),
-    or corrects the answer of an already-resolved ticket. The customer is told either way."""
+    corrects the answer of an already-resolved ticket, or ({"ask": true}) asks the customer for more details.
+    The customer is told either way."""
     from aiohttp import web
     _, err = _admin_shop_request(request)
     if err is not None:
@@ -26402,6 +26403,15 @@ async def http_admin_ticket_answer(request):
         return _admin_bad("That ticket no longer exists.", 404)
     message = message.strip()
     context = _HttpContext(request.app["application"], ADMIN_CHAT_ID)
+    if (data or {}).get("ask") is True:   # 💬 Ask for more details (owner, 18 Dec 2026): the ticket stays open
+        if ticket[9] == "resolved":
+            return _admin_bad(f"Ticket #{ticket_id} is already resolved.", 409)
+        if not message:
+            return _admin_bad("Type the question for the customer.")
+        ok, note = await ticket_ask_details_core(context, ticket_id, message)
+        if not ok:
+            return _admin_bad(note, 409)
+        return web.json_response({"ok": True, "note": note}, headers=_post_cors_headers())
     if ticket[9] == "resolved":
         if not message:
             return _admin_bad("Type the corrected answer.")
