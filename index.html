@@ -1802,7 +1802,7 @@ CATALOG.forEach(c=>{
 // Tabs switched off in the Mini App Editor: still defined above, just not shown.
 const HIDDEN_TABS = new Set(['ai_bots']);
 // Medical Toolkit: only the admin and links the bot marked `tk` (sales switched on) see it.
-if (!(ADMIN_EDIT || (SUBS_DATA && SUBS_DATA.tk))) HIDDEN_TABS.add('toolkit');
+if (!(ADMIN_EDIT || (SUBS_DATA && SUBS_DATA.tk)) || (IS_COWORKER && !ADMIN_EDIT)) HIDDEN_TABS.add('toolkit');   // no Toolkit for coworkers (18 Dec 2026)
 for (let c = CATALOG.length - 1; c >= 0; c--) if (HIDDEN_TABS.has(CATALOG[c].id)) CATALOG.splice(c, 1);
 
 const IMAP = {};
@@ -6058,7 +6058,8 @@ const ADS = [
     action: () => usePromoCode('BLACKFRIDAY26')
   }] : []),
   // Medical Toolkit (owner, 8 Dec 2026): right after any time-limited promotion, wherever its tab is shown (sales on, or the admin).
-  ...(CATALOG.some(c => c.id === 'toolkit') ? [{
+  // never for coworkers: they don't sell the Toolkit (owner, 18 Dec 2026)
+  ...(!IS_COWORKER && CATALOG.some(c => c.id === 'toolkit') ? [{
     promo: true,
     toolkit: true,
     kicker: 'New · AI',

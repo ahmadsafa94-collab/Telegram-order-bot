@@ -756,7 +756,16 @@ def toolkit_sales_on() -> bool:
 
 
 def toolkit_visible_to(user_id: int) -> bool:
-    return toolkit_sales_on() or bool(user_id) and user_id == ADMIN_CHAT_ID
+    """The Medical Toolkit tab and its orders: the admin always; customers while sales are on; never a coworker
+    (owner, 18 Dec 2026: no Toolkit sales in the coworkers' shop)."""
+    if bool(user_id) and user_id == ADMIN_CHAT_ID:
+        return True
+    if not toolkit_sales_on():
+        return False
+    try:
+        return not (user_id and db_get_user_coworker(user_id))
+    except Exception:
+        return True
 
 
 def toolkit_refused_items(item_ids, user_id: int) -> list:
@@ -26623,7 +26632,7 @@ def coworker_priced_items() -> list:
     main += [i for i in sorted(MANUAL_ACCESS_ITEMS) if i in MENU and i not in main
              and not ITEM_OVERRIDES.get(i, (None, None, None, False))[3]]
     panel = sorted((x for x in PANEL_TAB_ITEM_IDS if x in MENU), key=lambda x: (MENU[x][0].lower(), x))
-    return list(dict.fromkeys(main + panel))
+    return [i for i in dict.fromkeys(main + panel) if i not in TOOLKIT_ITEMS]   # no Toolkit for coworkers (18 Dec 2026)
 
 
 # ── Coworker price cores (MAP B coworkers + G11 "Coworker prices", 9 Dec 2026) ────────────────────────────────────────
@@ -32493,6 +32502,10 @@ def toolkit_gift_queue(fulfilment_id: int, order_id: int, user_id: int, item_id:
         return False
     if db_replacement_for_order(order_id) is not None:
         logger.info("🎁 order #%s unit %s: a registration again, no second Toolkit bonus", order_id, fulfilment_id)
+        return False
+    if not is_web_user(user_id) and db_get_user_coworker(user_id):
+        # a coworker's order is for their own customer, and coworkers don't deal in the Toolkit (18 Dec 2026)
+        logger.info("🎁 order #%s unit %s: a coworker's order, no Toolkit bonus", order_id, fulfilment_id)
         return False
     tg, email = None, None
     if is_web_user(user_id):
