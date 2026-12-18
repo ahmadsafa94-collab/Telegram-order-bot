@@ -32438,8 +32438,11 @@ TOOLKIT_GIFT_OFFER_ENDS = "2026-12-31T21:00:00"
 TOOLKIT_GIFT_DAYS = 15
 TOOLKIT_GIFT_EVERY = 120
 TOOLKIT_GIFT_ALERT_AFTER = 30
+# A Telegram customer: the days go on their Telegram account, so no login (owner, 18 Dec 2026). A website customer
+# isn't told at the delivery: once the Toolkit has made their account (or added the days to the one with their email)
+# they get the login, or the account's name, in Messages (_toolkit_gift_tell_web).
 TOOLKIT_GIFT_MESSAGE = (f"🎁 Bonus: 15 days of Medical Toolkit Basic free with your subscription. Open {TOOLKIT_BOT} "
-                        "(or medicaltoolkit.app) to start.")
+                        "with this Telegram account to start, no login needed.")
 
 
 def _tk_gift_db():
@@ -32447,7 +32450,18 @@ def _tk_gift_db():
     conn.execute("CREATE TABLE IF NOT EXISTS toolkit_gift_outbox (fulfilment_id INTEGER PRIMARY KEY, order_id INTEGER, "
                  "user_id INTEGER, telegram_id INTEGER, email TEXT, created_at TEXT, sent_at TEXT, status TEXT, "
                  "tries INTEGER NOT NULL DEFAULT 0, error TEXT, alerted INTEGER NOT NULL DEFAULT 0)")
+    # a website customer's bonus account (owner, 18 Dec 2026): the password the shop picks for it (cleared once
+    # they're told), the account's username the Toolkit answers, whether it was made now, when they were told
+    have = {r[1] for r in conn.execute("PRAGMA table_info(toolkit_gift_outbox)")}
+    for col, kind in (("password", "TEXT"), ("username", "TEXT"), ("new_account", "INTEGER"), ("told_at", "TEXT")):
+        if col not in have:
+            conn.execute(f"ALTER TABLE toolkit_gift_outbox ADD COLUMN {col} {kind}")
     return conn
+
+
+def _tk_gift_password() -> str:
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # nothing that looks alike
+    return "".join(secrets.choice(alphabet) for _ in range(10))
 
 
 def toolkit_gift_item(item_id: str, order_created_at) -> bool:
@@ -32493,8 +32507,9 @@ def toolkit_gift_queue(fulfilment_id: int, order_id: int, user_id: int, item_id:
     conn = _tk_gift_db()
     try:
         cur = conn.execute("INSERT OR IGNORE INTO toolkit_gift_outbox (fulfilment_id, order_id, user_id, telegram_id, "
-                           "email, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                           (fulfilment_id, order_id, user_id, tg, email, datetime.utcnow().isoformat(timespec="seconds")))
+                           "email, created_at, password) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (fulfilment_id, order_id, user_id, tg, email, datetime.utcnow().isoformat(timespec="seconds"),
+                            _tk_gift_password() if email else None))
         conn.commit()
         return cur.rowcount == 1
     finally:
@@ -32522,12 +32537,63 @@ _TK_GIFT_TASKS: set = set()   # strong references: asyncio keeps only weak ones 
 
 
 async def _toolkit_gift_tell_and_push(bot, order_id: int, user_id: int) -> None:
-    try:
-        with web_event("message", order_id):   # 🌐 a website customer: in Messages
+    if not is_web_user(user_id):   # 🌐 a website customer hears once their account is ready (_toolkit_gift_tell_web)
+        try:
             await bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE)
-    except Exception:
-        logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
+        except Exception:
+            logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
     await toolkit_gift_push_once(bot)
+
+
+def _tk_gift_web_text(username: str, password, new_account: bool) -> str:
+    if new_account and password:
+        return ("🎁 Bonus: 15 days of Medical Toolkit Basic free with your subscription. Your Medical Toolkit account:\n\n"
+                f"Username: {username}\nPassword: {password}\n\n"
+                f"Log in at medicaltoolkit.app (or in {TOOLKIT_BOT} on Telegram).")
+    return (f"🎁 Bonus: 15 days of Medical Toolkit Basic were added to your Medical Toolkit account {username}, free "
+            "with your subscription. Log in at medicaltoolkit.app.")
+
+
+async def _toolkit_gift_tell_web(bot) -> None:
+    """Website customers whose bonus the Toolkit applied: the login (a new account) or the account's name, once, in
+    Messages (never in the email: a plain message only says there is one). The password is then forgotten here."""
+    if bot is None:
+        return
+    conn = _tk_gift_db()
+    try:
+        rows = conn.execute("SELECT fulfilment_id, order_id, user_id, username, password, new_account FROM "
+                            "toolkit_gift_outbox WHERE email IS NOT NULL AND sent_at IS NOT NULL AND told_at IS NULL AND "
+                            "status = 'applied' AND username IS NOT NULL ORDER BY fulfilment_id").fetchall()
+    finally:
+        conn.close()
+    for fid, order_id, user_id, username, password, new_account in rows:
+        try:
+            with web_event("message", order_id):
+                await bot.send_message(chat_id=user_id, text=_tk_gift_web_text(username, password, bool(new_account)))
+        except Exception:
+            logger.exception("🎁 order #%s unit %s: couldn't send the Toolkit login (tried again later)", order_id, fid)
+            continue
+        conn = _tk_gift_db()
+        conn.execute("UPDATE toolkit_gift_outbox SET told_at = ?, password = NULL WHERE fulfilment_id = ?",
+                     (datetime.utcnow().isoformat(timespec="seconds"), fid))
+        conn.commit()
+        conn.close()
+        logger.info("🎁 order #%s unit %s: Toolkit account %s sent to the website customer", order_id, fid, username)
+
+
+def _tk_gift_requeue_waiting() -> None:
+    """Website bonuses the Toolkit kept waiting for an account (before it made one for them, 18 Dec 2026): sent
+    again once, with a password, so the Toolkit makes the account now."""
+    conn = _tk_gift_db()
+    try:
+        rows = conn.execute("SELECT fulfilment_id FROM toolkit_gift_outbox WHERE email IS NOT NULL AND sent_at IS NOT "
+                            "NULL AND status = 'pending' AND password IS NULL AND told_at IS NULL").fetchall()
+        for (fid,) in rows:
+            conn.execute("UPDATE toolkit_gift_outbox SET sent_at = NULL, tries = 0, password = ? WHERE fulfilment_id = ?",
+                         (_tk_gift_password(), fid))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 _TK_GIFT_LOCK = asyncio.Lock()
@@ -32538,20 +32604,28 @@ async def toolkit_gift_push_once(bot=None) -> int:
     if not os.environ.get("MEDICAL_TOOLKIT_API_KEY", "").strip():
         return 0
     async with _TK_GIFT_LOCK:
+        _tk_gift_requeue_waiting()
         conn = _tk_gift_db()
-        rows = conn.execute("SELECT fulfilment_id, order_id, telegram_id, email, tries, alerted FROM toolkit_gift_outbox "
-                            "WHERE sent_at IS NULL ORDER BY fulfilment_id").fetchall()
+        rows = conn.execute("SELECT fulfilment_id, order_id, telegram_id, email, tries, alerted, password FROM "
+                            "toolkit_gift_outbox WHERE sent_at IS NULL ORDER BY fulfilment_id").fetchall()
         conn.close()
         done = 0
-        for fid, order_id, tg, email, tries, alerted in rows:
+        for fid, order_id, tg, email, tries, alerted, password in rows:
             payload = {"key": f"shop-unit-{fid}", "days": TOOLKIT_GIFT_DAYS, "order_id": order_id}
             payload.update({"telegram_id": tg} if tg else {"email": email})
+            if not tg and password:
+                payload["password"] = password   # 🌐 no Toolkit account with that email yet: it's made with this
             status, body = await _toolkit_post("/api/shop/imd_gift", payload, timeout=15)
             conn = _tk_gift_db()
             if status == 200:
-                conn.execute("UPDATE toolkit_gift_outbox SET sent_at = ?, status = ?, error = ? WHERE fulfilment_id = ?",
+                conn.execute("UPDATE toolkit_gift_outbox SET sent_at = ?, status = ?, error = ?, username = ?, "
+                             "new_account = ? WHERE fulfilment_id = ?",
                              (datetime.utcnow().isoformat(timespec="seconds"), str(body.get("status") or "")[:20],
-                              str(body.get("detail") or "")[:300] or None, fid))
+                              str(body.get("detail") or "")[:300] or None, (str(body.get("username") or "")[:64] or None),
+                              1 if body.get("new_account") else 0, fid))
+                if not (body.get("status") == "pending" or (body.get("status") == "applied" and body.get("username"))):
+                    # nothing to tell with it (skipped, or answered without an account): the password is forgotten
+                    conn.execute("UPDATE toolkit_gift_outbox SET password = NULL WHERE fulfilment_id = ?", (fid,))
                 done += 1
                 logger.info("🎁 order #%s unit %s: Toolkit bonus %s", order_id, fid, body.get("status"))
             else:
@@ -32571,6 +32645,10 @@ async def toolkit_gift_push_once(bot=None) -> int:
                         logger.exception("🎁 couldn't tell the admin")
             conn.commit()
             conn.close()
+        try:
+            await _toolkit_gift_tell_web(bot)
+        except Exception:
+            logger.exception("🎁 couldn't send the website customers' Toolkit logins")
         return done
 
 
