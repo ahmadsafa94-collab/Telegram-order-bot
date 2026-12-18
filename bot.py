@@ -12290,6 +12290,14 @@ async def send_delivery_promo(context: ContextTypes.DEFAULT_TYPE, user_id: int):
         logger.exception("Failed to send delivery promo message to user %s", user_id)
 
 
+def _channel_customer_id(user_id) -> str:
+    """The customer's id for the Subscriptions and Payments channels (owner, 18 Dec 2026: every post carries the order
+    number, the customer's id and the subscription's title)."""
+    if user_id == ADMIN_ORDER_USER_ID:
+        return "— (an order by the admin)"
+    return f"{user_id} (website)" if is_web_user(user_id) else str(user_id)
+
+
 async def post_subscription_to_channel(context: ContextTypes.DEFAULT_TYPE, order_id: int, item_id: str, delivery_message: str,
                                       title: str = None):
     """Posts a delivered subscription to the private Subscriptions channel:
@@ -12320,7 +12328,7 @@ async def post_subscription_to_channel(context: ContextTypes.DEFAULT_TYPE, order
     date_str = datetime.now().strftime("%Y-%m-%d")
     login_username, login_password = extract_login_from_delivery_message(delivery_message)
 
-    lines = [heading, "", f"Subscription: {name}"]
+    lines = [heading, "", f"Order: #{order_id}", f"Subscription: {name}"]
     if login_username:
         lines.append(f"{'Email' if imd_email_only_delivery(delivery_message) else 'Username'}: {login_username}")
     if login_password:
@@ -12331,6 +12339,7 @@ async def post_subscription_to_channel(context: ContextTypes.DEFAULT_TYPE, order
         lines.append(f"Login details: {delivery_message}")
     lines.append(f"Date: {date_str}")
     lines.append(f"Customer: {who}")
+    lines.append(f"Customer ID: {_channel_customer_id(user_id)}")
 
     try:
         await context.bot.send_message(chat_id=SUBSCRIPTIONS_CHANNEL_ID, text="\n".join(lines))
@@ -12405,6 +12414,7 @@ async def post_receipt_to_payments_channel(context: ContextTypes.DEFAULT_TYPE, o
         f"Country/Method: {method or 'unknown'}\n"
         f"Amount: {CURRENCY}{total:.2f}\n"
         f"Customer: {who}\n"
+        f"Customer ID: {_channel_customer_id(user_id)}\n"
         f"Subscription: {item_names}"
     )
 
@@ -34291,7 +34301,8 @@ async def imd_second_year(context, fid: int, username: str, customer_id=None):
             await _imd2y_tell_customer(context, meta, f"✅ The second year was added to your iMD account {username}."
                                        + (f"\nValid until: {until}" if until else ""))
             await _safe_admin_send(context, f"✅ 2nd year added for order #{order_id} ({username}). "
-                                            f"Serial used: {serial_code}\n\n{detail}")
+                                            f"Serial used: {serial_code}\n\n"
+                                            + (f"Valid until: {until}" if until else "Valid until: not shown on iMD's page"))
             return
         if status == "not_submitted":
             db_finalize_serial(serial_id, order_id, success=False)     # iMD never saw it: back to the pool
@@ -34775,11 +34786,12 @@ async def _run_imd_registration(context: ContextTypes.DEFAULT_TYPE, order_id: in
             await _safe_admin_send(
                 context, f"✅ {action_label} confirmed for order #{order_id} (year 1 of 2). Serial used: {serial_code}\n"
                          "The second serial is applied once the customer sends the username they set.\n\n"
-                         f"{detail}",
+                         + imd_success_summary(page_text, is_renew, data.get("prev_username"), data.get("email")),
                 reply_markup=_imd2y_admin_buttons(data["fulfilment_id"]))
         else:
             await _safe_admin_send(
-                context, f"✅ {action_label} confirmed for order #{order_id}. Serial used: {serial_code}\n\n{detail}")
+                context, f"✅ {action_label} confirmed for order #{order_id}. Serial used: {serial_code}\n\n"
+                         + imd_success_summary(page_text, is_renew, data.get("prev_username"), data.get("email")))
         if customer_user_id is not None:
             # an order by the admin: the delivery goes to the admin's chat, to forward
             try:
@@ -35300,6 +35312,23 @@ async def attempt_imd_action(url: str, field_map: dict, values: dict, warmup_url
         if not submitted:
             return "not_submitted", f"Browser automation failed before submitting: {exc}", "", None
         return "error", f"Browser automation failed: {exc}", "", None
+
+
+def imd_success_summary(page_text: str, is_renew: bool, username=None, email=None) -> str:
+    """What the admin needs from iMD's success page (owner, 18 Dec 2026), instead of the whole page: a renewal's new
+    end date; for a new account (email link), whether iMD says it emailed the customer."""
+    if is_renew:
+        until = extract_valid_until(page_text)
+        if not until:   # the date and more on one line: just the date right after "Valid until"
+            m = re.search(r"valid\s+(?:for|until)\s*:?\s*(\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{4})",
+                          str(page_text or ""), re.IGNORECASE)
+            until = m.group(1) if m else None
+        return (f"Username: {username}\n" if username else "") + (
+            f"Valid until: {until}" if until else "Valid until: not shown on iMD's page")
+    if IMD_EMAIL_SENT_RE.search(str(page_text or "")):
+        return "📧 iMD says it emailed the account link to the customer" + (f" ({email})." if email else ".")
+    return ("⚠️ iMD's page didn't say it emailed the customer" + (f" ({email})" if email else "")
+            + ": check they got the link.")
 
 
 def extract_valid_until(page_text: str):
