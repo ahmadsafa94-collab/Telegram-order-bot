@@ -7993,6 +7993,7 @@ ADMIN_FLOW_KEYS = [
     "awaiting_reject_comment_for_order",
     "awaiting_ticket_resolution",
     "awaiting_ticket_edit_answer",
+    "awaiting_ticket_ask",
     "awaiting_credentials_fulfilment",
     "awaiting_admin_message_for_order",
     "awaiting_admin_note_for_order",
@@ -8051,6 +8052,7 @@ ADMIN_STEP_WORDS = {
     "awaiting_edit_delivery": "the corrected delivery",
     "awaiting_edit_delivery_notify": "whether to tell the customer about the edit",
     "awaiting_ticket_resolution": "the ticket answer",
+    "awaiting_ticket_ask": "your question about the ticket",
     "awaiting_ticket_edit_answer": "the edited ticket answer",
     "awaiting_admin_input": "your input",
     "awaiting_new_sub_field": "the new subscription's details",
@@ -9871,11 +9873,17 @@ async def start_ticket_message_collection(context: ContextTypes.DEFAULT_TYPE, us
 
 
 def _ticket_skip_cancel_buttons(step: str) -> InlineKeyboardMarkup:
-    """Skip / Cancel under the ticket's message and screenshot prompts."""
+    """Skip / Cancel under the ticket's message prompt; the screenshot can't be skipped (owner, 18 Dec 2026), so its
+    prompt has ❌ Cancel only."""
+    if step == "screenshot":
+        return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="cust_cancel")]])
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("⏭ Skip", callback_data=f"ticketskip:{step}"),
         InlineKeyboardButton("❌ Cancel", callback_data="cust_cancel"),
     ]])
+
+
+TICKET_SCREENSHOT_ASK = "📸 Now please send a screenshot of the problem (as a photo). It's needed to send the ticket."
 
 
 async def ticket_skip_step(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9884,6 +9892,9 @@ async def ticket_skip_step(update: Update, context: ContextTypes.DEFAULT_TYPE):
     step = query.data.split(":", 1)[1]
     if context.user_data.get("awaiting_ticket_field") != step or not context.user_data.get("ticket_id"):
         await query.answer("This step is already finished.", show_alert=True)
+        return
+    if step == "screenshot":   # an older prompt's ⏭ Skip: the screenshot is required now (owner, 18 Dec 2026)
+        await query.answer("A screenshot is needed to send the ticket: please send it as a photo.", show_alert=True)
         return
     await query.answer()
     try:
@@ -9894,11 +9905,10 @@ async def ticket_skip_step(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["awaiting_ticket_field"] = "screenshot"
         await context.bot.send_message(
             chat_id=query.from_user.id,
-            text="Now please send a screenshot, or tap Skip:",
+            text=TICKET_SCREENSHOT_ASK,
             reply_markup=_ticket_skip_cancel_buttons("screenshot"),
         )
         return
-    await _submit_ticket(context, query.from_user.id, photo_file_id=None)
 
 
 async def ticket_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9911,16 +9921,32 @@ async def ticket_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
     db_set_ticket_message(ticket_id, message=update.message.text)
     context.user_data["awaiting_ticket_field"] = "screenshot"
     await update.message.reply_text(
-        "Thanks — now please send a screenshot, or tap Skip:",
+        "Thanks. " + TICKET_SCREENSHOT_ASK,
         reply_markup=_ticket_skip_cancel_buttons("screenshot"),
     )
+
+
+async def ticket_screenshot_still_needed(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Text while the ticket waits for its screenshot: it's added to the message, and the screenshot is asked again."""
+    ticket_id = context.user_data.get("ticket_id")
+    text = (update.message.text or "").strip()
+    ticket = db_get_ticket(ticket_id) if ticket_id else None
+    if ticket and text:
+        db_set_ticket_message(ticket_id, message=((ticket[7] + "\n") if ticket[7] else "") + text)
+    await update.message.reply_text(
+        f"📸 Ticket #{ticket_id} still needs a screenshot of the problem: please send it as a photo, or tap ❌ Cancel.",
+        reply_markup=_ticket_skip_cancel_buttons("screenshot"))
 
 
 async def ticket_screenshot_reply(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Collects the ticket's screenshot and notifies the admin. Returns
     True if it handled the photo (so the generic receipt-photo handler
     knows not to also try)."""
-    if context.user_data.get("awaiting_ticket_field") != "screenshot":
+    field = context.user_data.get("awaiting_ticket_field")
+    if field == "more":
+        await ticket_more_reply(update, context, photo_file_id=update.message.photo[-1].file_id)
+        return True
+    if field != "screenshot":
         return False
     await _submit_ticket(context, update.effective_chat.id, photo_file_id=update.message.photo[-1].file_id)
     return True
@@ -9961,9 +9987,7 @@ async def ticket_admin_notice(context, ticket_id: int, photo_bytes: bytes = None
         + (f"\nMessage:\n{message}" if message else "\n(no message provided)")
         + ("" if (photo or photo_bytes) else "\n(no screenshot)")
     )
-    buttons = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")]]
-    )
+    buttons = ticket_admin_buttons(ticket_id)
     try:
         if photo or photo_bytes:
             # A caption over Telegram's 1024 limit (final review, 6 Dec 2026): the screenshot goes with the ticket's first
@@ -20298,7 +20322,8 @@ async def web_ticket(request):
     """POST {delivery_id, choice, message, photo?}: a ticket about one of the customer's delivered subscriptions,
     exactly as the bot's 🎫 flow makes it (the same categories, subscription label and iMD self-help), then the same
     🎫 New ticket notice to the admin; the answer reaches the customer as any ticket answer does, and the ticket is in
-    Help → My tickets. The screenshot is optional: one photo (JPG, PNG, WebP), posted to the admin's chat, not kept here."""
+    Help → My tickets. The screenshot is required (owner, 18 Dec 2026): one photo (JPG, PNG, WebP), posted to the admin's
+    chat, not kept here."""
     import base64 as _b64
     from telegram.ext import CallbackContext
     account = _web_verified_account(request)
@@ -20323,8 +20348,8 @@ async def web_ticket(request):
             raise _WebError(400, "The screenshot must be a photo (JPG, PNG, WebP).")
         if len(photo) > RECEIPT_MAX_BYTES:
             raise _WebError(400, f"The screenshot can be at most {RECEIPT_MAX_BYTES // (1024 * 1024)} MB.")
-    if not message and photo is None:
-        raise _WebError(400, "Describe the problem, or add a screenshot.")
+    if photo is None:   # owner, 18 Dec 2026: every ticket comes with a screenshot
+        raise _WebError(400, "Please add a screenshot of the problem.")
     if not _web_rate(f"webticket:{user_id}", WEB_TICKETS_PER_HOUR, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
     username = None
@@ -28120,6 +28145,7 @@ async def ticket_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
     buttons = []
     if status == "unresolved":
         buttons.append([InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")])
+        buttons.append([InlineKeyboardButton("💬 Ask for more details", callback_data=f"tkask:{ticket_id}")])
     elif status == "resolved":
         buttons.append([InlineKeyboardButton("✏️ Edit Answer", callback_data=f"ticketeditanswer:{ticket_id}")])
     buttons.append([InlineKeyboardButton("⬅️ Back", callback_data=f"tickets:{status}")])
@@ -28132,6 +28158,152 @@ async def ticket_view(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(
             chat_id=ADMIN_CHAT_ID, text=text, reply_markup=InlineKeyboardMarkup(buttons)
         )
+
+
+# ── 💬 Ask for more details (owner, 18 Dec 2026) ───────────────────────────────────────────────────────────────────────────
+# The admin asks the customer a question about an open ticket (Telegram: the button on the ticket; the admin panel's
+# Tickets). The question is added to the ticket's text and sent to the customer: in Telegram with ✍️ Reply (their next
+# text or photo is added to the ticket and sent to the admin with the same buttons); a website customer gets it in
+# Messages and by email ("Reply to your support ticket") and answers in the website's chat. The ticket stays open.
+
+def ticket_admin_buttons(ticket_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Mark Resolved", callback_data=f"ticketresolve:{ticket_id}")],
+        [InlineKeyboardButton("💬 Ask for more details", callback_data=f"tkask:{ticket_id}")],
+    ])
+
+
+TICKET_ASK_MAX = 2000
+
+
+async def ticket_ask_details_core(context, ticket_id: int, question: str) -> tuple:
+    """(ok, note for the admin). Only an open ticket of a real customer."""
+    question = str(question or "").strip()
+    if not question:
+        return False, "Type the question for the customer."
+    if len(question) > TICKET_ASK_MAX:
+        return False, f"Please keep the question under {TICKET_ASK_MAX} characters."
+    ticket = db_get_ticket(ticket_id)
+    if not ticket:
+        return False, "That ticket no longer exists."
+    if ticket[9] == "resolved":
+        return False, f"Ticket #{ticket_id} is already resolved."
+    user_id, sub_label = ticket[1], ticket[5]
+    if not user_id or user_id == ADMIN_ORDER_USER_ID:
+        return False, f"Ticket #{ticket_id} has no customer to ask."
+    about = f"💬 About your ticket #{ticket_id}" + (f" ({sub_label})" if sub_label else "") + f":\n\n{question}"
+    try:
+        if is_web_user(user_id):
+            with web_event("ticket_answer"):   # 🌐 in Messages, and emailed "Reply to your support ticket"
+                await context.bot.send_message(chat_id=user_id, text=about + "\n\nPlease reply with the details in the "
+                                               "chat on the website (the 💬 button).")
+        else:
+            await context.bot.send_message(
+                chat_id=user_id, text=about + "\n\nTap ✍️ Reply and send the details (a screenshot helps too).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Reply", callback_data=f"tkmore:{ticket_id}")]]))
+    except Exception:
+        logger.exception("ticket #%s: couldn't send the admin's question to the customer", ticket_id)
+        return False, f"⚠️ The question couldn't be sent to the customer of ticket #{ticket_id}."
+    when = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+    db_set_ticket_message(ticket_id, message=((ticket[7] + "\n\n") if ticket[7] else "")
+                          + f"💬 We asked ({when} UTC): {question}")
+    logger.info("ticket #%s: asked the customer for more details", ticket_id)
+    return True, f"💬 Sent to the customer of ticket #{ticket_id}. Their answer comes here; the ticket stays open."
+
+
+async def ticket_ask_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin tapped 💬 Ask for more details."""
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    ticket_id = int(query.data.split(":", 1)[1])
+    ticket = db_get_ticket(ticket_id)
+    if not ticket or ticket[9] == "resolved":
+        await query.answer("That ticket is closed or gone.", show_alert=True)
+        return
+    await query.answer()
+    clear_admin_flow_state(context.user_data)
+    context.user_data["awaiting_ticket_ask"] = ticket_id
+    await context.bot.send_message(
+        chat_id=ADMIN_CHAT_ID,
+        text=f"Type your question for the customer of ticket #{ticket_id} (what details you need).",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data=f"tkaskcancel:{ticket_id}")]]))
+
+
+async def ticket_ask_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query.from_user.id != ADMIN_CHAT_ID:
+        await query.answer("Not authorized.", show_alert=True)
+        return
+    await query.answer()
+    context.user_data.pop("awaiting_ticket_ask", None)
+    try:
+        await query.edit_message_text("❌ Cancelled. Nothing was sent; the ticket is still open.")
+    except Exception:
+        pass
+
+
+async def ticket_ask_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ticket_id = context.user_data.pop("awaiting_ticket_ask", None)
+    if not ticket_id:
+        return
+    ok, note = await ticket_ask_details_core(context, ticket_id, update.message.text or "")
+    if not ok and note.startswith("Please keep"):
+        context.user_data["awaiting_ticket_ask"] = ticket_id   # too long: type it again
+    await update.message.reply_text(note)
+
+
+async def ticket_more_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """The customer tapped ✍️ Reply under the admin's question."""
+    query = update.callback_query
+    ticket_id = int(query.data.split(":", 1)[1])
+    ticket = db_get_ticket(ticket_id)
+    if not ticket or ticket[1] != query.from_user.id:
+        await query.answer("That ticket isn't available.", show_alert=True)
+        return
+    if ticket[9] == "resolved":
+        await query.answer(f"Ticket #{ticket_id} is already resolved. Open a new one if you still need help.",
+                           show_alert=True)
+        return
+    await query.answer()
+    stash_collection_state(context.user_data)
+    context.user_data["awaiting_ticket_field"] = "more"
+    context.user_data["ticket_id"] = ticket_id
+    await context.bot.send_message(
+        chat_id=query.from_user.id, text=f"✍️ Send the details for ticket #{ticket_id}: a message or a screenshot.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="cust_cancel")]]))
+
+
+async def ticket_more_reply(update: Update, context: ContextTypes.DEFAULT_TYPE, photo_file_id: str = None):
+    """The customer's answer (text, or a photo with its caption): added to the ticket and sent to the admin."""
+    ticket_id = context.user_data.pop("ticket_id", None)
+    context.user_data.pop("awaiting_ticket_field", None)
+    chat_id = update.effective_chat.id
+    ticket = db_get_ticket(ticket_id) if ticket_id else None
+    if not ticket or ticket[9] == "resolved":
+        await update.message.reply_text("That ticket is already closed. Open a new one if you still need help.")
+        await restore_collection_state(context, context.user_data, chat_id)
+        return
+    text = ((update.message.caption if photo_file_id else update.message.text) or "").strip()[:2000]
+    when = datetime.utcnow().strftime("%Y-%m-%d %H:%M")
+    added = f"📝 Customer added ({when} UTC): " + (text or "(a screenshot)") + (" [+ screenshot]" if photo_file_id and text else "")
+    db_set_ticket_message(ticket_id, message=((ticket[7] + "\n\n") if ticket[7] else "") + added)
+    if photo_file_id and not ticket[8]:
+        db_set_ticket_message(ticket_id, photo_file_id=photo_file_id)
+    await update.message.reply_text(f"✅ Sent to ticket #{ticket_id}. We'll get back to you as soon as possible.")
+    if ADMIN_CHAT_ID:
+        head = f"📝 Ticket #{ticket_id} — {_who(ticket[1], ticket[2])} sent more details:\n\n" + (text or "(a screenshot)")
+        try:
+            if photo_file_id:
+                await context.bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=photo_file_id, caption=head[:1024],
+                                             reply_markup=ticket_admin_buttons(ticket_id))
+            else:
+                await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text=head[:4096],
+                                               reply_markup=ticket_admin_buttons(ticket_id))
+        except Exception:
+            logger.exception("ticket #%s: couldn't send the customer's details to the admin", ticket_id)
+    await restore_collection_state(context, context.user_data, chat_id)
 
 
 async def ticket_resolve_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -32120,6 +32292,9 @@ async def text_state_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if context.user_data.get("awaiting_ticket_resolution"):
             await ticket_resolution_reply(update, context)
             return
+        if context.user_data.get("awaiting_ticket_ask"):
+            await ticket_ask_reply(update, context)
+            return
         if context.user_data.get("awaiting_ticket_edit_answer"):
             await ticket_edit_answer_reply(update, context)
             return
@@ -32168,6 +32343,12 @@ async def text_state_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if context.user_data.get("awaiting_ticket_field") == "message":
         await ticket_field_reply(update, context)
+        return
+    if context.user_data.get("awaiting_ticket_field") == "screenshot" and context.user_data.get("ticket_id"):
+        await ticket_screenshot_still_needed(update, context)
+        return
+    if context.user_data.get("awaiting_ticket_field") == "more":
+        await ticket_more_reply(update, context)
         return
 
     # One-shot "browse" steps: forgotten after 30 minutes, so a question days later isn't taken as a book link
@@ -38819,6 +39000,9 @@ def main():
     app.add_handler(CallbackQueryHandler(tickets_back, pattern=r"^tickets_back$"))
     app.add_handler(CallbackQueryHandler(ticket_view, pattern=r"^ticketview:"))
     app.add_handler(CallbackQueryHandler(ticket_resolve_start, pattern=r"^ticketresolve:"))
+    app.add_handler(CallbackQueryHandler(ticket_ask_start, pattern=r"^tkask:\d+$"))
+    app.add_handler(CallbackQueryHandler(ticket_ask_cancel, pattern=r"^tkaskcancel:\d+$"))
+    app.add_handler(CallbackQueryHandler(ticket_more_start, pattern=r"^tkmore:\d+$"))
     app.add_handler(CallbackQueryHandler(ticket_resolve_skip_or_cancel, pattern=r"^ticketres(skip|cancel):"))
     app.add_handler(CallbackQueryHandler(tickets_resolve_all_confirm, pattern=r"^tickets_resolveall$"))
     app.add_handler(CallbackQueryHandler(tickets_resolve_all_do, pattern=r"^tickets_resolveall_yes$"))

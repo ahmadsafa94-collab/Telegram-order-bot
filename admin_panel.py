@@ -2878,17 +2878,18 @@ def _live_ticket(ticket_id: int) -> dict:
 
 @route("shop/ticket/answer", "POST")
 async def api_shop_ticket_answer(request, sess):
-    """{id, mode: "resolve" | "edit", message?, idem}: resolve an open ticket with the typed answer (or the standard
-    one), or correct the answer of a resolved one. An explicit mode: a resolve that crosses a resolve in Telegram is
+    """{id, mode: "resolve" | "edit" | "ask", message?, idem}: resolve an open ticket with the typed answer (or the
+    standard one), correct the answer of a resolved one, or 💬 ask the customer for more details (an open ticket stays
+    open; owner, 18 Dec 2026). An explicit mode: a resolve that crosses a resolve in Telegram is
     "already", never an unasked correction."""
     data, replay = await _shop_action(request, sess, "tickets")
     if replay is not None:
         return replay
     try:
         tid, mode = _int_id(data.get("id")), data.get("mode")
-        if mode not in ("resolve", "edit"):
+        if mode not in ("resolve", "edit", "ask"):
             raise PanelError(400, "Invalid request.", "bad_request")
-        message = _text(data, "message", required=mode == "edit")
+        message = _text(data, "message", required=mode in ("edit", "ask"))
         silent = data.get("silent") is True   # owner, 8 Dec 2026: resolve without telling the customer
         if silent and (mode != "resolve" or message):
             raise PanelError(400, "Invalid request.", "bad_request")
@@ -2901,6 +2902,17 @@ async def api_shop_ticket_answer(request, sess):
         return _done(data, {"ok": False, "error": "That ticket no longer exists.", "code": "missing",
                             "live": {"status": "missing"}}, 404)
     ctx = _ctx(request)
+    if mode == "ask":
+        if ticket[9] == "resolved":
+            audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "already"}, "refused")
+            return _done(data, {"ok": False, "error": f"Ticket #{tid} is already resolved.", "code": "already",
+                                "live": _live_ticket(tid)}, 409)
+        ok, note = await S.ticket_ask_details_core(ctx, tid, message)
+        audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "len": len(message),
+                                             "result": "ok" if ok else "failed"}, "ok" if ok else "refused")
+        if not ok:
+            return _done(data, {"ok": False, "error": note, "code": "failed", "live": _live_ticket(tid)}, 409)
+        return _done(data, {"ok": True, "note": note, "live": _live_ticket(tid)})
     if mode == "resolve":
         if ticket[9] == "resolved":
             audit("shop_ticket", request, sess, {"ticket": tid, "mode": mode, "result": "already"}, "refused")

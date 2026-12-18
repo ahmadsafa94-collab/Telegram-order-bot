@@ -602,7 +602,7 @@ async function wtOpenDelivery(did){
 // ── "Open a ticket" (owner, 6 Dec 2026): on every delivered subscription (its row and its card). The bot's own ticket
 // flow for that delivery (the Mini App's "🎫 Send a ticket" continues it in the Telegram chat): the server gives the
 // same choices (Uptodate, iMD with its self-help steps, or the generic ones, ticket_choices_for_item), the customer adds
-// a message and an optional screenshot, and the ticket is made and sent to the admin exactly as there; it then shows
+// a message and a screenshot (required since 18 Dec 2026), and the ticket is made and sent to the admin exactly as there; it then shows
 // under Help → My tickets.
 function wtTicketBtn(did,cls){
   const b=document.createElement('button'); b.type='button'; b.className='wt-tk-btn '+(cls||''); b.dataset.did=String(did);
@@ -640,9 +640,9 @@ async function wtOpenTicket(did){
   });
   const ml=wtEl('<label class="wt-card-sec" for="wtTkMsg">Describe the problem</label>'); body.appendChild(ml);
   const ta=document.createElement('textarea'); ta.id='wtTkMsg'; ta.className='wt-tk-msg'; ta.maxLength=2000; ta.rows=4; ta.placeholder='What happens, and what you have tried'; body.appendChild(ta);
-  const pl=wtEl('<label class="wt-tk-file"><input type="file" accept="image/jpeg,image/png,image/webp" id="wtTkFile"><span>Add a screenshot (optional)</span></label>'); body.appendChild(pl);
+  const pl=wtEl('<label class="wt-tk-file"><input type="file" accept="image/jpeg,image/png,image/webp" id="wtTkFile"><span>Add a screenshot (required)</span></label>'); body.appendChild(pl);
   const fi=pl.querySelector('input');
-  fi.onchange=()=>{ const f=fi.files&&fi.files[0]; wtTk.photo=''; pl.querySelector('span').textContent=f?f.name:'Add a screenshot (optional)';
+  fi.onchange=()=>{ const f=fi.files&&fi.files[0]; wtTk.photo=''; pl.querySelector('span').textContent=f?f.name:'Add a screenshot (required)';
     if(!f){ wtTk.reading=null; return; }
     wtTk.reading=new Promise(res=>{ const r=new FileReader(); r.onload=()=>{ wtTk.photo=String(r.result||'').split(',')[1]||''; res(); }; r.onerror=()=>res(); r.readAsDataURL(f); }); };
   const err=document.createElement('p'); err.className='wt-tk-err'; err.setAttribute('role','alert'); body.appendChild(err);
@@ -651,7 +651,7 @@ async function wtOpenTicket(did){
     err.textContent='';
     if(wtTk.reading) await wtTk.reading;
     if(!wtTk.choice){ err.textContent='Choose what the problem is.'; return; }
-    if(!ta.value.trim()&&!wtTk.photo){ err.textContent='Describe the problem, or add a screenshot.'; return; }
+    if(!wtTk.photo){ err.textContent='Please add a screenshot of the problem.'; return; }   // required (owner, 18 Dec 2026)
     send.disabled=true; send.textContent='Sending…';
     const r=await webApi('POST','ticket',{delivery_id:wtTk.did,choice:wtTk.choice,message:ta.value.trim(),photo:wtTk.photo||undefined});
     send.disabled=false; send.textContent='Send ticket';

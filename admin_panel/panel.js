@@ -1502,7 +1502,10 @@
       rs.addEventListener("click", function () { if (!ta.value.trim()) { ta.focus(); return; } go(rs, "resolve", true)(); });
       var quiet = h("button", { class: "btn line", type: "button", text: "🔕 Resolve without telling the customer" });
       std.addEventListener("click", go(std, "resolve", false)); quiet.addEventListener("click", go(quiet, "resolve", false, true));
-      btns.push(rs, std, quiet);
+      // 💬 Ask for more details (owner, 18 Dec 2026): the typed text goes to the customer as a question; the ticket stays open
+      var ask = h("button", { class: "btn line", type: "button", text: "💬 Ask for more details" });
+      ask.addEventListener("click", function () { if (!ta.value.trim()) { ta.focus(); return; } go(ask, "ask", true)(); });
+      btns.push(rs, ask, std, quiet);
     }
     acts.appendChild(ta); acts.appendChild(h("div", { class: "wacts" }, btns));
   }
