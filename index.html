@@ -672,6 +672,10 @@ body:has(.overlay.on) .toast.on{transform:translateX(-50%) translateY(0)}
 body:has(.floating-checkout.vis) .az-strip{bottom:calc(var(--tabh) + 86px)}
 #durList .card{margin-bottom:6px}
 .panel-row .az-av{display:none}   /* the letter heading above says it already */
+/* brand logos (19 Dec 2026): a white rounded square, also in All Subscriptions rows (where the letter is hidden) */
+.panel-row .az-av.br,.az-av.br{display:flex;background:#fff;padding:3px;border:1px solid rgba(var(--fg-rgb),.08)}
+.br-wrap{width:34px;height:34px;flex-shrink:0;border-radius:10px;background:#fff;padding:3px;display:flex;border:1px solid rgba(var(--fg-rgb),.08)}
+.br-logo{width:100%;height:100%;object-fit:contain;border-radius:7px}
 .solo.panel-row{padding:11px 13px}
 body.cat-picked #catSec{min-height:calc(100vh - 60px)}   /* tiles stay put on short categories */
 .stats-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin:0 0 10px;padding:11px;border:none;
@@ -1873,6 +1877,11 @@ const LOGOS = {
   toolkit: 'img/logo-medical-toolkit.png',
   uworld: 'img/ad-uworld.jpg'
 };
+
+// Brand logos of the subscriptions (owner, 19 Dec 2026): each brand's own logo (Google's site-icon service, 96 px, img/logos/),
+// by item id (More Subscriptions) or by All Subscriptions product / group key; brands with no clear logo keep the emoji or letter.
+const BRAND_LOGOS = {"5MinuteConsult":"5minuteconsult-com","grp:aap":"aap-org","grp:access":"accessmedicine-mhmedical-com","AccessWorldmed":"accessworldmed-com","Acland’s Video Atlas of Human Anatomy":"aclandanatomy-com","ACP MKSAP 20 (2026)":"img/logo-mksap.png","ALtmetrics":"altmetric-com","American Association for Cancer Research - AACR Journals":"aacr-org","American Diabetes Association FULL JOURNALS Journals":"diabetes-org","grp:apa":"apa-org","BMJ Journals (WebProxy)":"bestpractice-bmj-com","Case Files Collection-Access":"mhmedical-com","Clinical pharmacology (WebProxy)":"elsevier-com","grp:clinicalkey":"clinicalkey-com","Cochrane Library":"cochranelibrary-com","combo products of therapeuticresearch.com":"therapeuticresearch-com","Complete Anatomy":"3d4medical-com","Dental Update":"dental-update-co-uk","DerWent (Patent)-Web Of Science":"clarivate-com","Dynamed + Dynamed Decision":"dynamed-com","Dynamedex + DynaAI":"dynamed-com","Dynamic Health":"dynamichealth-com","Embase, ClinicalKey, Sciencedirect":"elsevier-com","Emerald Journals":"emerald-com","Engineeringvilage (Compendex)":"engineeringvillage-com","ESI - Essential Science Indicators + JCR":"clarivate-com","ETG Therapeutic Guidelines (WebProxy)":"tg-org-au","ExamMaster":"exammaster-com","Expert path (WebProxy)":"elsevier-com","F.A. Davis AT Collection-Access":"fadavis-com","France-Clinicalkey Student (EMC Consult) webproxy":"clinicalkey-com","Grammarly Pro":"grammarly-com","Grammarly Pro + AI":"grammarly-com","IEEE Journals (WebProxy)":"ieee-org","IGI Global (Ebooks & Journals)":"igi-global-com","IGI Global (Journals)":"igi-global-com","InCites-Clarivate Analytics":"clarivate-com","JAMA All Journals":"jamanetwork-com","JCR-Journal Citation Reports + ESI":"clarivate-com","grp:lww":"lww-com","Mathscinet ( Ebscohost )":"ams-org","grp:medone":"thieme-com","Natural Medicines -NatMed Pro":"naturalmedicines-therapeuticresearch-com","Nature Journals (webproxy)":"nature-com","OMMBID":"ommbid-mhmedical-com","OnePetro":"onepetro-org","grp:overdrive":"overdrive-com","grp:ovid":"ovid-com","Oxford Journals (WebProxy)":"academic-oup-com","Oxford Journals and ebooks (WebProxy)":"academic-oup-com","Pediatric Patient Education":"aap-org","PEP - Psychoanalytic Electronic Publishing":"pep-web-org","pepid (WebProxy)":"pepid-com","Pharmacotherapy Principles & Practice-Access":"accesspharmacy-mhmedical-com","ProQuest Central (WebProxy)":"proquest-com","ProQuest Dissertations and Theses (WebProxy)":"proquest-com","Reaxys":"reaxys-com","Red Book 2024–2027 (AAP)":"aap-org","Rockefeller University Press":"rupress-org","Sage Journals":"sagepub-com","ScienceDirect (Type 3)":"elsevier-com","Sciencedirect, scival, ClinicalKey":"elsevier-com","Sciencedirect, Scopus, Embase, ClinicalKey, Reaxys, EngVillage":"elsevier-com","Sciencedirect, Scopus, Embase, Scival, Reaxys, EngVillage":"elsevier-com","Scopus AI":"elsevier-com","Springer Journals + ebooks":"springer-com","Statdx, ClinicalKey, Sciencedirect, Scopus, scival":"elsevier-com","Statdx, Expertpath, Immunoquery, ClinicalKey, Sciencedirect, Scopus, Scival":"elsevier-com","Statista":"statista-com","StatRef-Type 1":"statref-com","StatRef-Type 2":"statref-com","TandF ejournals (Taylor & Francis) webproxy":"taylorandfrancis-com","TandF ejournals (webproxy)":"taylorandfrancis-com","Total Patents":"lexisnexisip-com","Turnitin- Dec 2025":"turnitin-com","Turnitin- DEC 2026":"turnitin-com","Ucentral":"unboundmedicine-com","VisualDx + AI":"visualdx-com","Wiley eBooks":"wiley-com","Wiley ejournals":"wiley-com","grp:wos":"clarivate-com","dynamed":"dynamed-com","dynamedex":"dynamed-com","bmj_best_practice":"bestpractice-bmj-com","bmj_learning":"learning-bmj-com","visualdx":"visualdx-com","lexicomp":"wolterskluwer-com","accessmedicine":"accessmedicine-mhmedical-com","boardvitals":"img/logo-boardvitals.png","clinicalkey":"clinicalkey-com","sciencedirect_noai":"elsevier-com","sciencedirect_ai":"elsevier-com","statdx":"elsevier-com","nejm":"nejm-org","jama_evidence":"jamanetwork-com","scopus":"elsevier-com","springerlink":"link-springer-com","springerlink_journals":"link-springer-com","sanford_guide":"sanfordguide-com","embase":"elsevier-com","micromedex":"micromedexsolutions-com","mksap_20":"img/logo-mksap.png","Academic Search Ultimate ( Ebscohost )":"ebsco-com","Business Source Ultimate ( VIA Ebscohost )":"ebsco-com","CINAHL (Ebscohost)":"ebsco-com","CINAHL Ultimate (Ebscohost)":"ebsco-com","Dentistry & Oral Sciences (ebscohost)":"ebsco-com","grp:ebsco_ebook":"ebsco-com","grp:ebsco_ebooks":"ebsco-com","Education Source Ultimate( Ebscohost )":"ebsco-com","Library & Information Science Source ( Ebscohost )":"ebsco-com","Library, Information Science & Technology Fulltext (LISTA)":"ebsco-com","MEDLINE ( Ebscohost )":"ebsco-com","MEDLINE Ultimate (Ebscohost)":"ebsco-com","Nursing Reference Center Plus (Ebscohost)":"ebsco-com","Rehabilitation & Sports Medicine (ebscohost)":"ebsco-com","SPORTDiscus with Full Text ( Ebscohost )":"ebsco-com"};
+function brandLogo(key){ let s=BRAND_LOGOS[key]; if(s&&!s.startsWith('img/')) s='img/logos/'+s+'.webp'; return s?`<img class="br-logo" src="${s}" alt="" loading="lazy" decoding="async" width="34" height="34">`:''; }
 
 // ── Payment data ──────────────────────────────────────────────────────
 const FLAGS={Lebanon:'🇱🇧',Jordan:'🇯🇴',India:'🇮🇳',Ghana:'🇬🇭',
@@ -4788,7 +4797,8 @@ function defaultVariant(p){
 function makeGroupRow(g, members){
   const wrap=document.createElement('div'); wrap.className='pgroup'; wrap.dataset.groupKey=g.key;
   const head=document.createElement('div'); head.className='solo pgroup-head';
-  head.innerHTML=`<div class="az-av" title="${members.length} subscriptions">${members.length}</div>
+  const gl=brandLogo(g.key);
+  head.innerHTML=`${gl?`<div class="az-av br">${gl}</div>`:`<div class="az-av" title="${members.length} subscriptions">${members.length}</div>`}
     <div class="ri"><div class="rn">${escHtml(groupTitle(g))}</div><div class="rs">${members.length} subscriptions</div></div>
     ${ADMIN_EDIT?`<button class="cw-edit" title="Rename this group" onclick="event.stopPropagation();openGroupEdit('${g.key}')">✏️</button>`:''}
     <span class="chev">›</span>`;
@@ -4820,18 +4830,19 @@ function panelOf(row){
 //  · several: "from $30 · 3 options ›" — tapping the row opens a sheet with each duration and its own +.
 function makePanelRow(p){
   const d=document.createElement('div'); d.className='solo panel-row'; d.dataset.panelName=p.name;
+  const bl=brandLogo(p.group?p.group.key:p.name);
   const sel=defaultVariant(p); d.dataset.selected=sel.id;
   const several=p.variants.length>1;
   const unit=v=>hasCoworkerDiscount(v.id)?coworkerPrice(v.price,v.id):v.price;
   if(several){
     d.classList.add('multi');
     d.onclick=()=>openDurSheet(p.name);
-    d.innerHTML=`<div class="az-av">${escHtml(azLetter(p.title))}</div>
+    d.innerHTML=`${bl?`<div class="az-av br">${bl}</div>`:`<div class="az-av">${escHtml(azLetter(p.title))}</div>`}
       <div class="ri"><div class="rn">${escHtml(p.title)}</div>
         <div class="rs">from $${panelFromPrice(p)} · ${p.variants.length} options <span class="pr-in"></span></div></div>
       <span class="chev">›</span>`;
   } else {
-    d.innerHTML=`<div class="az-av">${escHtml(azLetter(p.title))}</div>
+    d.innerHTML=`${bl?`<div class="az-av br">${bl}</div>`:`<div class="az-av">${escHtml(azLetter(p.title))}</div>`}
       <div class="ri"><div class="rn">${escHtml(p.title)}</div><div class="rs">${escHtml(sel.label)}${panelSubHtml(d,p)}</div></div>
       <div class="rp">$${unit(sel)}</div>
       <button class="add-btn${cart[sel.id]?' in':''}" id="ab-${sel.id}" onclick="addPanelSelected(this)">${cart[sel.id]?'✓':'+'}</button><span class="qty-step"><button class="qs-btn minus" type="button" aria-label="One less" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),-1)">−</button><span class="qs-n">${cart[sel.id]?cart[sel.id].qty:1}</span><button class="qs-btn" type="button" aria-label="One more" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),1)">+</button></span>`;
@@ -4972,7 +4983,7 @@ function makeRow(itm,solo){
   const priceHtml = unpriced ? '<span style="font-size:11px;color:var(--hint);font-weight:600">Price not yet set</span>'
     + ((PREVIEW_CW||ADMIN_EDIT) ? `<button class="cw-edit" title="Edit this price" onclick="event.stopPropagation();openCwPriceEdit('${itm.id}')">✏️</button>` : '')
     : rowPriceHtml(itm.id, itm.price);
-  d.innerHTML=`${solo?`<div style="font-size:21px">${escHtml(String(itm.e||'📦'))}</div>`:''}
+  d.innerHTML=`${solo?(brandLogo(itm.id)?`<div class="br-wrap">${brandLogo(itm.id)}</div>`:`<div style="font-size:21px">${escHtml(String(itm.e||'📦'))}</div>`):''}
     <div class="ri"><div class="rn">${escHtml(String(itm.name))}</div><div class="rs">${escHtml(String(itm.sub||''))}</div>${promoWas(itm.id)!=null&&PROMO_DATA&&PROMO_DATA.l?`<div class="promo-note">${escHtml(PROMO_DATA.l)}</div>`:''}</div>
     <div class="rp">${priceHtml}</div>
     <button class="add-btn${oos?' oos':(cart[itm.id]?' in':'')}" id="ab-${itm.id}" ${oos?'disabled':''} onclick="${oos?`event.stopPropagation();showToast('${unpriced?'Price not yet set':'Out of stock'}')`:`addItem('${itm.id}')`}">${oos?'✕':(cart[itm.id]?'✓':'+')}</button>${oos?'':`<span class="qty-step"><button class="qs-btn minus" type="button" aria-label="One less" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),-1)">−</button><span class="qs-n">${cart[itm.id]?cart[itm.id].qty:1}</span><button class="qs-btn" type="button" aria-label="One more" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),1)">+</button></span>`}`;
