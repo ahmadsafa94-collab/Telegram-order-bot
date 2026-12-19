@@ -21916,7 +21916,8 @@ async def http_site_img(request):
         raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
     name = request.match_info.get("name", "")
     ext = os.path.splitext(name)[1].lower()
-    path = os.path.join(_WEB_DIR, "img", name)
+    # /img/logos/<name>: the subscriptions' brand logos (19 Dec 2026), one folder down, same name rule
+    path = os.path.join(_WEB_DIR, "img", *(("logos",) if request.match_info.route.resource.canonical.startswith("/img/logos/") else ()), name)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name) or ext not in _WEB_IMG_TYPES or \
             not os.path.isfile(path):
         raise web.HTTPNotFound()
@@ -27911,6 +27912,7 @@ def build_api_app(application):
     api_app.router.add_route("*", "/api/web/{name}", http_web_api)
     # 🌐 the website: any method, so with WEB_SHOP_ENABLED off every request is an unknown path's 404 as before
     api_app.router.add_route("*", "/", http_site_index)
+    api_app.router.add_route("*", "/img/logos/{name}", http_site_img)
     api_app.router.add_route("*", "/img/{name}", http_site_img)
     api_app.router.add_route("*", "/favicon.ico", http_site_favicon)   # browsers ask for it by themselves (6 Dec 2026)
     api_app.router.add_route("*", "/robots.txt", http_site_robots)      # web audit C: the website's host only
