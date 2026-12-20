@@ -33601,6 +33601,14 @@ async def generic_field_reply(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"✅ This subscription (order #{order_id}) was already delivered here, so nothing else is needed. "
             "If something isn't working, tell us.")
         return
+    _row = db_get_fulfilment(fulfilment_id) if fulfilment_id else None
+    if _row and _row[5] != "needs_info" and _unit_has_details(_row[6]):
+        # sent meanwhile from the Mini App (e.g. by another login of the same coworker account, 20 Dec 2026) or the
+        # website, and already on its way: don't overwrite them or start the set-up twice
+        await update.message.reply_text(
+            f"✅ The details of this subscription (order #{order_id}) were already sent from the Shop, so nothing else "
+            "is needed here. To change them, use ✏️ Edit details in the Shop's Pending Orders.")
+        return
 
     if item_id in TOOLKIT_ITEMS and fulfilment_id:
         # Medical Toolkit: no admin step. The account is registered and its login sent now (the order is paid: the

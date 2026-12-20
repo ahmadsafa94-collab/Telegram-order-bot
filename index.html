@@ -2752,7 +2752,7 @@ function maDrawPending(el){
       b.querySelector('.wa').textContent=x[7][2]?'Send your details again':'Fill in your account details'; b.querySelector('.wn').textContent=String(x[0]); });
     if(mine){
       // ✍️ the details in the chat only where the form isn't offered
-      need.filter(x=>x[5]!==0&&!Array.isArray(x[7])).forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ Fill in your account details — <span class="wn"></span></button>',
+      need.filter(x=>x[5]!==0&&(!Array.isArray(x[7])||PREVIEW)).forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ Fill in your account details — <span class="wn"></span></button>',
         ()=>pendAction('complete_registration',+x[2]||0,+oid)); b.querySelector('.wn').textContent=String(x[0]); });
     } else if(!fill.length){
       // 👁 an admin's preview (?previewcw, or the admin panel's) is never "another account" (20 Dec 2026)
