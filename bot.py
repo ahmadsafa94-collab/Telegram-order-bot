@@ -19945,6 +19945,21 @@ async def submit_unit_details(application, row, data: dict, via: str, imd_retry:
     return 200, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."}
 
 
+async def http_shop_data(request):
+    """GET ?uid&tok: this customer's (or coworker login's) current Shop data, the same as a fresh personal link's subs=
+    (_shop_data_for). A Shop opened from an older message's button carries the orders as they were when it was sent; the
+    page swaps them for these (owner, 20 Dec 2026: "Where is order 942 why doesn't it show"). Not the admin (their own
+    Shop is the ✏️ edit mode, with its own data); not in a preview."""
+    from aiohttp import web
+    headers = {**_imd_search_cors_headers(), "Cache-Control": "no-store"}
+    user_id = _verify_request_user(request)
+    if not user_id:
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    if user_id == ADMIN_CHAT_ID or _PREVIEW.get():
+        return web.json_response({"ok": False, "error": "Not available"}, status=403, headers=headers)
+    return web.json_response({"ok": True, "subs": _shop_data_for(user_id)}, headers=headers)
+
+
 async def http_app_version(request):
     """GET: the Mini App's current version (its index.html's hash, the ?v= of every Shop link). A page opened from an
     older button reloads itself with this one, so Telegram's saved copy of an old link never shows old code
@@ -27850,6 +27865,7 @@ def build_api_app(application):
     api_app.router.add_options("/api/my_purchase_history", http_imd_search_options)
     api_app.router.add_get("/health", http_health)
     api_app.router.add_get("/api/app_version", http_app_version)
+    api_app.router.add_get("/api/shop_data", http_shop_data)
     api_app.router.add_get("/api/public_catalog", http_public_catalog)
     api_app.router.add_get("/api/customer_orders", http_customer_orders)
     api_app.router.add_get("/api/customer_chat", http_customer_chat)

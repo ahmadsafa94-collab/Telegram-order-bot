@@ -6197,6 +6197,19 @@ function showToast(msg){
 // ── Main button ───────────────────────────────────────────────────────
 tg.MainButton.onClick(submitOrder);
 
+// 🔄 The orders as they are now (20 Dec 2026): a personal link carries them as they were when its message was sent, so a
+// Shop opened from an older button would miss newer orders. Swapped in once the page is up; the catalogue stays.
+if (!WEB_MODE && !PREVIEW && !PREVIEW_CW && !ADMIN_EDIT && API_BASE && AUTH_UID && AUTH_TOK && _qs.get('subs')) {
+  fetch(withAuth('/api/shop_data'), {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(d => {
+    if (!d || !d.ok || !d.subs || typeof d.subs !== 'object' || !Array.isArray(d.subs.p)) return;
+    SUBS_DATA = Object.assign(SUBS_DATA || {}, {p: d.subs.p, d: d.subs.d || [], oi: d.subs.oi || {}},
+      'dm' in d.subs ? {dm: d.subs.dm} : {}, 'an' in d.subs ? {an: d.subs.an} : {});
+    try { setTabBadges(); } catch (e) {}
+    const on = document.querySelector('.tabbar .tb.on'), tab = on && on.dataset.tab;
+    try { if (tab === 'pending') renderPending(); else if (tab === 'subs' && !document.getElementById('subsSearchInput').value) renderOrders(); } catch (e) {}
+  }).catch(() => {});
+}
+
 // ── Ad banner (swipeable announcements) ─────────────────────────────────
 // Earlier ads (kept in LOGOS to bring back): @Medicaltoolkit_bot (LOGOS.adMedicToolkit, link
 // https://t.me/Medicaltoolkit_bot) and UWorld Qbanks in iMD (LOGOS.uworld, goToCategory 'imd').
