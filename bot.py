@@ -32857,8 +32857,9 @@ def toolkit_gift_queue(fulfilment_id: int, order_id: int, user_id: int, item_id:
     if db_replacement_for_order(order_id) is not None:
         logger.info("🎁 order #%s unit %s: a registration again, no second Toolkit bonus", order_id, fulfilment_id)
         return False
-    if not is_web_user(user_id) and db_get_user_coworker(user_id):
-        # a coworker's order is for their own customer, and coworkers don't deal in the Toolkit (18 Dec 2026)
+    if _order_coworker_id(order_id) or (not is_web_user(user_id) and db_get_user_coworker(user_id)):
+        # a coworker's order is for their own customer, and coworkers don't deal in the Toolkit (18 Dec 2026); the
+        # order's own coworker too, whoever is logged in now (owner, 20 Dec 2026: "should not be sent to coworkers")
         logger.info("🎁 order #%s unit %s: a coworker's order, no Toolkit bonus", order_id, fulfilment_id)
         return False
     tg, email = None, None
@@ -32978,6 +32979,14 @@ async def toolkit_gift_push_once(bot=None) -> int:
         conn.close()
         done = 0
         for fid, order_id, tg, email, tries, alerted, password in rows:
+            if _order_coworker_id(order_id):
+                # a coworker's order queued before 20 Dec 2026: never sent (owner: not for coworkers)
+                conn = _tk_gift_db()
+                conn.execute("UPDATE toolkit_gift_outbox SET sent_at = ?, status = 'coworker', password = NULL "
+                             "WHERE fulfilment_id = ?", (datetime.utcnow().isoformat(timespec="seconds"), fid))
+                conn.commit(); conn.close()
+                logger.info("🎁 order #%s unit %s: a coworker's order, Toolkit bonus dropped", order_id, fid)
+                continue
             payload = {"key": f"shop-unit-{fid}", "days": TOOLKIT_GIFT_DAYS, "order_id": order_id}
             payload.update({"telegram_id": tg} if tg else {"email": email})
             if not tg and password:
