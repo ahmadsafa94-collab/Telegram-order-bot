@@ -17214,6 +17214,10 @@ _WEB_ORDER_EMAILS = {
                    "you wrote to us in the chat at medicaccounts.app"),
     "message": ("New message from Medic Accounts", "You have a new message from our team:",
                 "you have an account at medicaccounts.app"),
+    # 🎁 the Toolkit bonus (owner, 20 Dec 2026: "send the website customers an email about it"): what they got and
+    # where to find it; the login itself stays in Messages (_WEB_TEXTLESS_KINDS)
+    "toolkit_gift": ("🎁 15 days of Medical Toolkit free with your order {o}", "",
+                     "you placed order {o} at medicaccounts.app"),
 }
 # bodies that carry a login: never put in the email (owner, 6 Dec 2026; WEB_EMAIL_LOGINS is gone)
 _WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
@@ -17224,6 +17228,10 @@ _WEB_TEXTLESS_KINDS = {
     "message": "You have a new message from Medic Accounts. Log in to read it: {site}",
     "ticket_answer": "We answered your ticket. Log in to read it: {site}",
     "chat_reply": "You have a reply in the chat. Log in to read it: {site}",
+    "toolkit_gift": ("Good news: your order {o} comes with 15 days of Medical Toolkit Basic for free. "
+                     "Your Medical Toolkit login (or the account the days were added "
+                     "to) is waiting in Messages: log in at {site} and open ✉️ Messages, then sign in at "
+                     "medicaltoolkit.app."),
 }
 # a message that looks like a login, a code or a serial isn't put in the email (owner, 6 Dec 2026; widened in the final
 # review): anywhere in the text, markdown around the label, ":", "=", " - ", "is"/"was", /Redeem, and the Arabic labels;
@@ -17273,7 +17281,7 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     if kind in _WEB_LOGIN_KINDS:
         bodies = []                          # the details stay on the website (owner, 6 Dec 2026)
     elif kind in _WEB_TEXTLESS_KINDS:
-        bodies, intro = [], _WEB_TEXTLESS_KINDS[kind].format(site=site)   # B2: never the text itself
+        bodies, intro = [], _WEB_TEXTLESS_KINDS[kind].format(site=site, o=o)   # B2: never the text itself
     elif _web_mail_masked(kind, bodies):
         bodies = ["You have a new message about your account. For your security it is not included in this email: "
                   "log in to the website to read it."]
@@ -33129,7 +33137,7 @@ async def _toolkit_gift_tell_web(bot) -> None:
         conn.close()
     for fid, order_id, user_id, username, password, new_account in rows:
         try:
-            with web_event("message", order_id):
+            with web_event("toolkit_gift", order_id):   # Messages in full + its own email (no login in it)
                 await bot.send_message(chat_id=user_id, text=_tk_gift_web_text(username, password, bool(new_account)))
         except Exception:
             logger.exception("🎁 order #%s unit %s: couldn't send the Toolkit login (tried again later)", order_id, fid)
