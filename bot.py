@@ -30841,6 +30841,18 @@ def _unit_details_out(fid: int, row, admin: bool) -> dict:
         "editable": problem is None, "problem": problem or "", "account_type": _unit_account_type(row[6]),
         "fields": {k: str(v) for k, v in info.items() if k in REGISTER_FIELDS[("generic", "new")] + REGISTER_FIELDS[("generic", "renew")]},
     }
+    if _reask_waiting(fid, row[5]):
+        # 🔁 asked again (20 Dec 2026): what was sent before and the admin's note, for the ✍️ form in the Mini App
+        reask = db_get_reask(fid)
+        prev = reask.get("prev") if isinstance(reask.get("prev"), dict) else {}
+        out["asked_again"] = {
+            "note": str(reask.get("note") or "")[:REASK_NOTE_MAX],
+            "type": reask.get("type") if reask.get("type") in ("new", "renew") else "",
+            "prev_type": "renew" if prev.get("account_type") in ("renew", "renewal") else ("new" if prev else ""),
+            "prev": {k: str(v) for k, v in prev.items() if isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                     and k not in ("account_type", "imd2y_step", "imd2y_username")},
+            "prev_lines": [[label, REASK_TYPE_WORDS.get(v, v) if label == "Account type" else v]
+                           for label, v in fulfilment_info_fields(json.dumps(prev)) if label != "imd2y_step"]}
     if admin:
         # 🔀 Change subscription (24 Nov 2026): only ever in the admin's answer
         change_problem = _change_item_problem(row)
