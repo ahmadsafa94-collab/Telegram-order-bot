@@ -1558,6 +1558,18 @@ const API_BASE = (WEB_MODE || PREVIEW) ? location.origin
 // so My Orders/purchase history can show THAT coworker's data too, not
 // just the catalog's preview pricing — see withAuth() below.
 const PREVIEW_CW = _qs.get('previewcw') || '';
+// An old Shop button (a message sent before an update) carries its old ?v=, and Telegram may show the copy it saved for
+// it: ask the API for the current version and reload once with it (20 Dec 2026). Never in a preview or on the website.
+if (!WEB_MODE && !PREVIEW && API_BASE && _qs.get('v')) {
+  fetch(API_BASE + '/api/app_version', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(d => {
+    const v = d && d.v ? String(d.v) : '';
+    if (!v || v === _qs.get('v') || !/^[0-9a-f]{6,40}$/.test(v)) return;
+    let done = ''; try { done = sessionStorage.getItem('ma_reload_v') || ''; } catch (e) {}
+    if (done === v) return;   // once per version: never a reload loop
+    try { sessionStorage.setItem('ma_reload_v', v); } catch (e) {}
+    const u = new URL(location.href); u.searchParams.set('v', v); location.replace(u.href);
+  }).catch(() => {});
+}
 const CW_NAME = (SUBS_DATA && SUBS_DATA.cwn) || 'this coworker';
 // Set only on the admin's own Shop link (bot.py's _shop_url): shows a ✏️ to
 // change an item's regular price for everyone. The server re-checks who asks.

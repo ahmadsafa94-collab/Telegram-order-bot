@@ -19945,6 +19945,14 @@ async def submit_unit_details(application, row, data: dict, via: str, imd_retry:
     return 200, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."}
 
 
+async def http_app_version(request):
+    """GET: the Mini App's current version (its index.html's hash, the ?v= of every Shop link). A page opened from an
+    older button reloads itself with this one, so Telegram's saved copy of an old link never shows old code
+    (owner, 20 Dec 2026: the re-asked details didn't show from the re-ask message's button). Public, nothing else."""
+    from aiohttp import web
+    return web.json_response({"v": MINI_APP_VERSION}, headers={**_imd_search_cors_headers(), "Cache-Control": "no-store"})
+
+
 async def http_fill_unit_details(request):
     """POST ?uid&tok {fulfilment_id, account_type: new|renew, fields: {…}}: ✍️ Fill in your account details right in the
     Mini App's Pending Orders (owner, 20 Dec 2026: "without even clicking the button in the bot … allow them to do the
@@ -27841,6 +27849,7 @@ def build_api_app(application):
     api_app.router.add_get("/api/my_purchase_history", http_my_purchase_history)
     api_app.router.add_options("/api/my_purchase_history", http_imd_search_options)
     api_app.router.add_get("/health", http_health)
+    api_app.router.add_get("/api/app_version", http_app_version)
     api_app.router.add_get("/api/public_catalog", http_public_catalog)
     api_app.router.add_get("/api/customer_orders", http_customer_orders)
     api_app.router.add_get("/api/customer_chat", http_customer_chat)
