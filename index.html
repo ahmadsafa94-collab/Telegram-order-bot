@@ -3330,12 +3330,49 @@ let adminPendTab='deliver', adminBooks=[];
 function drawAdminPendTabs(){
   const seg=document.getElementById('apSeg'); seg.style.display='block';
   seg.innerHTML='<div class="seg"><button class="'+(adminPendTab==='deliver'?'on':'')+'" onclick="setAdminPendTab(\'deliver\')">To deliver ('+adminPending.length+')</button>'+
-    '<button class="'+(adminPendTab==='books'?'on':'')+'" onclick="setAdminPendTab(\'books\')">Book requests ('+adminCounts.books_open+')</button></div>';
+    '<button class="'+(adminPendTab==='books'?'on':'')+'" onclick="setAdminPendTab(\'books\')">Book requests ('+adminCounts.books_open+')</button>'+
+    '<button class="'+(adminPendTab==='deleted'?'on':'')+'" onclick="setAdminPendTab(\'deleted\')">🗑 Deleted</button></div>';
+}
+// 🗑 Deleted orders (owner, 20 Dec 2026): kept forever, ♻️ Restore. Customer values only via textContent
+let adoQ='',adoT=null;
+function renderAdminDeleted(){
+  const el=document.getElementById('pendingContent');
+  el.innerHTML='<input id="adoQ" class="cw-input" placeholder="🔎 Order # (e.g. 942), customer or item" aria-label="Search deleted orders" autocomplete="off" style="margin-bottom:8px"><div class="t-meta" id="adoN" style="margin:0 0 8px"></div><div id="adoL">'+loadingHtml+'</div>';
+  const q=document.getElementById('adoQ'); q.value=adoQ;
+  q.oninput=()=>{ clearTimeout(adoT); adoT=setTimeout(()=>{ adoQ=q.value.trim(); loadAdminDeleted(); },400); };
+  return loadAdminDeleted();
+}
+async function loadAdminDeleted(){
+  const L=document.getElementById('adoL'), N=document.getElementById('adoN'); if(!L) return;
+  const mk=(t,c,x)=>{ const e=document.createElement(t); if(c) e.className=c; if(x!=null) e.textContent=x; return e; };
+  try{
+    const want=adoQ, d=await apiGet('/api/admin_deleted_orders?q='+encodeURIComponent(want));
+    if(adminPendTab!=='deleted'||want!==adoQ) return;
+    L.textContent=''; N.textContent=d.total+' deleted order'+(d.total===1?'':'s')+(want?' match':'')+(d.items.length<d.total?' · newest '+d.items.length+' shown':'');
+    if(!d.items.length) L.appendChild(mk('div','search-empty',want?'No deleted order matches.':'No deleted orders.'));
+    d.items.forEach(i=>{
+      const c=mk('div','t-card'), top=mk('div','t-top');
+      top.append(mk('div','t-title','Order #'+i.order_id+' · '+i.customer),mk('span','t-pill open','was '+(i.status||'?')));
+      c.append(top,mk('div','t-meta',(i.items.join(', ')||'—')+' · '+i.total+' · placed '+(i.created||'?')+' · '+i.units+' item(s)'+(i.delivered?', '+i.delivered+' delivered':'')),
+        mk('div','t-meta','🗑 Deleted '+i.deleted_at+(i.deleted_by?' by '+i.deleted_by:'')+(i.coworker?' · 🤝 '+i.coworker:'')));
+      if(!i.can_restore) c.appendChild(mk('div','t-meta',i.why));
+      else{ const b=mk('button','tk-btn','♻️ Restore'); b.style.marginTop='8px'; b.onclick=()=>restoreAdminOrder(i,b); c.appendChild(b); }
+      L.appendChild(c);
+    });
+  }catch(e){ L.innerHTML=failHtml(e); }
+}
+function restoreAdminOrder(i,b){
+  askConfirm('Restore order #'+i.order_id+' ('+i.customer+')? It comes back as it was when deleted. The customer is not told.',async()=>{
+    b.disabled=true;
+    try{ const d=await adminPost('/api/admin_restore_order',{order_id:i.order_id}); showToast(d.note||'♻️ Order restored'); loadAdminDeleted(); refreshAdminCounts(); }
+    catch(e){ showToast(e.message); b.disabled=false; }
+  });
 }
 function setAdminPendTab(t){ adminPendTab=t; renderAdminPending(); }
 async function renderAdminPending(){
   drawAdminPendTabs(); refreshAdminCounts();
   if(adminPendTab==='books') return renderAdminBooks();
+  if(adminPendTab==='deleted') return renderAdminDeleted();
   const el=document.getElementById('pendingContent'); el.innerHTML=loadingHtml;
   try{
     const data=await apiGet('/api/admin_pending');

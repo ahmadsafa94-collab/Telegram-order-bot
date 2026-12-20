@@ -13,7 +13,7 @@
   if (!P) return;
   var h = P.h, api = P.api, msg = P.msg, setMsg = P.setMsg, busy = P.busy, kv = P.kvCopy;
   var O = { seg: "pending", flash: null, d: null, dq: "", dl: [], dseq: 0 };
-  var SEGS = [["pending", "Pending"], ["delivered", "Delivered"], ["sheet", "📑 Excel"]];
+  var SEGS = [["pending", "Pending"], ["delivered", "Delivered"], ["deleted", "🗑 Deleted"], ["sheet", "📑 Excel"]];
   P.tabs.orders = screenOrders;
 
   function live() { return P.st.tab === "orders"; }
@@ -35,7 +35,7 @@
     if (O.flash) { setMsg(box, O.flash[0], O.flash[1]); O.flash = null; }
     if (O.seg === "sheet") return P.ordersSheet ? P.ordersSheet(body, box) : null;   // sheet.js (G15)
     if (P.sheetPurge) P.sheetPurge();   // the 📑 rows (logins, passwords) leave memory with the segment
-    return O.seg === "delivered" ? delivered(body, box) : pending(body, box);
+    return O.seg === "delivered" ? delivered(body, box) : O.seg === "deleted" ? deletedOrders(body, box) : pending(body, box);
   }
 
   // one write: a fresh check when the server asks for it (or always, stepup), the button busy meanwhile, the answer's
@@ -204,6 +204,55 @@
       var r = await run(go, "shop/orders/delete", { order_id: o.order_id, expect_units: n, idem: key }, err, true);
       if (r && (r.ok || r.status === 409 || r.status === 404)) { close(); redrawAfter(r); }
     });
+  }
+
+  // --- 🗑 Deleted orders (owner, 20 Dec 2026): every deleted order whose copy is kept (forever), ♻️ Restore -----------
+  function deletedOrders(body, box) {
+    body.textContent = "";
+    var search = h("input", { type: "text", id: "dordSearch", maxlength: "64", autocomplete: "off", "aria-label": "Search deleted orders",
+      placeholder: "🔎 Order #, customer, coworker or item" });
+    search.value = O.xq || "";
+    var count = h("p", { class: "muted small", id: "dordCount" }), list = h("div", { class: "stack", id: "dordList" });
+    body.appendChild(search); body.appendChild(count); body.appendChild(list);
+    var timer = null;
+    search.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () { O.xq = search.value.trim(); loadDeleted(count, list, box); }, 350);
+    });
+    return loadDeleted(count, list, box);
+  }
+  async function loadDeleted(count, list, box) {
+    var seq = ++O.dseq;
+    list.textContent = ""; list.appendChild(h("p", { class: "muted", text: "Loading…" }));
+    var r = await api("GET", "shop/orders/deleted?q=" + encodeURIComponent(O.xq || ""));
+    if (!live() || O.seg !== "deleted" || seq !== O.dseq) return;
+    list.textContent = "";
+    if (!r.ok) { list.appendChild(msg("err", r.error || "Couldn't load.")); return; }
+    count.textContent = r.total + " deleted order" + (r.total === 1 ? "" : "s") + (O.xq ? " match your search" : "") +
+      (r.items.length < r.total ? " · newest " + r.items.length + " shown" : "");
+    if (!r.items.length) { list.appendChild(h("div", { class: "card empty" }, [h("p", { class: "muted", text: O.xq ? "No deleted order matches your search." : "No deleted orders." })])); return; }
+    r.items.forEach(function (i) { list.appendChild(deletedCard(i, r, box)); });
+  }
+  function deletedCard(i, r, box) {
+    var t = [["red", "🗑 Deleted " + i.deleted_at], ["", "was " + (i.status || "?")]];
+    if (i.coworker) t.push(["", "🤝 " + i.coworker]);
+    if (i.deleted_by) t.push(["", "by " + i.deleted_by]);
+    var card = h("section", { class: "card stack wcard ddeleted", id: "dord-" + i.order_id }, [
+      h("b", { text: "Order #" + i.order_id + " · " + i.customer }),
+      h("p", { class: "muted small", text: (i.items.join(", ") || "—") + " · " + i.total + " · placed " + (i.created || "?") +
+        " · " + i.units + " item(s)" + (i.delivered ? ", " + i.delivered + " delivered" : "") }),
+      h("div", { class: "otags" }, t.map(function (x) { return h("span", { class: "pill " + x[0], text: x[1] }); }))]);
+    if (!i.can_restore) { card.appendChild(h("p", { class: "muted small", text: i.why || "Can't be restored." })); return card; }
+    if (!(r.can || {}).orders) return card;
+    var b = h("button", { class: "btn line small", type: "button", text: "♻️ Restore" }), key = P.idem();
+    b.addEventListener("click", async function () {
+      if (!confirm("Restore order #" + i.order_id + " (" + i.customer + ")? It comes back as it was when deleted (the customer isn't told).")) return;
+      var res = await run(b, "shop/orders/restore", { order_id: i.order_id, idem: key }, box, true);
+      if (fresh(res)) key = P.idem();
+      if (res && res.ok) { O.flash = ["ok", res.note || "Restored."]; screenOrders(); }
+    });
+    card.appendChild(b);
+    return card;
   }
 
   // a cached refusal (404 / 409) answers the same idem forever: the next try needs a new one

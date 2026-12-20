@@ -390,8 +390,35 @@ async def api_orders_delete(request, sess):
     if units != expect:
         return _finish(request, sess, data, "orders_delete", detail, 409, {"error": (
             f"Order #{oid} changed meanwhile (it now has {units} item(s) waiting). Check it again before deleting.")})
-    status, payload = await s.admin_delete_order_core(_app(request), oid)   # no await inside: counted and deleted at once
+    status, payload = await s.admin_delete_order_core(_app(request), oid, by="admin · admin panel")   # no await inside
     return _finish(request, sess, data, "orders_delete", detail, status, payload)
+
+
+# --- 🗑 Deleted orders · ♻️ Restore (owner, 20 Dec 2026: "Show deleted orders as well", kept forever) -------------------
+
+@route("shop/orders/deleted", "GET")
+async def api_orders_deleted(request, sess):
+    """?q= (an order number, or text): every deleted order whose copy was kept (bot.db_deleted_orders), newest first.
+    Order, customer, coworker, items, total, status, when and by whom; no account details."""
+    q = request.query.get("q", "")
+    if len(q) > 64:
+        raise PanelError(400, "Search is too long.", "bad_request")
+    items, total = S().db_deleted_orders(q)
+    return _j({"ok": True, "items": items, "total": total, "can": can()})
+
+
+@route("shop/orders/restore", "POST")
+async def api_orders_restore(request, sess):
+    """{order_id, idem}: ♻️ Restore a deleted order from its saved copy (bot.admin_restore_order_core, as /restoreorder).
+    Refused (409) when the number is in use again or the order was a 🔁 registration again."""
+    data, replay = await ap._shop_action(request, sess, "orders", stepup=True)
+    if replay is not None:
+        return replay
+    oid = data.get("order_id")
+    if isinstance(oid, bool) or not isinstance(oid, int) or not 0 < oid < 2 ** 62:
+        _bad(data)
+    status, payload = S().admin_restore_order_core(oid)
+    return _finish(request, sess, data, "orders_restore", {"order": oid}, status, payload)
 
 
 # === Delivered (G14) ======================================================================================================

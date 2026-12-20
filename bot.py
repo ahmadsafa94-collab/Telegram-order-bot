@@ -3051,8 +3051,9 @@ def db_init():
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS chat_log_user ON chat_log (user_id, id)")
-    # Copy of an order (order, units, deliveries) taken just before it is deleted, so /restoreorder can
-    # bring it back. Kept 90 days.
+    # Copy of an order (order, units, deliveries) taken just before it is deleted, so /restoreorder and 🗑 Deleted
+    # orders (Mini App + admin panel) can bring it back. Kept forever (owner, 20 Dec 2026). deleted_by: who removed it
+    # (recorded from 20 Dec 2026; NULL before).
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS deleted_orders (
@@ -3063,6 +3064,11 @@ def db_init():
         )
         """
     )
+    try:
+        conn.execute("ALTER TABLE deleted_orders ADD COLUMN deleted_by TEXT")
+    except sqlite3.OperationalError:
+        pass
+    conn.execute("CREATE INDEX IF NOT EXISTS deleted_orders_order ON deleted_orders (order_id, id)")
     # Customer messages this bot couldn't handle (a question, text it wasn't waiting for, an
     # answer that doesn't fit the question it asked), for the support chatbot to pick up and
     # answer: see _hand_to_assistant and /api/assist_events.
@@ -4489,7 +4495,8 @@ def db_delete_fulfilment(fulfilment_id: int):
 
 
 ORDER_SNAPSHOT_TABLES = ("orders", "fulfilment", "deliveries")
-DELETED_ORDER_KEEP_DAYS = 90
+# 🗑 Deleted orders are kept forever (owner, 20 Dec 2026: "Keep them forever not only 90 days"): no pruning.
+DELETED_ORDER_KEEP_DAYS = None
 
 
 def _read_order_rows(conn, order_id: int) -> dict:
@@ -4507,20 +4514,17 @@ def _read_order_rows(conn, order_id: int) -> dict:
     return out
 
 
-def db_snapshot_order(order_id: int) -> bool:
-    """Saves a copy of the order before it is deleted or loses a unit. Never raises."""
+def db_snapshot_order(order_id: int, by: str = None) -> bool:
+    """Saves a copy of the order before it is deleted or loses a unit (kept forever). `by`: who is deleting it (shown in
+    🗑 Deleted orders). Never raises."""
     try:
         conn = sqlite3.connect(DB_PATH)
         rows = _read_order_rows(conn, order_id)
         if rows["orders"]:
             now = datetime.utcnow()
             conn.execute(
-                "INSERT INTO deleted_orders (order_id, snapshot_json, deleted_at) VALUES (?, ?, ?)",
-                (order_id, json.dumps(rows), now.isoformat(timespec="seconds")),
-            )
-            conn.execute(
-                "DELETE FROM deleted_orders WHERE deleted_at < ?",
-                ((now - timedelta(days=DELETED_ORDER_KEEP_DAYS)).isoformat(timespec="seconds"),),
+                "INSERT INTO deleted_orders (order_id, snapshot_json, deleted_at, deleted_by) VALUES (?, ?, ?, ?)",
+                (order_id, json.dumps(rows), now.isoformat(timespec="seconds"), (by or None) and str(by)[:60]),
             )
             conn.commit()
         conn.close()
@@ -4537,6 +4541,94 @@ def db_latest_order_snapshot(order_id: int):
     ).fetchone()
     conn.close()
     return json.loads(row[0]) if row else None
+
+
+DELETED_ORDERS_LIST_MAX = 300
+
+
+def _deleted_order_card(order_id: int, rows: dict, deleted_at: str, deleted_by, coworkers: dict) -> dict:
+    """One entry of 🗑 Deleted orders, from the copy taken when the order was deleted."""
+    o = (rows.get("orders") or [{}])[0] or {}
+    try:
+        items = json.loads(o.get("items_json") or "{}") or {}
+        items = [MENU.get(i, (i,))[0] + (f" ×{q}" if q != 1 else "") for i, q in items.items()]
+    except (TypeError, ValueError, AttributeError):
+        items = []
+    if o.get("source") == ADMIN_ORDER_SOURCE:
+        customer = "🧾 by admin" + (f" — {o['admin_label']}" if o.get("admin_label") else "")
+        coworker = o.get("admin_coworker") if o.get("admin_coworker") not in (None, "", "Me") else None
+    else:
+        try:
+            customer = _who(o.get("user_id"), o.get("username"))
+        except Exception:
+            customer = str(o.get("user_id"))
+        coworker = coworkers.get(o.get("coworker_id")) or (
+            "(deleted coworker)" if o.get("coworker_id") else None)
+    units = rows.get("fulfilment") or []
+    try:
+        local = (datetime.fromisoformat(deleted_at) + timedelta(hours=REPORT_UTC_OFFSET)).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        local = (deleted_at or "")[:16].replace("T", " ")
+    why = _restore_refusal(rows)
+    return {"order_id": order_id, "customer": customer, "coworker": coworker, "items": items,
+            "total": round(float(o.get("total") or 0), 2), "status": o.get("status") or "",
+            "created": (o.get("created_at") or "")[:10], "deleted_at": local, "deleted_by": deleted_by or "",
+            "units": len(units), "delivered": sum(1 for u in units if u.get("state") == "delivered"),
+            "by_admin": o.get("source") == ADMIN_ORDER_SOURCE, "can_restore": not why, "why": why}
+
+
+def db_deleted_orders(q: str = "", limit: int = DELETED_ORDERS_LIST_MAX) -> tuple:
+    """🗑 Deleted orders (owner, 20 Dec 2026): the latest copy of every order that no longer exists, newest deletion
+    first, as ([card], total). `q`: an order number (#942 or 942) finds that order; other text matches the customer, the
+    coworker or an item."""
+    q = (q or "").strip().lstrip("#").strip()
+    sql = ("SELECT d.order_id, d.snapshot_json, d.deleted_at, d.deleted_by FROM deleted_orders d "
+           "WHERE d.id IN (SELECT MAX(id) FROM deleted_orders GROUP BY order_id) "
+           "AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = d.order_id)")
+    args = []
+    if q.isdigit() and len(q) <= 12:
+        sql, args = sql + " AND d.order_id = ?", [int(q)]
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        rows = conn.execute(sql + " ORDER BY d.deleted_at DESC, d.id DESC", args).fetchall()
+        coworkers = dict(conn.execute("SELECT id, name FROM coworkers").fetchall())
+    except sqlite3.Error:
+        logger.exception("Couldn't read the deleted orders")
+        rows, coworkers = [], {}
+    finally:
+        conn.close()
+    text = q.lower() if q and not q.isdigit() else ""
+    out = []
+    for oid, snap, at, by in rows:
+        try:
+            card = _deleted_order_card(oid, json.loads(snap), at, by, coworkers)
+        except Exception:
+            logger.exception("Deleted order #%s: unreadable copy", oid)
+            continue
+        if text and text not in " ".join([card["customer"], card["coworker"] or ""] + card["items"]).lower():
+            continue
+        out.append(card)
+    return out[:max(1, int(limit))], len(out)
+
+
+def admin_restore_order_core(order_id) -> tuple:
+    """♻️ Restore a deleted order from the copy taken when it was deleted (what /restoreorder does with that copy): the
+    Mini App's 🗑 Deleted orders and the admin panel. Refused when the number is in use. Returns (HTTP status, payload)."""
+    if isinstance(order_id, bool) or not isinstance(order_id, int) or not 0 < order_id < 2 ** 62:
+        return 400, {"ok": False, "error": "Invalid request"}
+    if db_get_order(order_id):
+        return 409, {"ok": False, "error": f"Order #{order_id} exists already (that number is in use): nothing to restore."}
+    snapshot = db_latest_order_snapshot(order_id)
+    if not snapshot:
+        return 404, {"ok": False, "error": f"No saved copy of Order #{order_id}."}
+    why = _restore_refusal(snapshot)
+    if why:
+        return 409, {"ok": False, "error": why}
+    added = db_restore_order_rows(snapshot)
+    if not added.get("orders"):
+        return 409, {"ok": False, "error": f"Order #{order_id} couldn't be put back (its number is in use)."}
+    return 200, {"ok": True, "note": _order_restore_report(order_id, added, "the copy taken when it was deleted"),
+                 "added": added}
 
 
 def db_restore_order_rows(rows: dict) -> dict:
@@ -4634,7 +4726,7 @@ def _release_admin_credentials(conn, order_id: int, fulfilment_id: int = None):
                      (unit_user or 0, item_id, info.get("email") or "", info.get("username") or ""))
 
 
-def db_delete_order(order_id: int, snapshot: bool = True):
+def db_delete_order(order_id: int, snapshot: bool = True, by: str = None):
     """Deletes an order entirely — the order row itself, any fulfilment
     rows (the Mini App pre-stores registration details before payment, so
     even a rejected/unpaid order can already have some), and any
@@ -4644,7 +4736,7 @@ def db_delete_order(order_id: int, snapshot: bool = True):
     leaving those rows behind would make a "deleted" order keep showing up
     to the customer as if nothing happened."""
     if snapshot:
-        db_snapshot_order(order_id)
+        db_snapshot_order(order_id, by)
     conn = sqlite3.connect(DB_PATH)
     _release_admin_credentials(conn, order_id)
     db_cancel_replacement(order_id, conn)   # 🔁 a deleted carrier frees its target (29 Nov 2026)
@@ -4657,7 +4749,7 @@ def db_delete_order(order_id: int, snapshot: bool = True):
     return bool(deleted)
 
 
-def db_remove_pending_unit(fulfilment_id: int):
+def db_remove_pending_unit(fulfilment_id: int, by: str = None):
     """Removes one pending unit for good. If it was the order's last unit the whole order goes with it (so it
     also leaves the admin Shop, the coworker's statistics and the sales figures); otherwise the order loses
     that item and its share of the total. Returns None if there was no such unit, else
@@ -4667,7 +4759,7 @@ def db_remove_pending_unit(fulfilment_id: int):
         return None
     _, order_id, user_id, item_id, unit_no, state, info_json = row
     addons = [a["id"] for a in db_units_addons([fulfilment_id]).get(fulfilment_id, [])]   # they go with it (24 Nov 2026)
-    db_snapshot_order(order_id)
+    db_snapshot_order(order_id, by)
     conn = sqlite3.connect(DB_PATH)
     _release_admin_credentials(conn, order_id, fulfilment_id)
     conn.execute("DELETE FROM fulfilment WHERE id = ?", (fulfilment_id,))
@@ -24633,6 +24725,33 @@ async def http_admin_pending(request):
     return web.json_response({"ok": True, "items": db_admin_pending()}, headers=_imd_search_cors_headers())
 
 
+async def http_admin_deleted_orders(request):
+    """🗑 Deleted orders in the admin's Pending Orders (owner, 20 Dec 2026). Admin only. ?q= order number or text."""
+    from aiohttp import web
+    _, err = _admin_shop_request(request)
+    if err is not None:
+        return err
+    items, total = db_deleted_orders(request.query.get("q", "")[:64])
+    return web.json_response({"ok": True, "items": items, "total": total}, headers=_imd_search_cors_headers())
+
+
+async def http_admin_restore_order(request):
+    """♻️ Restore a deleted order {order_id} (admin only): admin_restore_order_core."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    _, err = _admin_shop_request(request)
+    if err is not None:
+        return err
+    try:
+        order_id = (await request.json())["order_id"]
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    status, payload = admin_restore_order_core(order_id)
+    if status == 200:
+        logger.info("Admin restored deleted order #%s from the Mini App", order_id)
+    return web.json_response(payload, status=status, headers=headers)
+
+
 async def http_admin_deliver(request):
     """Deliver a pending unit from the admin Shop: sends the typed account details to the
     customer and marks it delivered, same as 📤 Send Credentials in the chat."""
@@ -26340,7 +26459,7 @@ async def http_admin_delete_order(request):
     return web.json_response(payload, status=status, headers=headers)
 
 
-async def admin_delete_order_core(application, order_id) -> tuple:
+async def admin_delete_order_core(application, order_id, by: str = "admin · Mini App") -> tuple:
     """🗑 Delete order (the customer isn't told): the Mini App's /api/admin_delete_order and the admin panel. Drops the
     admin's chat prompt for one of its units. Returns (HTTP status, JSON payload)."""
     if isinstance(order_id, bool) or not isinstance(order_id, int):
@@ -26351,7 +26470,7 @@ async def admin_delete_order_core(application, order_id) -> tuple:
     fids = {r[0] for r in conn.execute("SELECT id FROM fulfilment WHERE order_id = ?", (order_id,))}
     dids = {r[0] for r in conn.execute("SELECT id FROM deliveries WHERE order_id = ?", (order_id,))}
     conn.close()
-    db_delete_order(order_id)
+    db_delete_order(order_id, by=by)
     # if the admin was in the middle of typing details for one of its units, drop that prompt
     ud = application.user_data[ADMIN_CHAT_ID]
     if ud.get("awaiting_credentials_fulfilment") in fids:
@@ -27922,6 +28041,9 @@ def build_api_app(application):
     api_app.router.add_post("/api/admin_imd_serial", http_admin_imd_serial)
     api_app.router.add_options("/api/admin_imd_serial", http_set_coworker_price_options)
     api_app.router.add_get("/api/admin_pending", http_admin_pending)
+    api_app.router.add_get("/api/admin_deleted_orders", http_admin_deleted_orders)   # 🗑 (20 Dec 2026)
+    api_app.router.add_post("/api/admin_restore_order", http_admin_restore_order)
+    api_app.router.add_options("/api/admin_restore_order", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_deliver", http_admin_deliver)
     api_app.router.add_post("/api/admin_create_order", http_admin_create_order)
     api_app.router.add_options("/api/admin_create_order", http_set_coworker_price_options)
@@ -29782,7 +29904,7 @@ async def rejected_order_delete_execute(update: Update, context: ContextTypes.DE
     oid, user_id, username, items_json, total, status, created_at = order
     who = _who(user_id, username)
 
-    db_delete_order(order_id)
+    db_delete_order(order_id, by="admin · chat (rejected orders)")
 
     await query.edit_message_text(f"🗑 Deleted Order #{oid} ({who}).", reply_markup=back)
 
@@ -31611,7 +31733,7 @@ async def pending_delete_execute(update: Update, context: ContextTypes.DEFAULT_T
     _, order_id, user_id, item_id, unit_no, state, info_json = row
     name = MENU.get(item_id, (item_id,))[0]
 
-    result = db_remove_pending_unit(fulfilment_id)
+    result = db_remove_pending_unit(fulfilment_id, by="admin · chat (pending item removed)")
 
     back = InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back to Pending Orders", callback_data="apend_back")]])
     await query.edit_message_text(
@@ -36855,7 +36977,7 @@ async def order_lookup_delete_execute(update: Update, context: ContextTypes.DEFA
     oid, user_id, username, items_json, total, status, created_at = order
     who = _who(user_id, username)
 
-    db_delete_order(order_id)
+    db_delete_order(order_id, by="admin · chat (order lookup)")
 
     await query.edit_message_text(f"🗑 Deleted Order #{oid} ({who}).")
 
