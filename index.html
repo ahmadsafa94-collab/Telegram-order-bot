@@ -2742,14 +2742,21 @@ function maDrawPending(el){
     card.querySelector('.wt-sub-meta').textContent='Order #'+(+oid)+(wtDay(info[0])?' · '+wtDay(info[0]):'')+(info.length>1?' · $'+(+info[1]).toFixed(2):'');
     card.querySelector('.wt-reason b').textContent=r[1]; card.querySelector('.wt-reason-sub').textContent=r[2];
     const add=(html,fn)=>{ const b=wtEl(html); if(fn) b.onclick=fn; card.appendChild(b); return b; };
+    // ✍️ the details form right here (20 Dec 2026): this account's units, or its coworker account's, that wait for them
+    const fill=(PREVIEW_CW||PREVIEW)?[]:rows.filter(x=>Array.isArray(x[7])&&+x[2]);
+    // 💳 the receipt is sent in the chat, as before (send_receipt)
+    if(mine&&(status==='awaiting_payment'||status==='awaiting_receipt'))
+      add('<button class="pend-action teal" type="button">💳 Pay / upload receipt →</button>',()=>pendAction('send_receipt',fid0,+oid));
+    fill.forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ <span class="wa"></span> — <span class="wn"></span></button>',
+      ()=>openFill(+x[2],x[7][0],String(x[0]),+oid,x[7][1]));
+      b.querySelector('.wa').textContent=x[7][2]?'Send your details again':'Fill in your account details'; b.querySelector('.wn').textContent=String(x[0]); });
     if(mine){
-      // 💳 the receipt is sent in the chat, as before (send_receipt); ✍️ the details too (complete_registration)
-      if(status==='awaiting_payment'||status==='awaiting_receipt')
-        add('<button class="pend-action teal" type="button">💳 Pay / upload receipt →</button>',()=>pendAction('send_receipt',fid0,+oid));
-      need.filter(x=>x[5]!==0).forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ Fill in your account details — <span class="wn"></span></button>',
+      // ✍️ the details in the chat only where the form isn't offered
+      need.filter(x=>x[5]!==0&&!Array.isArray(x[7])).forEach(x=>{ const b=add('<button class="pend-action" type="button">✍️ Fill in your account details — <span class="wn"></span></button>',
         ()=>pendAction('complete_registration',+x[2]||0,+oid)); b.querySelector('.wn').textContent=String(x[0]); });
-    } else {
-      add('<div class="t-meta wt-viewonly"></div>').textContent=PREVIEW_CW?'Preview — view only.':'Placed from another account — view only.';
+    } else if(!fill.length){
+      // 👁 an admin's preview (?previewcw, or the admin panel's) is never "another account" (20 Dec 2026)
+      add('<div class="t-meta wt-viewonly"></div>').textContent=(PREVIEW_CW||PREVIEW)?'Preview — view only.':'Placed from another account — view only.';
     }
     rows.filter(x=>x[6]===1&&+x[2]&&!PREVIEW_CW).forEach(x=>{ const b=add('<button class="tk-btn" type="button"></button>',()=>openEdit(+x[2]));
       b.textContent='✏️ Edit details'+(many?' — '+String(x[0]):''); });
@@ -2757,6 +2764,59 @@ function maDrawPending(el){
     list.appendChild(card);
   });
   if(anyUnpaid) list.appendChild(wtEl('<button class="pend-action wt-clear-unpaid" type="button" onclick="clearUnpaidOrders()">🗑 Clear my unpaid pending orders</button>'));
+}
+
+// ✍️ Fill in the account details of a pending item right in the Mini App (20 Dec 2026): the checkout's own form and
+// checks (makeDetailBlock, validateDetails), sent to /api/fill_unit_details; the order's account or its coworker login.
+let fillEntry=null;
+function openFill(fid,itemId,name,oid,forced){
+  let ov=document.getElementById('fillOverlay');
+  if(!ov){
+    ov=document.createElement('div'); ov.className='overlay'; ov.id='fillOverlay';
+    ov.innerHTML='<div class="sheet"><div class="sheet-handle"></div><div class="sheet-title" id="fillTitle"></div>'
+      +'<div id="fillBody" style="padding:6px 15px 22px;max-height:78vh;overflow-y:auto"></div></div>';
+    ov.onclick=e=>{ if(e.target===ov) closeFill(); };
+    document.body.appendChild(ov);
+  }
+  fillEntry={fid,oid,itemId};
+  document.getElementById('fillTitle').textContent='✍️ Account details — order #'+(+oid);
+  const b=document.getElementById('fillBody'); b.innerHTML='';
+  const blk=makeDetailBlock(itemId,name,'',800);
+  blk.querySelectorAll('.rm,.ptag').forEach(x=>x.remove());
+  b.appendChild(blk);
+  if(forced){
+    const btns=blk.querySelectorAll('.tbtn'); const want=forced==='renew'?btns[1]:btns[0];
+    if(want) want.click(); const t=blk.querySelector('.toggle'); if(t) t.style.display='none';
+  }
+  const tail=document.createElement('div');
+  tail.innerHTML='<div id="fillMsg" class="t-meta" style="min-height:18px;margin:8px 2px"></div><button class="btn" id="fillGo" type="button">Send details</button>';
+  b.appendChild(tail);
+  document.getElementById('fillGo').onclick=sendFill;
+  ov.classList.add('on');
+}
+function closeFill(){
+  const ov=document.getElementById('fillOverlay'); if(ov) ov.classList.remove('on');
+  const b=document.getElementById('fillBody'); if(b) b.innerHTML='';   // no account details left in the page
+  fillEntry=null;
+}
+async function sendFill(){
+  const b=document.getElementById('fillBody'), msg=document.getElementById('fillMsg'), g=document.getElementById('fillGo');
+  const fe=fillEntry; if(!fe||!validateDetails(b)) return;
+  const e=collectDetails(b)[0]||{}; const fields={};
+  Object.keys(e).forEach(k=>{ if(!['id','account_type','with_plan','with_unit'].includes(k)) fields[k]=e[k]; });
+  g.disabled=true; msg.style.color='var(--hint)'; msg.textContent='Sending…';
+  try{
+    const resp=await fetch(withAuth('/api/fill_unit_details'),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({fulfilment_id:fe.fid,account_type:e.account_type||'new',fields})});
+    const d=await resp.json().catch(()=>({ok:false,error:'Unexpected response from server.'}));
+    if(fillEntry!==fe) return;
+    if(!d.ok){ msg.style.color='#dc2626'; msg.textContent=d.error||'Please try again.'; return; }
+    // this item no longer waits for its details: drop the form from its card
+    ((SUBS_DATA&&SUBS_DATA.p)||[]).forEach(r=>{ if(+r[2]===fe.fid){ r[7]=0; if(r[1]==='needs_info') r[1]='awaiting_delivery'; } });
+    closeFill(); showToast(d.message||'Details sent');
+    try{ renderPending(); }catch(x){}
+  }catch(x){ msg.style.color='#dc2626'; msg.textContent='Network error — please try again.'; }
+  finally{ g.disabled=false; }
 }
 
 // ── My Subscriptions sheet ────────────────────────────────────────────

@@ -4245,6 +4245,19 @@ def _unit_has_details(info_json) -> bool:
     return info_json not in (None, "", "{}", "null")
 
 
+def _pending_fill_offer(user_id: int, fid: int, order_id: int, fstate: str, open_fill: dict, preview_coworker_id):
+    """The 8th element of a Pending Orders row (20 Dec 2026): [item id, "new" | "renew" | "", 1 if asked again] when
+    this account may fill the unit's account details right in the Mini App (http_fill_unit_details), else 0."""
+    if preview_coworker_id or fstate != "needs_info" or fid not in open_fill.get(order_id, {}):
+        return 0
+    row = db_get_fulfilment(fid)
+    if _edit_actor(user_id, row) not in ("customer", "coworker"):
+        return 0
+    forced = db_get_reask(fid).get("type")
+    return [open_fill[order_id][fid], forced if forced in ("new", "renew") else "",
+            1 if _reask_waiting(fid, "needs_info") else 0]
+
+
 def _units_open_for_details(order_id: int, user_id: int = None, item_id: str = None) -> list:
     """(fulfilment id, item id, unit no) of the order's units still waiting for the customer's account details: state
     needs_info, a product that takes details (iMD or another subscription; not a code, a book or manual access), and
@@ -8418,6 +8431,9 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
         if cw_scope and len(delivered) > COWORKER_TAB_LIMIT:
             delivered_more = len(delivered) - COWORKER_TAB_LIMIT
             delivered = delivered[:COWORKER_TAB_LIMIT]
+        open_fill = {}   # order id → {fid: item id} of its units waiting for account details
+        for _oid in sorted({r[1] for r in pend_rows if r[3] == "needs_info"}) if not preview_coworker_id else []:
+            open_fill[_oid] = {u[0]: u[1] for u in _units_open_for_details(_oid)}
         pending = [
             # If the ORDER hasn't been paid yet (any of UNPAID_ORDER_STATUSES),
             # show THAT regardless of what the fulfilment row says — the Mini
@@ -8436,7 +8452,10 @@ def _shop_url(user_id: int = 0, preview_coworker_id: int = None, admin_edit: boo
              1 if (not preview_coworker_id and f_uid == user_id) else 0,
              # 7th: ✏️ Edit details offered (23 Nov 2026); never in an admin's preview
              1 if (not preview_coworker_id and _reask_can_switch(iid)
-                   and _edit_unit_problem(db_get_fulfilment(fid)) is None) else 0]
+                   and _edit_unit_problem(db_get_fulfilment(fid)) is None) else 0,
+             # 8th: ✍️ the details form right here (20 Dec 2026): [item id, asked-for type, asked again] for a unit
+             # waiting for them that this account may fill (its own, or its coworker account's); never in a preview
+             _pending_fill_offer(user_id, fid, oid, fstate, open_fill, preview_coworker_id)]
             for fid, oid, iid, fstate, ostatus, f_uid in pend_rows
         ]
         # each pending order's date, total and "free with a discount code" (owner, 10 Dec 2026: Pending Orders drawn like
@@ -19860,7 +19879,6 @@ async def web_unit_details(request):
     (_chat_details_check: the same rules as the forms, iMD's password rule included); stored; a paid order then goes on
     exactly as after a chat answer (process_next_in_queue: iMD runs, @Utdreg_bot, or the admin's 📝 Ready to deliver).
     A paid iMD unit waiting for delivery takes new details as a retry of its registration (iMD refused the old)."""
-    from telegram.ext import CallbackContext
     data = await _web_body(request)
     account = _web_verified_account(request)
     user_id = account["user_id"]
@@ -19872,19 +19890,30 @@ async def web_unit_details(request):
     row = db_get_fulfilment(fid)
     if not row or row[2] != user_id:
         raise _WebError(404, "Not found.")
-    order_id, item_id = row[1], row[3]
+    status, payload = await submit_unit_details(request.app["application"], row, data, "the website", imd_retry=True)
+    if status != 200:
+        raise _WebError(status, payload["error"])
+    return _web_reply(request, payload)
+
+
+async def submit_unit_details(application, row, data: dict, via: str, imd_retry: bool = False) -> tuple:
+    """The account details of one unit that waits for them, from the website (web_unit_details) or the Mini App's
+    Pending Orders (http_fill_unit_details, 20 Dec 2026). The caller has already checked who may send them; everything
+    else is checked here against the order's own customer (row[2]). Returns (HTTP status, {ok, message} | {ok, error})."""
+    from telegram.ext import CallbackContext
+    fid, order_id, user_id, item_id = row[0], row[1], row[2], row[3]
     order = db_get_order(order_id)
     if not order or order[5] in ("cancelled", "rejected"):
-        raise _WebError(409, "This order is closed.")
+        return 409, {"ok": False, "error": "This order is closed."}
     atype = str(data.get("account_type") or "new").lower()
     fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
     info = {str(k)[:40]: str(v).strip()[:200] for k, v in fields.items()
             if v is not None and not isinstance(v, (dict, list))}
     info["account_type"] = "renew" if atype in ("renew", "renewal") else "new"
-    application = request.app["application"]
     open_units = [u for u in _units_open_for_details(order_id, user_id) if u[0] == fid]
     if not open_units:
-        if row[5] == "awaiting_delivery" and item_id in IMD_TRIGGER_ITEMS and order[5] in ("paid", "delivered"):
+        if (imd_retry and row[5] == "awaiting_delivery" and item_id in IMD_TRIGGER_ITEMS
+                and order[5] in ("paid", "delivered")):
             resp = await _retry_stuck_imd_unit(application, order_id, user_id, item_id, info)
             if resp is not None:
                 try:
@@ -19892,29 +19921,60 @@ async def web_unit_details(request):
                 except Exception:
                     body = {}
                 if resp.status == 200:
-                    return _web_reply(request, {"ok": True, "message": "Thanks! We're registering it again with "
-                                                                       "these details."})
-                raise _WebError(400 if resp.status == 400 else 409, str(body.get("error") or "")[:300]
-                                or "These details can't be used right now.")
-        raise _WebError(409, "This item isn't waiting for details any more.")
+                    return 200, {"ok": True, "message": "Thanks! We're registering it again with these details."}
+                return (400 if resp.status == 400 else 409), {"ok": False, "error": str(body.get("error") or "")[:300]
+                                                              or "These details can't be used right now."}
+        return 409, {"ok": False, "error": "This item isn't waiting for details any more."}
     clean, problem = _chat_details_check(item_id, info, user_id, fid, order_id)
     if problem:
-        raise _WebError(400, problem[0].upper() + problem[1:] + ".")
+        return 400, {"ok": False, "error": problem[0].upper() + problem[1:] + "."}
     if item_id in TOOLKIT_ITEMS:   # the username: free for a new account, existing for a renewal / credits
         taken = await toolkit_username_problem(item_id, clean, toolkit_new_usernames(order_id))
         if taken:
-            raise _WebError(400, taken)
+            return 400, {"ok": False, "error": taken}
         db_set_meta(f"toolkit_tried:{fid}", "")   # new details: the registration may run again
     db_set_fulfilment_info(fid, clean)
     db_reask_answered(fid)
-    logger.info("web: order #%s unit %s details given on the website (%s)", order_id, fid,
+    logger.info("web: order #%s unit %s details given on %s (%s)", order_id, fid, via,
                 ", ".join(sorted(k for k in clean if k != "account_type")))
     now = db_get_order(order_id)
     if now and now[5] in ("paid", "delivered"):
         context = CallbackContext(application, chat_id=user_id, user_id=user_id)
         application.create_task(process_next_in_queue(context, user_id, order_id))
-        return _web_reply(request, {"ok": True, "message": "Thanks! We're setting it up now."})
-    return _web_reply(request, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."})
+        return 200, {"ok": True, "message": "Thanks! We're setting it up now."}
+    return 200, {"ok": True, "message": "Saved. We'll use them once your payment is confirmed."}
+
+
+async def http_fill_unit_details(request):
+    """POST ?uid&tok {fulfilment_id, account_type: new|renew, fields: {…}}: ✍️ Fill in your account details right in the
+    Mini App's Pending Orders (owner, 20 Dec 2026: "without even clicking the button in the bot … allow them to do the
+    change directly from the miniapp"). The order's own account, or anyone logged in as the coworker whose order it is
+    (_edit_actor); the same checks and next steps as the website's (submit_unit_details)."""
+    from aiohttp import web
+    headers = _post_cors_headers()
+    user_id = _verify_request_user(request)
+    if not user_id:
+        return web.json_response({"ok": False, "error": "Unauthorized"}, status=401, headers=headers)
+    try:
+        data = await request.json()
+        fid = data["fulfilment_id"]
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    if isinstance(fid, bool) or not isinstance(fid, int) or not isinstance(data, dict):
+        return web.json_response({"ok": False, "error": "Invalid request"}, status=400, headers=headers)
+    row = db_get_fulfilment(fid)
+    actor = _edit_actor(user_id, row)
+    if actor not in ("customer", "coworker"):
+        return web.json_response({"ok": False, "error": "Not found"}, status=404, headers=headers)
+    if not _web_rate(f"mafill:{user_id}", 30, 3600):
+        return web.json_response({"ok": False, "error": "Too many tries. Please wait a little."}, status=429,
+                                 headers=headers)
+    status, payload = await submit_unit_details(request.app["application"], row, data,
+                                                "the Mini App" + (" by a coworker login" if actor == "coworker" else ""))
+    if status == 200 and actor == "coworker":
+        logger.info("mini app: order #%s unit %s details filled by user %s for the coworker account", row[1], fid,
+                    user_id)
+    return web.json_response(payload, status=status, headers=headers)
 
 
 async def _web_unit_notices(bot, order_id: int, why: str = "receipt uploaded") -> None:
@@ -27849,6 +27909,8 @@ def build_api_app(application):
     api_app.router.add_options("/api/admin_change_unit_item", http_set_coworker_price_options)
     api_app.router.add_post("/api/edit_unit_details", http_edit_unit_details)
     api_app.router.add_options("/api/edit_unit_details", http_set_coworker_price_options)
+    api_app.router.add_post("/api/fill_unit_details", http_fill_unit_details)
+    api_app.router.add_options("/api/fill_unit_details", http_set_coworker_price_options)
     api_app.router.add_options("/api/admin_reask", http_set_coworker_price_options)
     api_app.router.add_post("/api/admin_utd_push", http_admin_utd_push)
     api_app.router.add_options("/api/admin_utd_push", http_set_coworker_price_options)
