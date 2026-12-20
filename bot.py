@@ -4514,6 +4514,9 @@ def _read_order_rows(conn, order_id: int) -> dict:
     return out
 
 
+DELETED_ORDER_COPY_KEEP_DAYS = 90   # a copy that isn't the one a deleted order comes back from
+
+
 def db_snapshot_order(order_id: int, by: str = None) -> bool:
     """Saves a copy of the order before it is deleted or loses a unit (kept forever). `by`: who is deleting it (shown in
     🗑 Deleted orders). Never raises."""
@@ -4526,6 +4529,14 @@ def db_snapshot_order(order_id: int, by: str = None) -> bool:
                 "INSERT INTO deleted_orders (order_id, snapshot_json, deleted_at, deleted_by) VALUES (?, ?, ?, ?)",
                 (order_id, json.dumps(rows), now.isoformat(timespec="seconds"), (by or None) and str(by)[:60]),
             )
+            # kept forever: the copy a deleted order can come back from (owner, 20 Dec 2026). Copies taken while the
+            # order still exists (🔀 change, add-on merge, one unit removed) and older copies of a deleted order are
+            # only for a while, as before (review, 20 Dec 2026: they hold customers' details and never shrink)
+            conn.execute(
+                "DELETE FROM deleted_orders WHERE deleted_at < ? AND (EXISTS (SELECT 1 FROM orders o WHERE o.id = "
+                "deleted_orders.order_id) OR id < (SELECT MAX(d2.id) FROM deleted_orders d2 WHERE d2.order_id = "
+                "deleted_orders.order_id))",
+                ((now - timedelta(days=DELETED_ORDER_COPY_KEEP_DAYS)).isoformat(timespec="seconds"),))
             conn.commit()
         conn.close()
         return bool(rows["orders"])
@@ -4627,8 +4638,43 @@ def admin_restore_order_core(order_id) -> tuple:
     added = db_restore_order_rows(snapshot)
     if not added.get("orders"):
         return 409, {"ok": False, "error": f"Order #{order_id} couldn't be put back (its number is in use)."}
-    return 200, {"ok": True, "note": _order_restore_report(order_id, added, "the copy taken when it was deleted"),
-                 "added": added}
+    note = _order_restore_report(order_id, added, "the copy taken when it was deleted")
+    taken = _retake_admin_credentials(order_id)
+    if taken:
+        note += ("\n\n⚠️ Already used again by another order since it was deleted: " + ", ".join(taken)
+                 + ". Check them before delivering.")
+    return 200, {"ok": True, "note": note, "added": added}
+
+
+def _retake_admin_credentials(order_id: int) -> list:
+    """🧾 A restored order by the admin takes back the email/username its deletion freed (_release_admin_credentials,
+    review 20 Dec 2026). Returns the "email / username" of those another order took meanwhile (still recorded)."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        src = conn.execute("SELECT source FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if not src or src[0] != "admin":
+            return []
+        units = conn.execute("SELECT item_id, info_json, user_id FROM fulfilment WHERE order_id = ?", (order_id,)).fetchall()
+        taken = []
+        for item_id, info_json, unit_user in units:
+            try:
+                info = json.loads(info_json) if info_json else {}
+            except ValueError:
+                info = {}
+            if not isinstance(info, dict) or info.get("account_type") != "new":
+                continue
+            email, username = info.get("email") or "", info.get("username") or ""
+            dup = conn.execute("SELECT 1 FROM used_credentials WHERE item_id = ? AND ((? != '' AND LOWER(COALESCE(email, "
+                               "'')) = LOWER(?)) OR (? != '' AND LOWER(COALESCE(username, '')) = LOWER(?)))",
+                               (item_id, email, email, username, username)).fetchone()
+            if dup:
+                taken.append(" / ".join(x for x in (email, username) if x))
+            conn.execute("INSERT INTO used_credentials (user_id, item_id, email, username, created_at) VALUES (?, ?, ?, ?, ?)",
+                         (unit_user or 0, item_id, email, username, datetime.utcnow().isoformat()))
+        conn.commit()
+        return taken
+    finally:
+        conn.close()
 
 
 def db_restore_order_rows(rows: dict) -> dict:
