@@ -4803,8 +4803,10 @@ function tkFeatures(){
   const box=document.createElement('div'); box.className='tkf';
   const head=document.createElement('div'); head.className='tkf-head';
   head.innerHTML='<b>How Medical Toolkit works</b>';
-  const tryBtn=document.createElement('button'); tryBtn.type='button'; tryBtn.className='tkf-try'; tryBtn.textContent='Try it free';
-  tryBtn.onclick=()=>{ const u='https://t.me/Medicaltoolkit_bot';
+  const tryBtn=document.createElement('button'); tryBtn.type='button'; tryBtn.className='tkf-try'; tryBtn.textContent='🎁 Try 3 days free';
+  // free first (owner, 20 Dec 2026): the website opens medicaltoolkit.app (no sign-up there), Telegram the bot
+  tryBtn.onclick=()=>{ if(WEB_MODE){ window.open('https://medicaltoolkit.app/','_blank'); return; }
+    const u='https://t.me/Medicaltoolkit_bot?start=shop';
     try{ if(tg.openTelegramLink){ tg.openTelegramLink(u); return; } }catch(e){} window.open(u,'_blank'); };
   head.appendChild(tryBtn); box.appendChild(head);
   const row=document.createElement('div'); row.className='tkf-row';
@@ -6296,12 +6298,12 @@ const ADS = [
   ...(!IS_COWORKER && CATALOG.some(c => c.id === 'toolkit') ? [{
     promo: true,
     toolkit: true,
-    kicker: 'New · AI',
-    title: 'Medical Toolkit',
-    desc: 'Your AI study and clinical assistant',
+    kicker: 'Free trial · AI',
+    title: 'Medical Toolkit: 3 days free',
+    desc: 'Your AI study and clinical assistant. No payment, no sign-up.',
     chips: ['📚 Ask your books', '💊 Drug checks'],
-    price: 'from <b>$5</b>/month',
-    cta: 'See plans ›',
+    price: 'then from <b>$5</b>/month',
+    cta: 'Try 3 days free ›',
     goToCategory: 'toolkit'
   }] : []),
   // Referral credits (16 Nov 2026): opens 🎁 How to get accounts for free, with the customer's link. Not for coworkers.

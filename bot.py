@@ -33007,6 +33007,19 @@ TOOLKIT_GIFT_ALERT_AFTER = 30
 # they get the login, or the account's name, in Messages (_toolkit_gift_tell_web).
 TOOLKIT_GIFT_MESSAGE = (f"🎁 Bonus: 15 days of Medical Toolkit Basic free with your subscription. Open {TOOLKIT_BOT} "
                         "with this Telegram account to start, no login needed.")
+# One reminder (owner, 20 Dec 2026: gift buyers never opened the bot): a day after the bonus went to the Toolkit, a
+# Telegram customer whose bonus is still waiting for their first visit there is told once more, with the button.
+TOOLKIT_GIFT_REMIND_AFTER_H = 24
+TOOLKIT_GIFT_REMIND_WITHIN_DAYS = 14
+TOOLKIT_GIFT_REMINDER = ("⏳ Your 15 free days of Medical Toolkit Basic are still waiting: they start the first time you "
+                         f"open {TOOLKIT_BOT}. Read and highlight medical books, ask them questions and check drug "
+                         "interactions. Tap below to start.")
+
+
+def _toolkit_gift_kb():
+    """The bonus messages' button: opens the Toolkit bot (its /start gift)."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🎁 Open Medical Toolkit", url=f"https://t.me/{TOOLKIT_BOT.lstrip('@')}?start=gift")]])
 
 
 def _tk_gift_db():
@@ -33017,7 +33030,8 @@ def _tk_gift_db():
     # a website customer's bonus account (owner, 18 Dec 2026): the password the shop picks for it (cleared once
     # they're told), the account's username the Toolkit answers, whether it was made now, when they were told
     have = {r[1] for r in conn.execute("PRAGMA table_info(toolkit_gift_outbox)")}
-    for col, kind in (("password", "TEXT"), ("username", "TEXT"), ("new_account", "INTEGER"), ("told_at", "TEXT")):
+    for col, kind in (("password", "TEXT"), ("username", "TEXT"), ("new_account", "INTEGER"), ("told_at", "TEXT"),
+                      ("reminded_at", "TEXT")):
         if col not in have:
             conn.execute(f"ALTER TABLE toolkit_gift_outbox ADD COLUMN {col} {kind}")
     return conn
@@ -33108,7 +33122,7 @@ _TK_GIFT_TASKS: set = set()   # strong references: asyncio keeps only weak ones 
 async def _toolkit_gift_tell_and_push(bot, order_id: int, user_id: int) -> None:
     if not is_web_user(user_id):   # 🌐 a website customer hears once their account is ready (_toolkit_gift_tell_web)
         try:
-            await bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE)
+            await bot.send_message(chat_id=user_id, text=TOOLKIT_GIFT_MESSAGE, reply_markup=_toolkit_gift_kb())
         except Exception:
             logger.exception("🎁 order #%s: couldn't tell the customer about the Toolkit bonus", order_id)
     await toolkit_gift_push_once(bot)
@@ -33226,7 +33240,49 @@ async def toolkit_gift_push_once(bot=None) -> int:
             await _toolkit_gift_tell_web(bot)
         except Exception:
             logger.exception("🎁 couldn't send the website customers' Toolkit logins")
+        try:
+            await _toolkit_gift_remind(bot)
+        except Exception:
+            logger.exception("🎁 couldn't send the Toolkit bonus reminders")
         return done
+
+
+async def _toolkit_gift_remind(bot) -> None:
+    """Telegram customers whose bonus the Toolkit still keeps for their first visit, a day after it was sent: asked
+    again (the same key changes nothing there, it only answers its state); still waiting -> one reminder. Each bonus
+    is looked at once (reminded_at), told or not."""
+    if bot is None:
+        return
+    now = datetime.utcnow()
+    newest = (now - timedelta(hours=TOOLKIT_GIFT_REMIND_AFTER_H)).isoformat(timespec="seconds")
+    oldest = (now - timedelta(days=TOOLKIT_GIFT_REMIND_WITHIN_DAYS)).isoformat(timespec="seconds")
+    conn = _tk_gift_db()
+    try:
+        rows = conn.execute("SELECT fulfilment_id, order_id, user_id, telegram_id FROM toolkit_gift_outbox WHERE "
+                            "telegram_id IS NOT NULL AND status = 'pending' AND reminded_at IS NULL AND sent_at <= ? "
+                            "AND sent_at >= ? ORDER BY fulfilment_id LIMIT 20", (newest, oldest)).fetchall()
+    finally:
+        conn.close()
+    for fid, order_id, user_id, tg in rows:
+        status, body = await _toolkit_post("/api/shop/imd_gift", {"key": f"shop-unit-{fid}", "days": TOOLKIT_GIFT_DAYS,
+                                                                  "order_id": order_id, "telegram_id": tg}, timeout=15)
+        if status != 200:
+            continue   # the Toolkit didn't answer: asked again next time
+        state = str(body.get("status") or "")[:20]
+        told = False
+        if state == "pending":
+            try:
+                await bot.send_message(chat_id=tg, text=TOOLKIT_GIFT_REMINDER, reply_markup=_toolkit_gift_kb())
+                told = True
+            except Exception:
+                logger.exception("🎁 order #%s unit %s: couldn't send the Toolkit bonus reminder", order_id, fid)
+        conn = _tk_gift_db()
+        conn.execute("UPDATE toolkit_gift_outbox SET reminded_at = ?, status = ? WHERE fulfilment_id = ?",
+                     (datetime.utcnow().isoformat(timespec="seconds"), state or "pending", fid))
+        conn.commit()
+        conn.close()
+        logger.info("🎁 order #%s unit %s: Toolkit bonus %s%s", order_id, fid, state,
+                    ", reminder sent" if told else "")
 
 
 async def toolkit_gift_job(context: ContextTypes.DEFAULT_TYPE):
