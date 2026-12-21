@@ -851,7 +851,10 @@ function webThemeInit(){
   // the Mini App's own "My Subscriptions" tab is the Delivered subscriptions tab here
   { const st=window.switchTab; window.switchTab=function(name){ if(name==='subs'){ wtSubsTab='delivered'; name='pending'; } return st.call(this,name); }; }
   // #delivered, the link in our delivery emails: My subscriptions → Delivered subscriptions
-  const wtHash=()=>{ if(location.hash!=='#delivered') return; try{ history.replaceState(null,'',location.pathname); }catch(e){}
+  // #toolkit (owner, 21 Dec 2026): medicaltoolkit.app's Buy a subscription opens the Medical Toolkit page
+  const wtHash=()=>{ if(location.hash==='#toolkit'&&document.getElementById('pToolkit')){ try{ history.replaceState(null,'',location.pathname); }catch(e){}
+      wtOpenToolkit(); return; }
+    if(location.hash!=='#delivered') return; try{ history.replaceState(null,'',location.pathname); }catch(e){}
     wtGo('subs'); if(!WEB_SESSION) webOpenAuth('login','Log in to see your subscriptions.'); };
   window.addEventListener('hashchange',wtHash); setTimeout(wtHash,0);
   wtPulseStart();
