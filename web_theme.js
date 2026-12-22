@@ -333,7 +333,7 @@ function wtBuildHome(){
 // 53 = the number of calculators in the Toolkit app (calculators.py).
 const WT_TK_APP='https://medicaltoolkit.app', WT_TK_BOT='https://t.me/Medicaltoolkit_bot';
 const WT_TK_FEATURES=[
-  ['shelf','Book shelf','Your library, always at hand','Upload your own PDFs or add a ready-made specialty library. Each book opens in a reader with chapters, bookmarks, highlights and notes.'],
+  ['shelf','Book shelf','Your library, always at hand','Upload your own PDFs and, with a plan, open the ready-made specialty books. Each book opens in a reader with chapters, bookmarks, highlights and notes.'],
   ['reader','Read and highlight','Open a book and mark what matters','Read page by page, zoom, jump to a chapter or a page, and highlight lines in four colours with the highlighter. Bookmarks, notes and search are a tap away.'],   // owner, 18 Dec 2026
   ['ask','Ask AI','Answers from your books, with the page','Pick the books to search and ask in plain words. Answers come only from those books, and every statement is cited with the book and page: tap a citation to see the passage.'],
   ['summaries','Summaries','A chapter in one minute','Summarize a chapter, a range of pages or a whole book into key points, management steps and pitfalls, ready to revise.'],
