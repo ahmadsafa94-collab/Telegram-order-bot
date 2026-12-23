@@ -241,13 +241,6 @@ def placing(user_id) -> bool:
     return user_id in _PLACING
 
 
-def is_site_order(order_id) -> bool:
-    conn = _db()
-    row = conn.execute("SELECT 1 FROM toolkit_site_orders WHERE order_id = ?", (order_id,)).fetchone()
-    conn.close()
-    return bool(row)
-
-
 def buyer_telegram_id(order_id: int):
     """The Telegram id of an order placed in @Medicaltoolkit_bot's checkout, else None."""
     conn = _db()

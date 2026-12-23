@@ -19,8 +19,12 @@
   var C = { open: null };
 
   function ui() { return P.shopUi; }
-  function live() { return P.st.tab === "shop" && ui() && ui().S.seg === "pay"; }
-  function shopMsg() { return document.getElementById("shopMsg"); }
+  // 🩺 the same page for medicaltoolkit.app's own list (the Toolkit tab, toolkit.js): other routes, other words
+  function tk() { return C.site === "toolkit"; }
+  function rt(name) { return (tk() ? "toolkit/pay/" : "shop/pay/") + name; }
+  function store() { return tk() ? P.tkTab : ui().S; }
+  function live() { return tk() ? P.st.tab === "toolkit" && P.tkTab.seg === "pay" : P.st.tab === "shop" && ui() && ui().S.seg === "pay"; }
+  function shopMsg() { return document.getElementById(tk() ? "tkMsg" : "shopMsg"); }
 
   function preview(it, value) {
     if (it.kind === "label") return h("div", { class: "card" }, [h("b", { text: value })]);
@@ -28,15 +32,18 @@
     return ui().bubble({ title: "", text: (it.group === "crypto" ? "" : "Amount to pay: $30.00\n\n") + value, buttons: [], ital: true });
   }
 
-  async function shopPay(body, box, again) {
+  function shopPay(body, box, again) { C.site = "shop"; return payPage(body, box, again); }
+  P.toolkitPay = function (body, box, again) { C.site = "toolkit"; return payPage(body, box, again); };
+  async function payPage(body, box, again) {
     C.again = again;
-    var d = await api("GET", "shop/pay/list");
+    var d = await api("GET", rt("list"));
     if (!live()) return;
     body.textContent = "";
     undoBar(body, box);
     if (!d.ok) { body.appendChild(msg("err", d.error || "The payment details couldn't be loaded.")); return; }
     body.appendChild(h("p", { class: "muted small", text: d.can.edit
-      ? "What customers are told to pay to: the bot's checkout, the Mini App, the website, the support chatbot and the automatic receipt check all use these. Each change is shown to you before it's saved, needs a passkey / authenticator check, sends you a Telegram message, and can be undone."
+      ? tk() ? "What buyers see at medicaltoolkit.app's checkout and in @Medicaltoolkit_bot. It starts as the shop's list; anything you change here (hide, show, edit) is the Toolkit's own and doesn't touch the shop. Each change is shown to you before it's saved, needs a passkey / authenticator check, sends you a Telegram message, and can be undone."
+      : "What customers are told to pay to: the bot's checkout, the Mini App, the website, the support chatbot and the automatic receipt check all use these. Each change is shown to you before it's saved, needs a passkey / authenticator check, sends you a Telegram message, and can be undone."
       : "Editing payment details is switched off (ADMIN_PANEL_ACTIONS has no payedit): read only." }));
     var tools = h("div", { class: "row shoptools" });
     var hist = h("button", { class: "btn line small", type: "button", text: "History" });
@@ -88,11 +95,13 @@
   }
 
   async function hideCheck(m, hidden) {
-    var r = await api("POST", "shop/pay/hide_check", { method: m.id, hidden: hidden });
+    var r = await api("POST", rt("hide_check"), { method: m.id, hidden: hidden });
     if (!r || !r.ok) { setMsg(shopMsg(), "err", (r && r.error) || "That isn't possible."); return; }
     var box = h("div"), save = h("button", { class: "btn gold wide", type: "button", text: hidden ? "Hide: live now" : "Show: live now" });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
-    var notes = hidden ? [
+    var notes = tk() ? [hidden ? "Gone from the Toolkit's checkout at once. The shop keeps it as it is." : "Buyers on the Toolkit's checkout can choose it at once, also when the shop hides it.",
+      hidden ? (r.open_orders ? r.open_orders + " order(s) not paid yet (the shop's included) chose it: they" : "Orders not paid yet that chose it") + " keep it and can still send a receipt." : null,
+      "You get a Telegram message with an ↩️ Undo button (24 hours)."].filter(Boolean).concat(r.also ? [r.also] : []) : hidden ? [
       "Gone from the bot's checkout, the Mini App and the website at once, and the support chatbot stops giving its details.",
       "A page already open with the old list can't use it: the order is refused with \"This payment method isn't available right now, please choose another.\"",
       (r.open_orders ? r.open_orders + " order(s) not paid yet chose it. " : "Orders not paid yet that chose it ") + "keep it (they aren't switched to another method): reopening their payment details shows \"This payment method isn't available right now. Please try again later.\" instead of the details, and I've Paid / Submit receipt stays, so a customer who already paid can still send the receipt, checked against this method's recipient as before. Admin flows don't change.",
@@ -105,7 +114,7 @@
     cancel.addEventListener("click", close);
     save.addEventListener("click", async function () {
       busy(save, true);
-      var res = await P.withStepUp(function () { return api("POST", "shop/pay/hide", { method: m.id, hidden: hidden, expect: m.hidden, idem: key }); });
+      var res = await P.withStepUp(function () { return api("POST", rt("hide"), { method: m.id, hidden: hidden, expect: m.hidden, idem: key }); });
       busy(save, false);
       done(res, box, save, cancel, close);
     });
@@ -121,7 +130,7 @@
       return;
     }
     close();
-    var S = ui().S;
+    var S = store();
     if (r.undo) S.undo = { route: r.undo.route, body: r.undo.body, until: Date.now() + 10 * 60 * 1000, label: r.note };
     S.flash = ["ok", r.note || "Saved."];
     C.again();
@@ -163,7 +172,7 @@
       var body = { kind: kind.value, name: name.value, flag: flag.value, text: text.value };
       if (kind.value === "local") { body.currency = cur.value; body.rate = rate.value; body.label = label.value; }
       if (ids.value.trim()) body.receipt_ids = ids.value;
-      var r = await api("POST", "shop/pay/add_check", body);
+      var r = await api("POST", rt("add_check"), body);
       if (!r || !r.ok) { setMsg(box2, "err", (r && r.error) || "That can't be saved."); return; }
       close();
       addReview(body, hide.checked, r);
@@ -174,9 +183,10 @@
   function addReview(body, hidden, chk) {
     var pvw = chk.preview, box = h("div"), save = h("button", { class: "btn gold wide", type: "button", text: hidden ? "Add (hidden)" : "Add: live now" });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
-    var notes = [hidden ? "It starts hidden: nobody sees it until you tap 👁 Show on it." : "⚠️ Customers can choose it at once: the bot's checkout (" + pvw.group + "), the Mini App, the website and the support chatbot.",
+    var notes = [hidden ? "It starts hidden: nobody sees it until you tap 👁 Show on it." : tk() ? "⚠️ Buyers can choose it on the Toolkit's checkout at once." : "⚠️ Customers can choose it at once: the bot's checkout (" + pvw.group + "), the Mini App, the website and the support chatbot.",
+      tk() ? "In the shop it starts hidden: show it there in Shop → Payments if you want it there too." : null,
       "Receipt check: " + ((chk.def.receipt_ids || []).join(", ") || "no recipient names: every receipt for it goes to you."),
-      "You get a Telegram message with an ↩️ Undo button (24 hours). ⚙️ Settings, 👁 Hide / Show, ✏️ Edit and 🗑 Delete work on it later (Delete only while no order not paid yet uses it)."];
+      "You get a Telegram message with an ↩️ Undo button (24 hours). ⚙️ Settings, 👁 Hide / Show, ✏️ Edit and 🗑 Delete work on it later (Delete only while no order not paid yet uses it)."].filter(Boolean);
     var parts = [h("h2", { text: "Review: " + chk.def.name }),
       h("p", { class: "muted small", text: "The button customers tap (" + pvw.group + "):" }), h("div", { class: "bubble" }, [h("div", { class: "bbkeys" }, [h("div", { class: "bbrow" }, [h("span", { class: "bbkey", text: pvw.button })])])]),
       h("p", { class: "muted small", text: "The payment message (for a $30.00 order):" }), ui().bubble({ title: "", text: pvw.message, buttons: [["✅ I've Paid"], ["⬅️ Back"]], ital: true }),
@@ -187,7 +197,7 @@
     save.addEventListener("click", async function () {
       busy(save, true);
       var send = Object.assign({}, body, { hidden: hidden, receipt_ids: chk.def.receipt_ids, idem: key });
-      var r = await P.withStepUp(function () { return api("POST", "shop/pay/add", send); });
+      var r = await P.withStepUp(function () { return api("POST", rt("add"), send); });
       busy(save, false);
       done(r, box, save, cancel, close);
     });
@@ -215,7 +225,7 @@
   }
 
   async function methodCheck(m, nd, box2, closeForm) {
-    var r = await api("POST", "shop/pay/method_check", { id: m.id, def: nd });
+    var r = await api("POST", rt("method_check"), { id: m.id, def: nd });
     if (!r || !r.ok) { setMsg(box2 || shopMsg(), "err", (r && r.error) || "That can't be saved."); return; }
     if (closeForm) closeForm();
     var del = !!r.def.deleted && !m.def.deleted;
@@ -231,7 +241,7 @@
     cancel.addEventListener("click", close);
     save.addEventListener("click", async function () {
       busy(save, true);
-      var res = await P.withStepUp(function () { return api("POST", "shop/pay/method", { id: m.id, def: r.def, expect: m.def, idem: key }); });
+      var res = await P.withStepUp(function () { return api("POST", rt("method"), { id: m.id, def: r.def, expect: m.def, idem: key }); });
       busy(save, false);
       done(res, box, save, cancel, close);
     });
@@ -244,7 +254,7 @@
   }
 
   function undoBar(body, box) {
-    var S = ui().S, u = S.undo;
+    var S = store(), u = S.undo;
     if (!u || Date.now() >= u.until) return;
     var ub = h("button", { class: "btn line small", type: "button", text: "↩️ Undo" });
     ub.addEventListener("click", async function () {
@@ -259,7 +269,7 @@
   }
 
   function row(it, d) {
-    var badge = it.edited ? h("span", { class: "pill gold", text: "Edited" }) : h("span", { class: "pill", text: "Default" });
+    var badge = it.edited ? h("span", { class: "pill gold", text: tk() ? "Own text" : "Edited" }) : h("span", { class: "pill", text: tk() ? "As in the shop" : "Default" });
     var first = (it.value || "").split("\n").filter(Boolean)[0] || "";
     var head = h("button", { type: "button", class: "ihead" }, [h("span", { class: "imain" }, [h("b", { text: it.title }),
       h("span", { class: "muted small", text: first.length > 70 ? first.slice(0, 70) + "…" : first }), h("span", { class: "sbadges" }, [badge])])]);
@@ -276,7 +286,7 @@
       ed.addEventListener("click", function () { editor(it); });
       var acts = [ed];
       if (it.edited) {
-        var rs = h("button", { class: "btn line small", type: "button", text: "↩️ Reset to default" });
+        var rs = h("button", { class: "btn line small", type: "button", text: tk() ? "↩️ Same as the shop again" : "↩️ Reset to default" });
         rs.addEventListener("click", function () { check(it, null); });
         acts.push(rs);
       }
@@ -319,7 +329,7 @@
 
   // the server's check (the same rules as Save), then the review sheet
   async function check(it, value, box2, closeEditor) {
-    var r = await api("POST", "shop/pay/check", { key: it.key, value: value });
+    var r = await api("POST", rt("check"), { key: it.key, value: value });
     if (!r || !r.ok) { setMsg(box2 || shopMsg(), "err", (r && r.error) || "That can't be saved."); return; }
     if (r.value === it.value) { setMsg(box2 || shopMsg(), "warn", "That's what customers are shown already."); return; }
     if (closeEditor) closeEditor();
@@ -332,22 +342,22 @@
     var notes = [];
     if (it.kind !== "label") notes.push("Customers who already have the old instructions open (an unpaid order's payment message in Telegram, a Mini App or website page already showing them) keep the old ones until they reopen them.");
     notes.push("Shown in: " + it.used_in + (it.also ? " " + it.also : ""));
-    if (it.kind === "text" && (it.group === "local" || it.group === "apps" || it.group === "crypto"))
+    if (!tk() && it.kind === "text" && (it.group === "local" || it.group === "apps" || it.group === "crypto"))
       notes.push(chk.reset ? "The Mini App and the website go back to their own wording for this method." : "The Mini App and the website show this text (as the bot does) instead of their own wording for this method.");
     if (it.kind === "wallet") notes.push("The automatic receipt check accepts only the new address from now on; receipts paid to the old one go to you.");
     if (chk.receipt_ids) notes.push(chk.receipt_ids.length ? "Automatic receipt check: a receipt must show one of " + chk.receipt_ids.join(", ") + "." : "No name or alias found in it: every receipt for this country goes to you for a manual check.");
     if (it.hidden) notes.push("This method is hidden: customers don't see these details until you 👁 Show it.");
     notes.push("You get a Telegram message with the new details and an ↩️ Undo button (24 hours).");
-    var parts = [h("h2", { text: (value === null ? "Reset to default: " : "Change: ") + it.title }),
+    var parts = [h("h2", { text: (value === null ? (tk() ? "Same as the shop: " : "Reset to default: ") : "Change: ") + it.title }),
       h("div", { class: "msg warn", role: "alert", text: "⚠️ Customers will be told to pay to this from now on." }),
       h("p", { class: "muted small", text: "Before" }), preview(it, it.value),
-      h("p", { class: "muted small", text: "After" + (chk.reset ? " (the default)" : "") }), preview(it, chk.value),
+      h("p", { class: "muted small", text: "After" + (chk.reset ? (tk() ? " (as in the shop)" : " (the default)") : "") }), preview(it, chk.value),
       h("ul", { class: "notes" }, notes.map(function (n) { return h("li", { text: n }); })), box, save, cancel];
     var close = ui().overlay(parts), key = P.idem();
     cancel.addEventListener("click", close);
     save.addEventListener("click", async function () {
       busy(save, true);
-      var r = await P.withStepUp(function () { return api("POST", "shop/pay/edit", { key: it.key, value: value, expect: it.value, idem: key }); });
+      var r = await P.withStepUp(function () { return api("POST", rt("edit"), { key: it.key, value: value, expect: it.value, idem: key }); });
       busy(save, false);
       if (r && r.code === "stepup") return;
       if (!r || !r.ok) {
@@ -356,7 +366,7 @@
         return;
       }
       close();
-      var S = ui().S;
+      var S = store();
       if (r.undo) S.undo = { route: r.undo.route, body: r.undo.body, until: Date.now() + 10 * 60 * 1000, label: r.note };
       S.flash = ["ok", r.note || "Saved."];
       C.open = it.key;
@@ -366,16 +376,16 @@
   }
 
   async function history(box) {
-    var r = await api("GET", "shop/pay/history");
+    var r = await api("GET", rt("history"));
     if (!r || !r.ok) { setMsg(box, "err", (r && r.error) || "Couldn't load the history."); return; }
     var list = h("ul", { class: "list" }), close;
     var SRC = { panel: "panel", telegram_undo: "↩️ Undo in Telegram" };
     r.items.forEach(function (it) {
-      var label = it.title + (it.label ? ": " + it.label : it.to_default ? ": back to the default" : ": changed") + (it.undone ? " (undone in Telegram)" : "");
+      var label = it.title + (it.label ? ": " + it.label : it.to_default ? (tk() ? ": as in the shop again" : ": back to the default") : ": changed") + (it.undone ? " (undone in Telegram)" : "");
       var kids = [h("span", { class: "t" }, [h("b", { text: label }), h("span", { text: P.when(it.at) + " · " + (SRC[it.source] || it.source) })])];
       var det = h("details", null, [h("summary", { text: "Before → after" }), h("pre", { class: "itext", text: it.before }), h("p", { class: "muted small", text: "→" }), h("pre", { class: "itext", text: it.after })]);
       kids.push(det);
-      if (it.revert && it.revert.route !== "shop/pay/edit") {   // a hide / show or an added method: confirm, then the same route
+      if (it.revert && it.revert.route !== rt("edit")) {   // a hide / show or an added method: confirm, then the same route
         var rb = h("button", { class: "btn line small", type: "button", text: "Revert" });
         rb.addEventListener("click", function () { close(); revertOther(it); });
         kids.push(rb);

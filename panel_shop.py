@@ -499,19 +499,39 @@ _PAY_USED_IN = {
 }
 
 
+def _on_tk() -> bool:
+    return S()._on_tk()
+
+
+def _pay_route(name: str) -> str:
+    return ("toolkit/pay/" if _on_tk() else "shop/pay/") + name
+
+
+def _pay_where() -> dict:
+    """The audit rows of the Toolkit's own list say so."""
+    return {"site": "medicaltoolkit.app"} if _on_tk() else {}
+
+
+def _pay_specs() -> list:
+    """The details shown on this page: the Toolkit's list has no support chat and no short names (the chatbot's)."""
+    return [x for x in S().payment_spec() if not _on_tk() or (x["kind"] != "label" and x["group"] != "chat")]
+
+
 def can_pay() -> bool:
     return "payedit" in ap.shop_actions_on()
 
 
 def _pay_spec(key):
-    return next((x for x in S().payment_spec() if x["key"] == key), None)
+    return next((x for x in _pay_specs() if x["key"] == key), None)
 
 
 def _pay_item(x: dict) -> dict:
     s = S()
     key = x["key"]
     item = {"key": key, "kind": x["kind"], "group": x["group"], "title": x["title"], "value": s.payment_value(key),
-            "default": x["default"], "edited": s.payment_is_edited(key), "used_in": _PAY_USED_IN.get(x["group"], ""),
+            "default": x["default"], "edited": s.payment_has_own_text(key),
+            "used_in": ("medicaltoolkit.app's checkout, on the website and in @Medicaltoolkit_bot, and the receipt check of "
+                        "those orders. The shop is unchanged.") if _on_tk() else _PAY_USED_IN.get(x["group"], ""),
             "mid": x.get("mid"), "custom": bool(x.get("custom")), "hidden": s.payment_hidden(x.get("mid"))}
     country = key.partition(":")[2]
     if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS or x.get("custom") and x["kind"] == "text":
@@ -525,7 +545,7 @@ def _pay_item(x: dict) -> dict:
 async def api_pay_list(request, sess):
     if not S()._web_rate(f"apanel:paylist:{sess['id']}", 60, 60):
         raise PanelError(429, "Too many requests. Wait a minute.", "rate")
-    return _j({"ok": True, "can": {"edit": can_pay()}, "items": [_pay_item(x) for x in S().payment_spec()],
+    return _j({"ok": True, "can": {"edit": can_pay()}, "items": [_pay_item(x) for x in _pay_specs()],
                "methods": _pay_methods(),
                "limits": {"text": S().PAYMENT_TEXT_MAX, "label": S().PAYMENT_LABEL_MAX, "name": S().PAY_NAME_MAX}})
 
@@ -539,6 +559,8 @@ async def api_pay_check(request, sess):
     data = await ap._body(request)
     key = data.get("key")
     value, error = s.payment_value_clean(key, data.get("value"))
+    if not error and _pay_spec(key) is None:
+        error = "Unknown payment method."
     if error:
         return _j({"ok": False, "error": error}, 400)
     x = _pay_spec(key)
@@ -546,7 +568,10 @@ async def api_pay_check(request, sess):
     out = {"ok": True, "value": after, "reset": value is None or value == x["default"]}
     country = key.partition(":")[2]
     if key.startswith("local:") and country in s._RECIPIENT_DEFAULTS:
-        out["receipt_ids"] = (list(s._RECIPIENT_DEFAULTS[country]()) if out["reset"]
+        if out["reset"]:
+            with s.pay_site(""):   # the shop's own reset goes to the code's list, the Toolkit's to what the shop checks
+                shop_ids = s.recipient_identifiers(country)
+        out["receipt_ids"] = ((shop_ids if _on_tk() else list(s._RECIPIENT_DEFAULTS[country]())) if out["reset"]
                               else s.recipient_identifiers_for_text(country, after))
     return _j(out)
 
@@ -586,6 +611,8 @@ async def api_pay_edit(request, sess):
     s = S()
     key = data.get("key")
     value, error = s.payment_value_clean(key, data.get("value"))
+    if not error and _pay_spec(key) is None:
+        error = "Unknown payment method."
     if error:
         _bad(data, error)
     expect = data.get("expect")
@@ -599,11 +626,11 @@ async def api_pay_edit(request, sess):
         _bad(data, "That's what customers are shown already.")
     title = s.payment_title(key)
     audit(PAY_EVENT, request, sess, {"method": key, "from_len": len(res["from"]), "to_len": len(res["to"]),
-                                     "reset": res["new"] is None})
+                                     "reset": res["new"] is None, **_pay_where()})
     _pay_note(request, key, res)
-    undo = {"route": "shop/pay/edit", "body": {"key": key, "value": res["old"], "expect": res["to"]}}
+    undo = {"route": _pay_route("edit"), "body": {"key": key, "value": res["old"], "expect": res["to"]}}
     return _ok(data, {"item": _pay_item(_pay_spec(key)), "undo": undo,
-                      "note": f"{title}: {'back to the default' if res['new'] is None else 'saved'}. Customers are shown "
+                      "note": f"{title}: {('as in the shop again' if _on_tk() else 'back to the default') if res['new'] is None else 'saved'}. Customers are shown "
                               "it from now on."})
 
 
@@ -615,12 +642,11 @@ def _pay_method_history(r: dict):
         mid = key[5:]
         if mid not in s.payment_hideable_ids():
             return None
-        before, after = r["old"] == "1", r["new"] == "1"
-        s._payment_load()
-        now = mid in s._PAY_OVR["hidden"]
+        before, after = s.payment_hide_state(mid, r["old"]), s.payment_hide_state(mid, r["new"])
+        now = mid in s._pay_hidden_set()
         revert = None
         if can_pay() and now != before:
-            revert = {"route": "shop/pay/hide", "body": {"method": mid, "hidden": before, "expect": now}}
+            revert = {"route": _pay_route("hide"), "body": {"method": mid, "hidden": before, "expect": now}}
         return {"id": r["id"], "at": r["at"], "key": key, "title": s.payment_method_title(mid), "source": r["source"],
                 "before": "Hidden" if before else "Shown", "after": "Hidden" if after else "Shown",
                 "label": "hidden" if after else "shown", "undone": bool(r["undone_at"]), "revert": revert}
@@ -639,7 +665,7 @@ def _pay_method_history(r: dict):
     target = dict(old, deleted=bool(old.get("deleted"))) if old else dict(cur, deleted=True)
     revert = None
     if can_pay() and s.payment_custom_json(target) != s.payment_custom_json(cur):
-        revert = {"route": "shop/pay/method", "body": {"id": mid, "def": _pay_custom_view(target),
+        revert = {"route": _pay_route("method"), "body": {"id": mid, "def": _pay_custom_view(target),
                                                        "expect": _pay_custom_view(cur)}}
     return {"id": r["id"], "at": r["at"], "key": key, "title": s.payment_method_title(mid), "source": r["source"],
             "before": desc(old), "after": desc(new), "label": label, "undone": bool(r["undone_at"]), "revert": revert}
@@ -664,7 +690,7 @@ async def api_pay_history(request, sess):
         now = s.payment_value(r["key"])
         revert = None
         if can_pay() and now != before:
-            revert = {"route": "shop/pay/edit", "body": {"key": r["key"], "value": r["old"], "expect": now}}
+            revert = {"route": _pay_route("edit"), "body": {"key": r["key"], "value": r["old"], "expect": now}}
         out.append({"id": r["id"], "at": r["at"], "key": r["key"], "title": x["title"], "source": r["source"],
                     "before": before, "after": after, "to_default": r["new"] is None, "undone": bool(r["undone_at"]),
                     "revert": revert})
@@ -689,12 +715,16 @@ def _pay_methods() -> list:
     s = S()
     out = []
     for mid in s.payment_hideable_ids():
+        if _on_tk() and mid in ("stars", "chat:Palestine"):   # not on a website
+            continue
         d = s._payment_customs().get(mid)
         item = {"id": mid, "title": s.payment_method_title(mid), "group": _PAY_GROUP[mid.partition(":")[0]],
                 "hidden": s.payment_hidden(mid), "custom": d is not None}
         if d is not None:
             item["def"] = _pay_custom_view(d)
             item["open_orders"] = s.payment_open_orders_with(d["name"])
+            if _on_tk():
+                item["note"] = "⚙️ Settings and 🗑 Delete are shared with the shop; Hide / Show and ✏️ Edit are the Toolkit's own."
         if mid == "app:Revolut":
             item["note"] = "Its details are the 🇪🇺 Europe text (edit them there); hiding Revolut hides only this option."
         elif mid == "country:Europe":
@@ -735,7 +765,7 @@ async def api_pay_hide_check(request, sess):
     if not isinstance(mid, str) or mid not in s.payment_hideable_ids() or not isinstance(hidden, bool):
         return _j({"ok": False, "error": "Unknown payment method."}, 400)
     if hidden and mid != "chat:Palestine":
-        err = s._payment_last_left(set(s.payment_hidden_ids()) | {mid})
+        err = s.payment_hide_error(mid)
         if err:
             return _j({"ok": False, "error": err}, 400)
     return _j({"ok": True, **_pay_hide_review(mid, hidden)})
@@ -760,10 +790,10 @@ async def api_pay_hide(request, sess):
         _bad(data, "It is already " + ("hidden." if hidden else "shown."))
     if res["status"] != "ok":
         _bad(data, res.get("error") or "That isn't possible.")
-    audit("shop_payment_hidden", request, sess, {"method": mid, "hidden": hidden})
+    audit("shop_payment_hidden", request, sess, {"method": mid, "hidden": hidden, **_pay_where()})
     _pay_send(request, *s.payment_method_message("hidden" if hidden else "shown", mid, res["history_id"]))
     title = s.payment_method_title(mid)
-    undo = {"route": "shop/pay/hide", "body": {"method": mid, "hidden": not hidden, "expect": hidden}}
+    undo = {"route": _pay_route("hide"), "body": {"method": mid, "hidden": not hidden, "expect": hidden}}
     return _ok(data, {"methods": _pay_methods(), "undo": undo,
                       "note": f"{title}: " + ("hidden. Customers can't choose it or get its details until you show it again."
                                               if hidden else "shown. Customers can choose it from now on.")})
@@ -815,10 +845,10 @@ async def api_pay_add(request, sess):
     if res["status"] != "ok":
         _bad(data, f"\"{d['name']}\" is already a payment method.")
     mid = res["mid"]
-    audit("shop_payment_added", request, sess, {"method": mid, "hidden": hidden})
+    audit("shop_payment_added", request, sess, {"method": mid, "hidden": hidden, **_pay_where()})
     _pay_send(request, *s.payment_method_message("added", mid, res["history_id"], d))
     cur = s._payment_customs()[mid]
-    undo = {"route": "shop/pay/method", "body": {"id": mid, "def": {**_pay_custom_view(cur), "deleted": True},
+    undo = {"route": _pay_route("method"), "body": {"id": mid, "def": {**_pay_custom_view(cur), "deleted": True},
                                                  "expect": _pay_custom_view(cur)}}
     return _ok(data, {"methods": _pay_methods(), "undo": undo, "id": mid,
                       "note": f"{d['name']} added" + (" (hidden: customers don't see it until you show it)." if hidden
@@ -904,9 +934,9 @@ async def api_pay_method(request, sess):
     else:
         ev, event, note = "shop_payment_changed", "changed", f"{cur['name']}: saved."
         detail = {"method": mid}
-    audit(ev, request, sess, detail)
+    audit(ev, request, sess, {**detail, **_pay_where()})
     _pay_send(request, *s.payment_method_message(event, mid, res["history_id"], d))
-    undo = {"route": "shop/pay/method", "body": {"id": mid, "def": _pay_custom_view(res["from"]),
+    undo = {"route": _pay_route("method"), "body": {"id": mid, "def": _pay_custom_view(res["from"]),
                                                  "expect": _pay_custom_view(d)}}
     return _ok(data, {"methods": _pay_methods(), "undo": undo, "note": note})
 

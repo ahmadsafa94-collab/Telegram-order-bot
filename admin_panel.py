@@ -91,6 +91,7 @@ _STATIC = {"panel.js": "text/javascript; charset=utf-8", "panel.css": "text/css;
            "sheet.js": "text/javascript; charset=utf-8", "cwprices.js": "text/javascript; charset=utf-8",
            "coworkers.js": "text/javascript; charset=utf-8",
            "payments.js": "text/javascript; charset=utf-8",
+           "toolkit.js": "text/javascript; charset=utf-8", "toolkit.png": "image/png",
            "tabs.js": "text/javascript; charset=utf-8", "push.js": "text/javascript; charset=utf-8",
            "icon-180.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png"}
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "admin_panel")
@@ -1366,7 +1367,7 @@ async def http_api(request):
             return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
     elif not S._web_rate(f"apanel:anon:{ip}", 120, 60):
         return _j({"ok": False, "error": "Too many requests. Wait a minute."}, 429)
-    if name.startswith(("shop/", "chat/", "utd/")):
+    if name.startswith(("shop/", "chat/", "utd/", "toolkit/")):
         # the shop actions (phase 1c) answer the owner himself: what this very task sends him isn't an inbox item
         mark_from_owner(True)
     try:
@@ -2456,7 +2457,7 @@ def _image_response(data: bytes):
 SHOP_ACTIONS = ("tickets", "messages", "deliver", "confirm", "reject")
 CHAT_ACTIONS = ("chat", "chatorder", "chatpause")   # part B: the support chatbot's chats, paid orders, pause
 UTD_ACTIONS = ("utdapprove", "utdrun", "utdproblem")   # part C: @Utdreg_bot's approvals, runs and 🆘 reports
-SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync", "coworker", "payedit")   # G11 editor + preview; G12
+SHOPTAB_ACTIONS = ("shopedit", "preview", "stock", "stocksync", "coworker", "payedit", "toolkit")   # G11 editor + preview; G12
 # Stock: serials, reseller sync; G11 👥 Coworker prices (own prices and the default discount); G11 💳 Payments (payedit)
 PUSH_ACTIONS = ("push",)   # 🔔 phone notifications (panel_push, 11 Dec 2026)
 ORDER_ACTIONS = ("orders", "delivered", "sheet")   # G13–G15 Orders tab: Pending, Delivered, 📑 Excel (panel_orders.can())

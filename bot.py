@@ -2076,13 +2076,25 @@ def _payment_last_left(hidden: set) -> str:
     Mini App's checkout and the website must each keep at least one."""
     if _on_tk():
         return None if payment_checkout_ids(hidden, web=True) else (
-            "That's the last payment method medicaltoolkit.app offers: show another one first.")
+            "That's the last payment method medicaltoolkit.app offers: show another one first (Toolkit → Payments).")
     if not payment_checkout_ids(hidden):
         return "That's the last payment method customers can choose: show another one first, so customers can always pay."
     if not payment_checkout_ids(hidden, web=True):
         return ("That's the last payment method the website offers (Telegram Stars isn't on the website): show another "
                 "one first, so website customers can always pay.")
     return None
+
+
+def payment_hide_error(mid: str):
+    """Why this method can't be hidden now (None when it can): a method must be left here and, since medicaltoolkit.app
+    follows the shop's list unless the owner chose otherwise there, on that site too."""
+    err = _payment_last_left(set(payment_hidden_ids()) | {mid})
+    if err or _on_tk():
+        return err
+    with pay_site("toolkit"):
+        if _PAY_OVR["tk"].get("hide:" + mid) == "0":
+            return None
+        return _payment_last_left(set(payment_hidden_ids()) | {mid})
 
 
 def payment_hide_apply(mid: str, hidden: bool, expect: bool, source: str = "panel") -> dict:
@@ -2101,7 +2113,7 @@ def payment_hide_apply(mid: str, hidden: bool, expect: bool, source: str = "pane
     if hidden == cur:
         return {"status": "same", "hidden": cur}
     if hidden and mid != "chat:Palestine":
-        err = _payment_last_left(set(payment_hidden_ids()) | {mid})
+        err = payment_hide_error(mid)
         if err:
             return {"status": "last", "error": err, "hidden": cur}
     if _on_tk():   # "as the shop" needs no row of its own
@@ -11999,7 +12011,9 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
     payment_method = pm_row[0] if pm_row else None
 
     expected_amount, currency_code = expected_local_amount(total, payment_method)
-    verdict = await analyze_receipt_with_ai(context, items, expected_amount, currency_code, payment_method)
+    # 🩺 an order of medicaltoolkit.app: checked against the recipients and wallets that site showed
+    with pay_site("toolkit" if toolkit_checkout.is_site_order(order_id) else ""):
+        verdict = await analyze_receipt_with_ai(context, items, expected_amount, currency_code, payment_method)
 
     auto_confirmed = False
     if verdict and verdict.get("verdict") == "looks_valid":
@@ -28307,6 +28321,7 @@ def build_api_app(application):
     import panel_shop   # 🛍 the panel's Shop tab (G11): editor, customer preview, bot views
     panel_shop.install(api_app)
     import panel_stock  # noqa: F401  📦 the Shop tab's Stock segment (G12): its routes register on import
+    import panel_toolkit  # noqa: F401  🩺 the Toolkit tab (G17): its payments and accounts; routes register on import
     import panel_orders  # noqa: F401  🧾 the Orders tab (G13 Pending): its routes register on import
     import panel_coworkers  # noqa: F401  🤝 the Coworkers tab (G16, read only): its routes register on import
     import panel_push   # 🔔 phone notifications (Web Push; G1 Security → Notifications): routes + the Inbox hook

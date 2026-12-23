@@ -128,6 +128,7 @@
   function chrome(signedIn) {
     document.getElementById("logout").hidden = !signedIn;
     document.getElementById("tabs").hidden = st.stage !== "ready";
+    document.getElementById("tkTop").hidden = st.stage !== "ready";
     document.getElementById("lockBadge").hidden = !(st.state && st.state.locked && st.stage === "ready");
   }
 
@@ -439,7 +440,7 @@
 
   // --- the panel ---------------------------------------------------------------------------------------------------
   function screenReady() {
-    document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
+    document.querySelectorAll("#tabs button, #tkTop").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === st.tab); });
     if (MAPanel.tabs[st.tab]) return MAPanel.tabs[st.tab]();   // tabs in their own files (shop.js: the Shop tab, G11)
     if (st.tab === "inbox") return screenInbox();
     if (st.tab === "work") return screenWork();
@@ -450,7 +451,7 @@
   }
 
   var CARDS = [["shop", "🛒", "Shop sales"], ["web", "🌐", "Website"], ["utdreg", "🤖", "@Utdreg_bot"],
-    ["chatbot", "💬", "Support chatbot"], ["toolkit", "🧰", "Medical Toolkit"]];
+    ["chatbot", "💬", "Support chatbot"]];   // the Medical Toolkit has its own tab (toolkit.js, G17; owner, 23 Dec 2026)
 
   function screenDash() {
     var seg = h("div", { class: "seg", role: "tablist" });
@@ -474,7 +475,7 @@
         if (period !== st.period || st.tab !== "dash") return;
         body.textContent = "";
         if (d.basis) basis.textContent = d.basis;
-        if (!d.ok) { body.appendChild(unavailable(d.why || d.error)); if (c[0] === "toolkit" && d.sales) body.appendChild(toolkitSales(d.sales)); return; }
+        if (!d.ok) { body.appendChild(unavailable(d.why || d.error)); return; }
         try { RENDER[c[0]](body, d); } catch (e) { body.textContent = ""; body.appendChild(unavailable("couldn't show these numbers")); }
       });
     });
@@ -783,7 +784,7 @@
     return /[",\r\n']/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
   }
   function statCsv(card, d, ms) {
-    var cardName = d.card_name || (CARDS.filter(function (c) { return c[0] === card; })[0] || [card, "", card])[2];
+    var cardName = d.card_name || (CARDS.filter(function (c) { return c[0] === card; })[0] || [card, "", card === "toolkit" ? "Medical Toolkit" : card])[2];
     var lines = [["Card", cardName], ["Range", d.from + " to " + d.to], ["Basis", d.basis || ""], []];
     lines.push(["Day"].concat(ms.map(function (m) { return m.label; })));
     ms[0].days.forEach(function (day, i) { lines.push([day].concat(ms.map(function (m) { return Number(m.values[i] || 0); }))); });
@@ -872,14 +873,21 @@
       body.textContent = "";
       if (!d.ok && d.status >= 400) { setMsg(err, "err", d.error || "Couldn't load these numbers."); return; }
       rb.seen(d);
-      if (!d.ok) {
-        body.appendChild(unavailable(d.why || d.error));
-        if (card === "toolkit" && d.sales) renderStats(body, card, { days: d.sales.days, series: {}, totals: {}, sales: d.sales,
-          from: d.sales.days[0], to: d.sales.days[d.sales.days.length - 1], basis: d.sales.basis, breakdowns: {}, notes: [] });
-        return;
-      }
-      try { renderStats(body, card, d); } catch (e) { body.textContent = ""; body.appendChild(unavailable("couldn't show these numbers")); }
+      statsAnswer(body, card, d);
     });
+  }
+  function statsAnswer(body, card, d) {   // one card's answer, or why there is none (the Toolkit tab uses it too)
+    if (!d.ok) {
+      body.appendChild(unavailable(d.why || d.error));
+      if (card === "toolkit" && d.sales) renderStats(body, card, { days: d.sales.days, series: {}, totals: {}, sales: d.sales,
+        from: d.sales.days[0], to: d.sales.days[d.sales.days.length - 1], basis: d.sales.basis, breakdowns: {}, notes: [] });
+      return;
+    }
+    try { renderStats(body, card, d); } catch (e) { body.textContent = ""; body.appendChild(unavailable("couldn't show these numbers")); }
+  }
+  function dashAnswer(body, card, d) {
+    if (!d.ok) { body.appendChild(unavailable(d.why || d.error)); if (d.sales) body.appendChild(toolkitSales(d.sales)); return; }
+    try { RENDER[card](body, d); } catch (e) { body.textContent = ""; body.appendChild(unavailable("couldn't show these numbers")); }
   }
   function renderStats(body, card, d) {
     var S = st.stats, ms = statMetrics(card, d);
@@ -2110,7 +2118,7 @@
   // 🔔 deep links (owner, 11 Dec 2026): a tapped notification opens /admin#work/order/612, #orders/pending/612,
   // #work/tickets/7, #work/chat, #work/utd/problem:4, #shop/stock, #inbox, #security. Kept through the sign-in (also
   // Telegram's round trip and the trusted device's automatic one) in sessionStorage, routed once the panel is ready.
-  var DEEP = /^(work\/order\/\d{1,9}|orders\/pending(\/\d{1,9})?|work\/tickets\/\d{1,9}|work\/chat|work\/utd\/(renewal|registration|problem|utdorder):\d{1,9}|shop\/stock|shop\/cw|coworkers(\/(\d{1,9}|prices))?|inbox|security)$/;
+  var DEEP = /^(work\/order\/\d{1,9}|orders\/pending(\/\d{1,9})?|work\/tickets\/\d{1,9}|work\/chat|work\/utd\/(renewal|registration|problem|utdorder):\d{1,9}|shop\/stock|shop\/cw|coworkers(\/(\d{1,9}|prices))?|toolkit|inbox|security)$/;
   function keepDeep(hash) {
     if (!DEEP.test(hash || "")) return false;
     try { sessionStorage.setItem("ma_deep", hash); } catch (e) { /* private mode */ }
@@ -2145,11 +2153,11 @@
   // the helpers other tab files use (shop.js, G11); they add themselves to MAPanel.tabs
   var MAPanel = window.MAPanel = { h: h, api: api, act: act, withStepUp: withStepUp, show: show, msg: msg, setMsg: setMsg,
     money: money, num: num, when: when, stepUp: stepUp, guessDevice: guessDevice, deepRoute: deepRoute, idem: idem, kv: kv, busy: busy, cmdWait: cmdWait, st: st, tabs: {}, copyButton: copyButton, kvCopy: kvCopy, textCopy: textCopy, imdSerialBox: imdSerialBox,
-    rangeBar: rangeBar, renderStats: function (body, card, d) { renderStats(body, card, d); }, dlong: dlong, dshort: dshort, fmt: fmt,
+    rangeBar: rangeBar, renderStats: function (body, card, d) { renderStats(body, card, d); }, dlong: dlong, dshort: dshort, fmt: fmt, statsAnswer: statsAnswer, dashAnswer: dashAnswer,
     screenReady: function () { screenReady(); }, refreshBadges: function () { refreshWorkBadge(); },
     openStock: function () { if (MAPanel.shopUi) MAPanel.shopUi.S.seg = "stock"; st.tab = "shop"; screenReady(); } };
   document.getElementById("logout").addEventListener("click", async function () { await api("POST", "logout"); st.noAuto = true; start(); });
-  document.querySelectorAll("#tabs button").forEach(function (b) {
+  document.querySelectorAll("#tabs button, #tkTop").forEach(function (b) {
     b.addEventListener("click", function () { st.tab = b.getAttribute("data-tab"); screenReady(); });
   });
   start();
