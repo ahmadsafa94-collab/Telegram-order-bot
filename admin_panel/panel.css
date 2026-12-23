@@ -36,7 +36,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--font)}
 .tkform label.stack{display:grid;gap:5px}
 .tkform label[hidden]{display:none}
 .tkform select,.tkform input{width:100%;box-sizing:border-box}
-@media (max-width:640px){.tkseg{display:flex;width:100%;box-sizing:border-box}.tkseg button{flex:1 1 auto;padding:7px 4px;font-size:13px}}
+@media (max-width:640px){.seg.tkseg{display:flex;width:100%;box-sizing:border-box}.seg.tkseg button{flex:1 1 auto;padding:7px 4px;font-size:13px}}
 .tkform .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
 .lockbadge{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .list .t .pill{display:inline-block;margin-left:4px}
