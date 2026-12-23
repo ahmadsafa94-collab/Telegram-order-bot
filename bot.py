@@ -2514,6 +2514,8 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 
 import delivered_sheet as dsheet  # the owner's delivered-subscriptions Google Sheet (15 Nov 2026)
+import toolkit_checkout  # 🩺 buying a plan on medicaltoolkit.app itself (23 Dec 2026)
+toolkit_checkout.install(sys.modules[__name__])
 
 
 def db_init():
@@ -16290,6 +16292,8 @@ def _web_account_label(account) -> str:
         return f"🌐 {email}"
     if not account:
         return "🌐 web customer"
+    if _web_row_get(account, "tk_email"):
+        return f"🌐 {account['tk_email']} (medicaltoolkit.app)"
     user_id = account["user_id"]
     if not is_web_user(user_id):
         name = account.get("tg_username") if isinstance(account, dict) else None
@@ -16418,10 +16422,11 @@ _WEB_ACCOUNTS_COLS = (
     "pw_changed_at TEXT, name TEXT, whatsapp TEXT, lang TEXT DEFAULT 'en', failed_logins INTEGER DEFAULT 0, "
     "locked_until TEXT, notify_email INTEGER DEFAULT 1, status TEXT DEFAULT 'active', "
     "tg_id INTEGER, tg_username TEXT, tg_name TEXT, tg_linked_at TEXT, tg_reachable_at TEXT, "
-    "google_sub TEXT, google_email TEXT, google_linked_at TEXT, google_hd TEXT")
+    "google_sub TEXT, google_email TEXT, google_linked_at TEXT, google_hd TEXT, tk_email TEXT")
 _WEB_ACCOUNTS_NEW = (("tg_id", "INTEGER"), ("tg_username", "TEXT"), ("tg_name", "TEXT"), ("tg_linked_at", "TEXT"),
                      ("tg_reachable_at", "TEXT"), ("google_sub", "TEXT"), ("google_email", "TEXT"),
-                     ("google_linked_at", "TEXT"), ("google_hd", "TEXT"))   # google_hd: slice T's reset fix
+                     ("google_linked_at", "TEXT"), ("google_hd", "TEXT"),   # google_hd: slice T's reset fix
+                     ("tk_email", "TEXT"))   # 🩺 a buyer on medicaltoolkit.app (toolkit_checkout): no login, only this
 
 
 _WEB_ACCOUNTS_REBUILD_FAILED: dict = {}   # {"failed": True} when this start could not rebuild web_accounts
@@ -16523,6 +16528,7 @@ def _web_db_init(conn) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS web_link_log (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER, "
         "old_user_id INTEGER, new_user_id INTEGER, at TEXT, counts_json TEXT)")
+    toolkit_checkout.db_init(conn)   # 🩺 orders placed on medicaltoolkit.app (23 Dec 2026)
     _web_chat_db_init(conn)   # 🌐 web chat (1–2 Dec 2026)
     _utd_problem_db_init(conn)   # 🆘 UpToDate not working reports (6 Dec 2026)
     _web_stats_db_init(conn)   # 🌐 Website stats (7 Dec 2026): aggregates only
@@ -16731,7 +16737,9 @@ def customer_label(user_id, username=None) -> str:
     """How the admin sees a customer: '🌐 a@b.com (web #12)' for a web id, '@name (ID: n)' otherwise."""
     if is_web_user(user_id):
         account = db_web_account(user_id=int(user_id))
-        email = _web_account_email(account) or ("no email" if account else "unknown email")
+        tk = _web_row_get(account, "tk_email") if account else None   # 🩺 bought on medicaltoolkit.app
+        email = _web_account_email(account) or (f"{tk} · medicaltoolkit.app" if tk else
+                                                "no email" if account else "unknown email")
         return f"🌐 {email} (web #{int(user_id) - WEB_UID_BASE})"
     return f"@{username} (ID: {user_id})" if username else f"ID: {user_id}"
 
@@ -17424,7 +17432,8 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
         if user_id not in accounts:
             accounts[user_id] = db_web_account(user_id=user_id)
         account = accounts[user_id]
-        if not account or not account["email_verified_at"] or not _web_account_email(account) or (
+        tk_email = account.get("tk_email") if account and is_web_user(user_id) else None   # 🩺 medicaltoolkit.app
+        if not tk_email and (not account or not account["email_verified_at"] or not _web_account_email(account)) or (
                 account["status"] or "active") != "active" or (
                 not is_web_user(user_id) and not account["notify_email"]):
             conn = _web_db()
@@ -17432,11 +17441,14 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             conn.commit()
             conn.close()
             continue
-        to = _web_account_email(account)
+        to = tk_email or _web_account_email(account)
         if not _web_order_mail_budget_ok(to):
             continue                                       # stays queued: sent once the budget has room
-        subject, text, html = _web_order_email(kind, order_id, [r["body"] or "" for r in items],
-                                               (account["name"] or "").strip()[:60])
+        if tk_email:
+            subject, text, html = toolkit_checkout.email_for(kind, user_id)
+        else:
+            subject, text, html = _web_order_email(kind, order_id, [r["body"] or "" for r in items],
+                                                   (account["name"] or "").strip()[:60])
         # the same rows with the same texts always carry the same key: a retry after an unclear failure (a timeout
         # after Resend had accepted it) is not sent twice
         key = "medic-outbox-" + hashlib.sha256(json.dumps(
@@ -20200,17 +20212,20 @@ async def web_receipt(request):
     20 MB together; 10 uploads an hour. Nothing is kept on the server or shown back from our domain: the files are
     posted to the admin's chat (quietly, to get Telegram file ids) and then go through exactly the approval of a
     receipt sent in the bot (_verify_submitted_receipts: AI check, duplicates, auto-confirm or ✅/❌ by the admin)."""
-    import base64 as _b64
-    import io
-    from telegram import InputFile
-    from telegram.ext import CallbackContext
     # Who is asking first (review, 2 Dec 2026): the large body (up to ~27 MB of JSON) is only read for a logged-in,
     # verified customer, and at most WEB_RECEIPT_ATTEMPTS_PER_HOUR times an hour each, whatever is in it.
     account = _web_verified_account(request)
     user_id = account["user_id"]
     if not _web_rate(f"webreceipt:try:{user_id}", WEB_RECEIPT_ATTEMPTS_PER_HOUR, 3600):
         raise _WebError(429, _WEB_TOO_MANY)
-    data = await _web_body(request, limit=WEB_RECEIPT_MAX_BODY)
+    return await web_receipt_submit(request, account, await _web_body(request, limit=WEB_RECEIPT_MAX_BODY))
+
+
+async def web_receipt_submit(request, account: dict, data: dict):
+    """The checks of a receipt sent on a website (medicaccounts.app; medicaltoolkit.app through toolkit_checkout) for
+    one of this account's orders, then _web_receipt_post."""
+    import base64 as _b64
+    user_id = account["user_id"]
     try:
         order_id = int(data.get("order_id"))
     except (TypeError, ValueError):
@@ -21056,6 +21071,14 @@ async def web_cancel(request):
     order_id = data.get("order_id")
     if isinstance(order_id, bool) or not isinstance(order_id, int):
         raise _WebError(400, "Invalid request.")
+    web_cancel_order(order_id, user_id)
+    return _web_reply(request, {"ok": True, "order_id": order_id, "status": "cancelled",
+                                "status_text": _WEB_STATUS_TEXT["cancelled"]})
+
+
+def web_cancel_order(order_id: int, user_id: int) -> None:
+    """Cancels this customer's unpaid order, or raises the _WebError saying why it can't be (web_cancel,
+    toolkit_checkout)."""
     order = db_get_order(order_id)
     if not order or order[1] != user_id:
         raise _WebError(404, "Order not found.")
@@ -21077,8 +21100,6 @@ async def web_cancel(request):
     if not moved:
         raise _WebError(409, f"Order #{order_id} changed meanwhile. Please reload the page.")
     logger.info("web: order #%s cancelled by its customer on the website", order_id)
-    return _web_reply(request, {"ok": True, "order_id": order_id, "status": "cancelled",
-                                "status_text": _WEB_STATUS_TEXT["cancelled"]})
 
 
 def _web_row_get(row, key):
@@ -27282,7 +27303,8 @@ def db_admin_customer_search(q: str, limit: int = 15) -> list:
         try:
             for (uid,) in conn.execute(
                     "SELECT user_id FROM web_accounts WHERE email LIKE ? ESCAPE '\\' OR google_email LIKE ? ESCAPE '\\' "
-                    "ORDER BY (lower(email) = lower(?)) DESC, id DESC LIMIT ?", (like, like, q, limit)).fetchall():
+                    "OR tk_email LIKE ? ESCAPE '\\' ORDER BY (lower(email) = lower(?)) DESC, id DESC LIMIT ?",
+                    (like, like, like, q, limit)).fetchall():
                 if uid not in ids:
                     ids.append(uid)
         except sqlite3.OperationalError:
@@ -27317,7 +27339,7 @@ def db_admin_customer_summary(user_id: int) -> dict:
         acc = None
     return {"user_id": user_id, "username": _customer_username(user_id), "credits": db_get_credits(user_id),
             "orders": orders, "spent": round(float(spent or 0), 2), "last_seen": (seen[1][:10] if seen else ""),
-            "email": (acc or {}).get("email") or (acc or {}).get("google_email") or ""}
+            "email": (acc or {}).get("email") or (acc or {}).get("google_email") or (acc or {}).get("tk_email") or ""}
 
 
 def db_admin_customer(user_id: int):
@@ -28173,6 +28195,7 @@ def build_api_app(application):
     api_app.router.add_options("/api/submit_order", http_submit_order_options)
     # 🌐 web shop accounts (1 Dec 2026): one route; answers 404 for everything unless WEB_SHOP_ENABLED
     api_app.router.add_route("*", "/api/web/{name}", http_web_api)
+    toolkit_checkout.add_routes(api_app)   # 🩺 /api/toolkit_site/…: the checkout on medicaltoolkit.app (X-Shop-Key)
     # 🌐 the website: any method, so with WEB_SHOP_ENABLED off every request is an unknown path's 404 as before
     api_app.router.add_route("*", "/", http_site_index)
     api_app.router.add_route("*", "/img/logos/{name}", http_site_img)
@@ -32962,6 +32985,9 @@ async def toolkit_create_account(order_id: int, fulfilment_id: int, item_id: str
             payload["buyer_id"] = buyer
     else:
         return False, "not a Medical Toolkit item", {}
+    tk_buyer = toolkit_checkout.buyer_telegram_id(order_id)   # 🩺 bought inside @Medicaltoolkit_bot: that bot tells them
+    if tk_buyer:
+        payload.update(buyer_id=tk_buyer, tell_buyer=True)
     status, body = await _toolkit_post(path, payload)
     if status == 200:
         db_set_meta(done_key, username + "|" + json.dumps({"expires_at": body.get("expires_at"), "item": item_id}))

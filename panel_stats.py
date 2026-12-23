@@ -182,7 +182,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
     by_kind = {k: [0, set(), 0, 0.0] for k in KIND_LABELS}   # new/renew/other -> [accounts, orders, rev cents, cost]
     products: dict = {}    # same subscription -> [units, orders, cost, revenue cents, new, renewals, not recorded]
     methods: dict = {}     # method -> [orders, revenue]
-    channels = {"Telegram": [0, 0, 0.0], "Website": [0, 0, 0.0], "By admin": [0, 0, 0.0]}
+    channels = {"Telegram": [0, 0, 0.0], "Website": [0, 0, 0.0], "medicaltoolkit.app": [0, 0, 0.0], "By admin": [0, 0, 0.0]}
     buyers = {"Customers": [0, 0, 0.0, 0.0], "Coworkers": [0, 0, 0.0, 0.0]}
     per_cw: dict = {}      # each coworker (owner, 12 Dec 2026) -> [orders, accounts, revenue, profit]
     try:
@@ -275,7 +275,7 @@ def sales_range(S, first: date, last: date, with_prev: bool = True, keep=None) -
         m = methods.setdefault(r["method"], [0, 0.0])
         m[0] += 1
         m[1] += r["total"]
-        ch = channels["Website" if r["source"] == "web" else "By admin" if r["source"] == "admin" else "Telegram"]
+        ch = channels["Website" if r["source"] == "web" else "medicaltoolkit.app" if r["source"] == "toolkit" else "By admin" if r["source"] == "admin" else "Telegram"]
         ch[0] += 1
         ch[1] += units
         ch[2] += r["total"]
