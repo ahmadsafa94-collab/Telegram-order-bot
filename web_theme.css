@@ -833,6 +833,7 @@ html.web .wt-tkp-logo{display:grid;place-items:center;width:72px;height:72px;bor
 html.web .wt-tkp-logo img{width:56px;height:56px;object-fit:contain;border-radius:12px}
 html.web .wt-tkp-kick{margin:0 0 6px;font-size:13px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;color:var(--d-em)}
 html.web .wt-tkp-hero h1{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.12;margin:0}
+html.web .wt-tkp-site{display:inline-block;margin:10px 0 0;padding:4px 0;font-size:15px;font-weight:700;color:var(--d-em);text-decoration:underline;text-underline-offset:3px}
 html.web .wt-tkp-lede{margin:12px 0 18px;font-size:16px;line-height:1.55;color:var(--d-ink2);max-width:620px}
 html.web .wt-tkp-cta{display:flex;flex-wrap:wrap;gap:10px}
 html.web .wt-tkp-cta .wt-btn-line{width:auto;min-height:44px;font-size:15px;border-radius:14px}

@@ -581,6 +581,7 @@ body{-webkit-font-smoothing:antialiased;letter-spacing:-.005em}
 .tkp-back{display:inline-flex;align-items:center;margin:4px 0 6px -4px;padding:8px 10px;font-size:14px;font-weight:700;color:var(--teal2);background:none;border:0;cursor:pointer}
 .tkp-title{display:flex;align-items:center;gap:10px;margin:2px 0 12px;font-size:24px;font-weight:800;letter-spacing:-.02em;line-height:1.15}
 .tkp-title img{width:40px;height:40px;border-radius:11px}
+.tkp-site{display:inline-block;margin:-6px 0 12px;padding:4px 0;font-size:14.5px;font-weight:700;color:var(--teal2);text-decoration:underline;text-underline-offset:3px}
 .tkf-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 8px}
 .tkf-head b{font-size:15px}
 .tkf-try{font-size:12.5px;font-weight:700;color:#fff;background:var(--teal);border:0;border-radius:99px;padding:7px 12px;cursor:pointer}
@@ -5147,6 +5148,10 @@ function openToolkitPage(){
     back.onclick=closeToolkitPage; pg.appendChild(back);
     const h=document.createElement('h1'); h.className='tkp-title';   // the page's own title; the header keeps "Medic SalesBot"
     h.innerHTML=(LOGOS.toolkit?'<img src="'+LOGOS.toolkit+'" alt="">':'🩺 ')+'<span>Medical Toolkit</span>'; pg.appendChild(h);
+    const site=document.createElement('a'); site.className='tkp-site'; site.href='https://medicaltoolkit.app/'; site.target='_blank'; site.rel='noopener';
+    site.textContent='Click here to check the official website';   // owner, 23 Dec 2026
+    site.onclick=e=>{ try{ if(tg.openLink&&tg.initData){ e.preventDefault(); tg.openLink(site.href); } }catch(err){ window.open(site.href,'_blank'); } };
+    pg.appendChild(site);
     const sec=document.getElementById('cat-toolkit'); if(sec) pg.appendChild(sec);
     document.getElementById('p1').after(pg);
   }
