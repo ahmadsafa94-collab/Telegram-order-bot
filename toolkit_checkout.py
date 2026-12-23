@@ -19,6 +19,7 @@ the email is typed, not confirmed, so an order is never tied to an existing acco
 email. Who holds the order's token (32 random bytes: the buyer's browser and the links in its emails) sees that order.
 Orders are source='toolkit'. Off (404) while the website or the Toolkit's sale is off, or the key isn't set.
 """
+import functools
 import hmac
 import logging
 import os
@@ -36,6 +37,7 @@ ORDERS_PER_IP_DAY = 8
 ORDERS_PER_EMAIL_DAY = 5
 ORDERS_PER_DAY = 300                     # all of them: a flood never fills the shop's database
 CRYPTO = "Cryptocurrency"
+_PLACING: set = set()
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 _STATUS = {
@@ -123,6 +125,15 @@ def _route(fn, read_body: bool = True):
     return handler
 
 
+def _on_site(fn):
+    """The payment methods and texts of medicaltoolkit.app's own list (the panel's Toolkit tab), not the shop's."""
+    @functools.wraps(fn)
+    def run(*args):
+        with S.pay_site("toolkit"):
+            return fn(*args)
+    return run
+
+
 # --- what can be bought, and how ------------------------------------------------------------------------------------
 def _items() -> list:
     out = []
@@ -139,6 +150,7 @@ def _items() -> list:
     return out
 
 
+@_on_site
 def _methods() -> dict:
     """The website's payment methods now (what WEB_PAYMENT_METHODS allows), in the order the shop shows them."""
     allowed = set(S.WEB_PAYMENT_METHODS)
@@ -160,6 +172,7 @@ async def _options(request) -> dict:
     return {"items": _items(), "methods": _methods(), "contact": _contact()}
 
 
+@_on_site
 def _method_of(value) -> str:
     methods = _methods()
     if not isinstance(value, str) or value not in {m["id"] for part in methods.values() for m in part}:
@@ -169,6 +182,7 @@ def _method_of(value) -> str:
     return value
 
 
+@_on_site
 def _pay_info(method: str, total: float) -> dict:
     """How to pay `total` with `method`: the shop's own details (the owner's edits included), Telegram Markdown."""
     if S.payment_hidden(method):    # hidden since the order was placed: no details, the receipt can still be sent
@@ -218,6 +232,18 @@ def order_link(user_id: int) -> str:
     row = conn.execute("SELECT order_id, token FROM toolkit_site_orders WHERE user_id = ?", (int(user_id),)).fetchone()
     conn.close()
     return f"{SITE}/checkout#order={row['order_id']}.{row['token']}" if row else f"{SITE}/checkout"
+
+
+def placing(user_id) -> bool:
+    """Is this customer's order being placed by _order right now (its method already checked here)?"""
+    return user_id in _PLACING
+
+
+def is_site_order(order_id) -> bool:
+    conn = _db()
+    row = conn.execute("SELECT 1 FROM toolkit_site_orders WHERE order_id = ?", (order_id,)).fetchone()
+    conn.close()
+    return bool(row)
 
 
 def buyer_telegram_id(order_id: int):
@@ -305,9 +331,13 @@ async def _order(request, data: dict) -> dict:
     user_id = _new_customer(email)
     application = request.app["application"]
     context = CallbackContext(application, chat_id=user_id, user_id=user_id)
-    with S.web_event("order_placed"):    # its chat texts are kept on record, never emailed
-        result = await S.process_full_order(context, user_id, None, {
-            "items": [{"id": item, **info}], "payment_method": method, "use_credits": False})
+    _PLACING.add(user_id)
+    try:
+        with S.web_event("order_placed"):    # its chat texts are kept on record, never emailed
+            result = await S.process_full_order(context, user_id, None, {
+                "items": [{"id": item, **info}], "payment_method": method, "use_credits": False})
+    finally:
+        _PLACING.discard(user_id)
     if not result.get("ok"):
         raise S._WebError(400, result.get("error") or "The order couldn't be placed. Please try again.")
     order_id, token = result["order_id"], secrets.token_urlsafe(32)

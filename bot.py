@@ -1398,7 +1398,47 @@ from collections.abc import Mapping as _Mapping, Sequence as _Sequence   # noqa:
 PAYMENT_TEXT_MAX = 2000
 PAYMENT_LABEL_MAX = 80
 PAYMENT_UNDO_TG_SECONDS = 24 * 3600   # the owner's Telegram "↩️ Undo" works for a day, once
-_PAY_OVR = {"path": None, "data": None, "hidden": None, "custom": None}
+_PAY_OVR = {"path": None, "data": None, "hidden": None, "custom": None, "tk": None}
+# 🩺 medicaltoolkit.app's own list (owner, 23 Dec 2026: the panel's Toolkit tab has its own Payments): the same methods,
+# with the owner's Toolkit-only changes on top, stored beside the shop's as "tk|<key>" (tk|hide:<id> = "1" hidden there /
+# "0" shown there although the shop hides it; tk|<text key> = its own text). Nothing changed there = the shop's. Read and
+# written by the same functions below, inside `with pay_site("toolkit")` only (toolkit_checkout, the panel's Toolkit tab, the
+# receipt check of such an order): keep that block short, and never start a job or a lasting task in it (they inherit it).
+# Added methods (custom:<id>) are one list for both.
+import contextlib as _contextlib   # noqa: E402
+import contextvars as _contextvars   # noqa: E402
+
+_PAY_SITE = _contextvars.ContextVar("pay_site", default="")
+_TK = "tk|"
+
+
+@_contextlib.contextmanager
+def pay_site(site: str):
+    token = _PAY_SITE.set(site)
+    try:
+        yield
+    finally:
+        _PAY_SITE.reset(token)
+
+
+def _on_tk() -> bool:
+    return _PAY_SITE.get() == "toolkit"
+
+
+def _pay_hidden_set() -> set:
+    """The ids hidden now, by hand (deleted added methods aside), on the site being read (pay_site)."""
+    _payment_load()
+    hidden = _PAY_OVR["hidden"]
+    if not _on_tk():
+        return hidden
+    own = {k[5:]: v for k, v in _PAY_OVR["tk"].items() if k.startswith("hide:")}
+    return {m for m in hidden if own.get(m) != "0"} | {m for m, v in own.items() if v == "1"}
+
+
+def _payment_base(key: str):
+    """What "Reset to default" goes back to: the code's text; on the Toolkit's list, what the shop shows."""
+    return _PAY_OVR["data"].get(key, _payment_default(key)) if _on_tk() and _payment_overrides() is not None \
+        else _payment_default(key)
 _PAY_WALLET_TITLES = {"USDT_BEP20": "USDT (BEP20) wallet", "USDT_TRC20": "USDT (TRC20) wallet", "BTC": "Bitcoin (BTC) wallet"}
 
 # ── 👁 Hide / Show and ➕ added payment methods (owner, 10 Dec 2026: "add a hide button which hides the payment method from
@@ -1460,13 +1500,17 @@ def _payment_load() -> None:
             if _payment_custom_ok(d):
                 custom[k[7:]] = d
     hidden = {k[5:] for k, v in rows if k.startswith("hide:") and v == "1"}
-    data = {k: v for k, v in rows if not k.startswith(("hide:", "custom:")) and _payment_default(k, custom) is not None}
-    _PAY_OVR.update(path=DB_PATH, data=data, hidden=hidden, custom=custom)
+    data = {k: v for k, v in rows if not k.startswith(("hide:", "custom:", _TK)) and _payment_default(k, custom) is not None}
+    tk = {k[len(_TK):]: v for k, v in rows if k.startswith(_TK)}
+    tk = {k: v for k, v in tk.items() if k.startswith("hide:") or _payment_default(k, custom) is not None}
+    _PAY_OVR.update(path=DB_PATH, data=data, hidden=hidden, custom=custom, tk=tk)
 
 
 def _payment_overrides() -> dict:
     """{key: text} of the owner's edits of payment details."""
     _payment_load()
+    if _on_tk():
+        return {**_PAY_OVR["data"], **{k: v for k, v in _PAY_OVR["tk"].items() if not k.startswith("hide:")}}
     return _PAY_OVR["data"]
 
 
@@ -1538,7 +1582,7 @@ def payment_spec() -> list:
     out.append({"key": "chat:Palestine", "kind": "text", "group": "chat", "title": "🇵🇸 Palestine (support chat only)",
                 "mid": "chat:Palestine", "custom": False})
     for x in out:
-        x["default"] = _payment_default(x["key"])
+        x["default"] = _payment_base(x["key"])
     return out
 
 
@@ -1583,6 +1627,11 @@ def payment_value(key: str) -> str:
     if v is None:
         raise KeyError(key)
     return v
+
+
+def payment_has_own_text(key: str) -> bool:
+    """Edited here (the panel's Edited badge / Reset): on the Toolkit's list, only the Toolkit's own text counts."""
+    return key in (_PAY_OVR["tk"] if _payment_overrides() is not None and _on_tk() else _payment_overrides())
 
 
 def payment_is_edited(key: str) -> bool:
@@ -1632,7 +1681,7 @@ def payment_hidden(method) -> bool:
     if mid is None:
         return False
     _payment_load()
-    if mid in _PAY_OVR["hidden"]:
+    if mid in _pay_hidden_set():
         return True
     d = _PAY_OVR["custom"].get(mid)
     return bool(d and d.get("deleted"))
@@ -1981,6 +2030,8 @@ def _payment_write_rows(changes: list, source: str) -> list:
     """Writes [(key, old, new)] to payment_overrides (new None = the row goes) in ONE transaction, one history row each;
     then drops the in-memory copy so the next read is what was stored. Returns the history ids."""
     at = datetime.utcnow().replace(microsecond=0).isoformat()
+    if _on_tk():   # 🩺 the Toolkit's own rows; an added method's definition is one for both (custom_add's shop rows: raw)
+        changes = [(k[4:] if k.startswith("raw|") else k if k.startswith("custom:") else _TK + k, a, b) for k, a, b in changes]
     conn = sqlite3.connect(DB_PATH, timeout=10)
     hids = []
     try:
@@ -2008,10 +2059,10 @@ def payment_apply(key: str, value, expect: str, source: str = "panel") -> dict:
     cur = payment_value(key)
     if expect != cur:
         return {"status": "changed", "now": cur}
-    default = _payment_default(key)
+    default = _payment_base(key)
     new = None if value is None or value == default else value
     to = default if new is None else new
-    old = _payment_overrides().get(key)
+    old = (_PAY_OVR["tk"] if _on_tk() else _payment_overrides()).get(key)
     if to == cur and new == old:
         return {"status": "same", "now": cur}
     hid = _payment_write_rows([(key, old, new)], source)[0]
@@ -2023,6 +2074,9 @@ def payment_apply(key: str, value, expect: str, source: str = "panel") -> dict:
 def _payment_last_left(hidden: set) -> str:
     """Why hiding / deleting would leave customers no way to pay (None when some method is still there): the bot's /
     Mini App's checkout and the website must each keep at least one."""
+    if _on_tk():
+        return None if payment_checkout_ids(hidden, web=True) else (
+            "That's the last payment method medicaltoolkit.app offers: show another one first.")
     if not payment_checkout_ids(hidden):
         return "That's the last payment method customers can choose: show another one first, so customers can always pay."
     if not payment_checkout_ids(hidden, web=True):
@@ -2039,8 +2093,9 @@ def payment_hide_apply(mid: str, hidden: bool, expect: bool, source: str = "pane
     if not isinstance(mid, str) or mid not in payment_hideable_ids() or not isinstance(hidden, bool) \
             or not isinstance(expect, bool):
         return {"status": "unknown"}
-    _payment_load()
-    cur = mid in _PAY_OVR["hidden"]
+    if _on_tk() and mid in ("stars", "chat:Palestine"):   # not on a website
+        return {"status": "unknown"}
+    cur = mid in _pay_hidden_set()
     if expect != cur:
         return {"status": "changed", "hidden": cur}
     if hidden == cur:
@@ -2049,9 +2104,19 @@ def payment_hide_apply(mid: str, hidden: bool, expect: bool, source: str = "pane
         err = _payment_last_left(set(payment_hidden_ids()) | {mid})
         if err:
             return {"status": "last", "error": err, "hidden": cur}
-    hid = _payment_write_rows([("hide:" + mid, "1" if cur else None, "1" if hidden else None)], source)[0]
+    if _on_tk():   # "as the shop" needs no row of its own
+        old, new = _PAY_OVR["tk"].get("hide:" + mid), None if hidden == (mid in _PAY_OVR["hidden"]) else "1" if hidden else "0"
+    else:
+        old, new = "1" if cur else None, "1" if hidden else None
+    hid = _payment_write_rows([("hide:" + mid, old, new)], source)[0]
     logger.info("payment method %s: %s (%s)", mid, "hidden" if hidden else "shown", source)
     return {"status": "ok", "mid": mid, "hidden": hidden, "history_id": hid}
+
+
+def payment_hide_state(mid: str, value) -> bool:
+    """A stored hide value as hidden or not: "1" / none; on the Toolkit's list also "0" shown, none = as the shop."""
+    _payment_load()
+    return value == "1" or (value is None and _on_tk() and mid in _PAY_OVR["hidden"])
 
 
 # --- ➕ methods the owner adds ---
@@ -2219,7 +2284,17 @@ def payment_custom_add(d: dict, hidden: bool = True, source: str = "panel") -> d
         if k in _PAY_OVR["data"]:
             changes.append((k, _PAY_OVR["data"][k], None))
     was_hidden = mid in _PAY_OVR["hidden"]
-    if bool(hidden) != was_hidden:
+    if _on_tk():   # 🩺 added for medicaltoolkit.app: the shop starts with it hidden; its old Toolkit rows go
+        changes = [("raw|" + k if not k.startswith("custom:") else k, a, b) for k, a, b in changes]
+        for k in (f"local:{d['name']}", f"label:{d['name']}", f"usa:{d['name']}"):
+            if k in _PAY_OVR["tk"]:
+                changes.append((k, _PAY_OVR["tk"][k], None))
+        if not was_hidden:
+            changes.append(("raw|hide:" + mid, None, "1"))
+        own = _PAY_OVR["tk"].get("hide:" + mid)
+        if own != (None if hidden else "0"):
+            changes.append(("hide:" + mid, own, None if hidden else "0"))
+    elif bool(hidden) != was_hidden:
         changes.append(("hide:" + mid, "1" if was_hidden else None, "1" if hidden else None))
     hids = _payment_write_rows(changes, source)
     logger.info("payment method added: %s (%s, %s)", mid, "hidden" if hidden else "shown", source)
@@ -2245,8 +2320,12 @@ def payment_custom_apply(mid: str, new: dict, expect: dict, source: str = "panel
                     "error": f"{n} order{'s' if n != 1 else ''} not paid yet use {cur['name']}: it can't be deleted until "
                              "they are paid or cancelled. Hide it instead (customers can't choose it; those orders still "
                              "take receipts)."}
-        if mid not in _PAY_OVR["hidden"]:
-            err = _payment_last_left(set(payment_hidden_ids()) | {mid})
+        if _on_tk() and mid not in _PAY_OVR["hidden"]:
+            return {"status": "in_use", "error": f"The shop offers {cur['name']} too: hide it here, or delete it in Shop → "
+                                                 "Payments."}
+        for site in ("", "toolkit"):   # neither site may be left without a way to pay
+            with pay_site(site):
+                err = None if mid in _pay_hidden_set() else _payment_last_left(set(payment_hidden_ids()) | {mid})
             if err:
                 return {"status": "last", "error": err}
     hid = _payment_write_rows([("custom:" + mid, payment_custom_json(cur), payment_custom_json(new))], source)[0]
@@ -2255,13 +2334,16 @@ def payment_custom_apply(mid: str, new: dict, expect: dict, source: str = "panel
 
 
 def payment_history(limit: int = 50) -> list:
+    """The last changes of the site being read (pay_site): the shop's, or the Toolkit's own (their keys without "tk|");
+    added methods are in both."""
+    where = "key LIKE 'tk|%' OR key LIKE 'custom:%'" if _on_tk() else "key NOT LIKE 'tk|%'"
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
         rows = conn.execute("SELECT id, at, key, old_value, new_value, source, undone_at FROM payment_override_history "
-                            "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+                            f"WHERE {where} ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     finally:
         conn.close()
-    return [{"id": r[0], "at": r[1], "key": r[2], "old": r[3], "new": r[4], "source": r[5], "undone_at": r[6]}
+    return [{"id": r[0], "at": r[1], "key": r[2].removeprefix(_TK), "old": r[3], "new": r[4], "source": r[5], "undone_at": r[6]}
             for r in rows]
 
 
@@ -2281,6 +2363,13 @@ def payment_undo_from_telegram(hid: int) -> tuple:
     method): within 24 hours, once, and only if it is still what that change made it. Returns (ok, text for the owner,
     result or None); result["kind"] = text | hide | custom."""
     row = payment_history_row(hid)
+    if row and row["key"].startswith(_TK):   # 🩺 a change of the Toolkit's own list
+        with pay_site("toolkit"):
+            return _payment_undo(hid, {**row, "key": row["key"][len(_TK):]})
+    return _payment_undo(hid, row)
+
+
+def _payment_undo(hid: int, row) -> tuple:
     key = row["key"] if row else ""
     kind = key.partition(":")[0]
     if row is None or (kind not in ("hide", "custom") and _payment_default(key) is None) \
@@ -2297,14 +2386,15 @@ def payment_undo_from_telegram(hid: int) -> tuple:
     conn = sqlite3.connect(DB_PATH, timeout=10)
     try:
         later = conn.execute("SELECT 1 FROM payment_override_history WHERE key = ? AND id > ? LIMIT 1",
-                             (key, hid)).fetchone()
+                             ((_TK if _on_tk() else "") + key, hid)).fetchone()
     finally:
         conn.close()
     again = "Not undone: it was changed again since. Check 💳 Payments in the panel."
     if later:   # review fix: A→B, then B→A, then A→B again: this old button must not undo the newest change
         return False, again, None
     if kind == "hide":
-        res = payment_hide_apply(key[5:], row["old"] == "1", expect=row["new"] == "1", source="telegram_undo")
+        res = payment_hide_apply(key[5:], payment_hide_state(key[5:], row["old"]),
+                                 expect=payment_hide_state(key[5:], row["new"]), source="telegram_undo")
         res["kind"] = "hide"
     elif kind == "custom":
         made = json.loads(row["new"])
@@ -2312,7 +2402,7 @@ def payment_undo_from_telegram(hid: int) -> tuple:
         res = payment_custom_apply(key[7:], back, made, source="telegram_undo")
         res["kind"] = "custom"
     else:
-        default = _payment_default(key)
+        default = _payment_base(key)
         made = default if row["new"] is None else row["new"]
         res = payment_apply(key, row["old"], expect=made, source="telegram_undo")
         res["kind"] = "text"
@@ -2330,6 +2420,7 @@ def payment_undo_from_telegram(hid: int) -> tuple:
     return True, f"↩️ Undone: {payment_title(key)} is back to what it was.", res
 
 
+_PAY_TK_NOTE = "🩺 On medicaltoolkit.app and in @Medicaltoolkit_bot only (the shop is unchanged):\n\n"
 _PAY_NOT_YOU = "\n\nNot you? Tap Undo and sign out every session in the panel."
 
 
@@ -2339,7 +2430,7 @@ def _payment_note_markup(history_id: int):
 
 def payment_change_message(key: str, to: str, edited: bool, history_id: int) -> tuple:
     """The owner's Telegram message for a payment change (plain text, never quiet) and its "↩️ Undo" button."""
-    text = (f"💳 Payment details changed from the panel: {payment_title(key)}\n\n"
+    text = (f"{_PAY_TK_NOTE if _on_tk() else ''}💳 Payment details changed from the panel: {payment_title(key)}\n\n"
             + (to if edited else f"(back to the default)\n\n{to}")
             + "\n\nCustomers are told to pay to this from now on." + _PAY_NOT_YOU)
     if len(text) > 4000:
@@ -2379,7 +2470,7 @@ def payment_method_message(event: str, mid: str, history_id: int, d: dict = None
         if event == "added":
             body += ("\n\nHidden: customers don't see it until you show it in 💳 Payments." if payment_hidden(mid)
                      else "\n\nCustomers can choose it from now on.") + "\n\nInstructions:\n" + d["text"]
-    text = body + _PAY_NOT_YOU
+    text = (_PAY_TK_NOTE if _on_tk() else "") + body + _PAY_NOT_YOU
     if len(text) > 4000:
         text = text[:3990] + "…"
     return text, _payment_note_markup(history_id)
@@ -37449,7 +37540,8 @@ async def _process_full_order(context: ContextTypes.DEFAULT_TYPE, user_id: int, 
     if not isinstance(pay_method, str):
         pay_method = ""
 
-    if payment_hidden(pay_method):   # 👁 hidden in 💳 Payments (a page opened before the hide): refused, nothing created
+    if payment_hidden(pay_method) and not toolkit_checkout.placing(user_id):   # 👁 hidden in 💳 Payments (a page opened before
+        # the hide): refused, nothing created. An order of medicaltoolkit.app was checked against that site's own list.
         await message.reply_text(PAY_HIDDEN_CHOOSE_TEXT)
         return {"ok": False, "error": PAY_HIDDEN_CHOOSE_TEXT}
     if not items_raw:
