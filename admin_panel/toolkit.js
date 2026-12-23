@@ -89,7 +89,7 @@
   function tier(a) { return a.access === "free" || a.access === "paid" ? "" : String(a.tier || "").replace(/^./, function (c) { return c.toUpperCase(); }); }
   function meter(c) {
     if (!c) return null;
-    var bar = h("i"); bar.style.width = Math.max(0, Math.min(100, Number(c.percent) || 0)) + "%";
+    var bar = h("i"); bar.style.width = Math.max(0, Math.min(100, c.total > 0 ? 100 * c.remaining / c.total : 0)) + "%";
     return h("div", null, [h("div", { class: "tkmeter" }, [bar]), h("span", { class: "muted small", text: num(Math.round(c.remaining)) + " of " + num(Math.round(c.total)) + " credits left" + (c.extra ? " (" + num(Math.round(c.extra)) + " extra)" : "") })]);
   }
   var FILTERS = [["all", "All"], ["active", "Active plan"], ["ending", "Ending in 7 days"], ["ended", "Ended"], ["free", "Free"], ["off", "Disabled"]];

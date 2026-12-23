@@ -24,6 +24,8 @@
   function rt(name) { return (tk() ? "toolkit/pay/" : "shop/pay/") + name; }
   function store() { return tk() ? P.tkTab : ui().S; }
   function live() { return tk() ? P.st.tab === "toolkit" && P.tkTab.seg === "pay" : P.st.tab === "shop" && ui() && ui().S.seg === "pay"; }
+  // the owner went elsewhere while the server checked: no sheet for one site's change over the other site's page
+  function moved(site) { return site !== C.site || !live(); }
   function shopMsg() { return document.getElementById(tk() ? "tkMsg" : "shopMsg"); }
 
   function preview(it, value) {
@@ -95,7 +97,8 @@
   }
 
   async function hideCheck(m, hidden) {
-    var r = await api("POST", rt("hide_check"), { method: m.id, hidden: hidden });
+    var site = C.site, r = await api("POST", rt("hide_check"), { method: m.id, hidden: hidden });
+    if (moved(site)) return;
     if (!r || !r.ok) { setMsg(shopMsg(), "err", (r && r.error) || "That isn't possible."); return; }
     var box = h("div"), save = h("button", { class: "btn gold wide", type: "button", text: hidden ? "Hide: live now" : "Show: live now" });
     var cancel = h("button", { class: "btn line wide", type: "button", text: "Cancel" });
@@ -172,7 +175,8 @@
       var body = { kind: kind.value, name: name.value, flag: flag.value, text: text.value };
       if (kind.value === "local") { body.currency = cur.value; body.rate = rate.value; body.label = label.value; }
       if (ids.value.trim()) body.receipt_ids = ids.value;
-      var r = await api("POST", rt("add_check"), body);
+      var site = C.site, r = await api("POST", rt("add_check"), body);
+      if (moved(site)) return;
       if (!r || !r.ok) { setMsg(box2, "err", (r && r.error) || "That can't be saved."); return; }
       close();
       addReview(body, hide.checked, r);
@@ -225,7 +229,8 @@
   }
 
   async function methodCheck(m, nd, box2, closeForm) {
-    var r = await api("POST", rt("method_check"), { id: m.id, def: nd });
+    var site = C.site, r = await api("POST", rt("method_check"), { id: m.id, def: nd });
+    if (moved(site)) return;
     if (!r || !r.ok) { setMsg(box2 || shopMsg(), "err", (r && r.error) || "That can't be saved."); return; }
     if (closeForm) closeForm();
     var del = !!r.def.deleted && !m.def.deleted;
@@ -329,7 +334,8 @@
 
   // the server's check (the same rules as Save), then the review sheet
   async function check(it, value, box2, closeEditor) {
-    var r = await api("POST", rt("check"), { key: it.key, value: value });
+    var site = C.site, r = await api("POST", rt("check"), { key: it.key, value: value });
+    if (moved(site)) return;
     if (!r || !r.ok) { setMsg(box2 || shopMsg(), "err", (r && r.error) || "That can't be saved."); return; }
     if (r.value === it.value) { setMsg(box2 || shopMsg(), "warn", "That's what customers are shown already."); return; }
     if (closeEditor) closeEditor();
@@ -376,7 +382,8 @@
   }
 
   async function history(box) {
-    var r = await api("GET", rt("history"));
+    var site = C.site, r = await api("GET", rt("history"));
+    if (moved(site)) return;
     if (!r || !r.ok) { setMsg(box, "err", (r && r.error) || "Couldn't load the history."); return; }
     var list = h("ul", { class: "list" }), close;
     var SRC = { panel: "panel", telegram_undo: "↩️ Undo in Telegram" };

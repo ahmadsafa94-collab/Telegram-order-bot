@@ -2306,8 +2306,13 @@ def payment_custom_add(d: dict, hidden: bool = True, source: str = "panel") -> d
         own = _PAY_OVR["tk"].get("hide:" + mid)
         if own != (None if hidden else "0"):
             changes.append(("hide:" + mid, own, None if hidden else "0"))
-    elif bool(hidden) != was_hidden:
-        changes.append(("hide:" + mid, "1" if was_hidden else None, "1" if hidden else None))
+    else:
+        if bool(hidden) != was_hidden:
+            changes.append(("hide:" + mid, "1" if was_hidden else None, "1" if hidden else None))
+        # 🩺 medicaltoolkit.app starts again from the shop's too: an old wallet of its own must not come back with the name
+        for k in (f"local:{d['name']}", f"label:{d['name']}", f"usa:{d['name']}", "hide:" + mid):
+            if k in _PAY_OVR["tk"]:
+                changes.append((_TK + k, _PAY_OVR["tk"][k], None))
     hids = _payment_write_rows(changes, source)
     logger.info("payment method added: %s (%s, %s)", mid, "hidden" if hidden else "shown", source)
     return {"status": "ok", "mid": mid, "history_id": hids[0], "hidden": bool(hidden)}
@@ -2377,7 +2382,8 @@ def payment_undo_from_telegram(hid: int) -> tuple:
     row = payment_history_row(hid)
     if row and row["key"].startswith(_TK):   # 🩺 a change of the Toolkit's own list
         with pay_site("toolkit"):
-            return _payment_undo(hid, {**row, "key": row["key"][len(_TK):]})
+            ok, text, res = _payment_undo(hid, {**row, "key": row["key"][len(_TK):]})
+            return ok, text, {**res, "site": "medicaltoolkit.app"} if res else res
     return _payment_undo(hid, row)
 
 
@@ -2482,14 +2488,24 @@ def payment_method_message(event: str, mid: str, history_id: int, d: dict = None
         if event == "added":
             body += ("\n\nHidden: customers don't see it until you show it in 💳 Payments." if payment_hidden(mid)
                      else "\n\nCustomers can choose it from now on.") + "\n\nInstructions:\n" + d["text"]
-    text = (_PAY_TK_NOTE if _on_tk() else "") + body + _PAY_NOT_YOU
+    note = ""
+    if _on_tk():
+        note = _PAY_TK_NOTE if event in ("hidden", "shown") else (
+            "🩺 From the Toolkit tab. The shop has it too, hidden until you show it there:\n\n" if event == "added" else
+            "🩺 From the Toolkit tab. This method's settings are shared: it changed in the shop as well:\n\n")
+    text = note + body + _PAY_NOT_YOU
     if len(text) > 4000:
         text = text[:3990] + "…"
     return text, _payment_note_markup(history_id)
 
 
 def payment_undo_audit(res: dict) -> tuple:
-    """(event, detail) of the audit row for a Telegram ↩️ Undo."""
+    """(event, detail) of the audit row for a Telegram ↩️ Undo (with the site when it was the Toolkit's own list)."""
+    ev, detail = _payment_undo_audit(res)
+    return ev, {**detail, "site": res["site"]} if res.get("site") else detail
+
+
+def _payment_undo_audit(res: dict) -> tuple:
     if res.get("kind") == "hide":
         return "shop_payment_hidden", {"method": res["mid"], "hidden": res["hidden"], "via": "telegram_undo"}
     if res.get("kind") == "custom":
