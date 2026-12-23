@@ -13433,7 +13433,9 @@ async def reject_order_core(context, order_id: int, reason, *, unpaid_only: bool
         if reason is None:
             customer_text = (
                 f"❌ We couldn't verify the receipt for order #{order_id}. "
-                "Please double check and send a clearer screenshot, or contact us directly."
+                + ("Please start a new order with a clearer screenshot, or contact us directly."
+                   if toolkit_checkout.is_site_order(order_id) else
+                   "Please double check and send a clearer screenshot, or contact us directly.")
             )
         else:
             customer_text = f"❌ Order #{order_id} rejected:\n\n{reason}"
@@ -13505,6 +13507,13 @@ RECEIPT_AGAIN_TEXT = ("🧾 We couldn't verify your payment receipt for order #{
                       "Send it here as a photo or PDF: your next photo or file is taken as the receipt for this order.")
 
 
+def _receipt_again_text(order_id: int) -> str:
+    text = RECEIPT_AGAIN_TEXT.format(order_id=order_id)
+    if toolkit_checkout.is_site_order(order_id):   # 🩺 read on medicaltoolkit.app's order page, which has the upload form
+        text = text.split("Send it here as a photo")[0] + "Upload it on this page as a photo or PDF."
+    return text
+
+
 RECEIPT_AGAIN_COMMENT_MAX = 3000
 
 
@@ -13572,7 +13581,7 @@ async def ask_receipt_again_core(context, order_id: int, comment: str = None) ->
                 customer.pop(key, None)
                 customer.pop("pending_receipt_items", None)
 
-        text = RECEIPT_AGAIN_TEXT.format(order_id=order_id)
+        text = _receipt_again_text(order_id)
         if comment:
             text += f"\n\n💬 Note from the admin:\n{comment}"
         out = {"code": "ok", "text": "", "notified": False}
@@ -20263,8 +20272,8 @@ async def _web_unit_notices(bot, order_id: int, why: str = "receipt uploaded") -
     order = db_get_order(order_id)
     who = customer_label(order[1]) if order else "🌐"
     for fid, iid, info_json in rows:
-        if iid in IMD_TRIGGER_ITEMS or iid in UPTODATE_AI_TRIGGER_ITEMS:
-            continue
+        if iid in IMD_TRIGGER_ITEMS or iid in UPTODATE_AI_TRIGGER_ITEMS or iid in TOOLKIT_ITEMS:
+            continue   # done by itself once paid (the admin hears if that fails)
         info = _unit_info(info_json)
         item_name = fid_title(fid, iid)
         if iid in MANUAL_ACCESS_ITEMS:

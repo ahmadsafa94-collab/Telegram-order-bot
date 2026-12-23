@@ -356,6 +356,7 @@ function wtBuildToolkit(){
     +'<button type="button" class="wt-tkp-back" onclick="switchTab(\'catalog\')">'+wtIc('chev')+'All tools</button>'
     +'<header class="wt-tkp-hero"><span class="wt-tkp-logo"><img src="'+wtEsc(logo)+'" alt="" width="72" height="72"></span>'
     +'<div class="wt-tkp-hero-body"><p class="wt-tkp-kick">Medical Toolkit</p><h1>Your AI study and clinical assistant</h1>'
+    +'<a class="wt-tkp-site" href="'+WT_TK_APP+'" target="_blank" rel="noopener">Click here to check the official website</a>'
     +'<p class="wt-tkp-lede">Ask your own books, study with quizzes and flashcards, check drugs and use 53 clinical calculators, in Telegram and on the web.</p>'
     +'<div class="wt-tkp-cta"><a class="wt-btn wt-btn-gold" href="'+WT_TK_APP+'" target="_blank" rel="noopener">🎁 Try 3 days free'+wtIc('chev')+'</a>'
     +'<button type="button" class="wt-btn wt-btn-line" onclick="wtTkPlans()">See plans</button></div>'

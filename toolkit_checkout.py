@@ -63,6 +63,8 @@ _EMAILS = {
                       "showing the amount and the transaction or reference number."),
     "details_needed": ("We need your account details for order {o}",
                        "We need the account details for order {o} again. Please open your order and fill them in."),
+    "login_ready": ("Your Medical Toolkit order {o} is ready",
+                    "Your Medical Toolkit order {o} is ready. Open your order to see your login."),
     "delivery": ("Your Medical Toolkit order {o} is ready",
                  "Your Medical Toolkit order {o} is ready. Log in at " + SITE + " or in @Medicaltoolkit_bot with the "
                  "username you gave when you ordered."),
@@ -269,6 +271,39 @@ def _mine(data: dict) -> dict:
     raise S._WebError(404, "Order not found.")
 
 
+def is_site_order(order_id) -> bool:
+    conn = _db()
+    row = conn.execute("SELECT 1 FROM toolkit_site_orders WHERE order_id = ?", (order_id,)).fetchone()
+    conn.close()
+    return bool(row)
+
+
+def _login_text(order_id: int, user_id: int) -> str:
+    """The delivered text when it isn't just the buyer's own username and password: sent by hand (📤 Send Credentials),
+    edited or replaced later. These buyers have no login here, so their order's page is the only place to read it."""
+    conn = _db()
+    unit = conn.execute("SELECT id FROM fulfilment WHERE order_id = ? AND state = 'delivered' ORDER BY id LIMIT 1",
+                        (order_id,)).fetchone()
+    row = conn.execute("SELECT message FROM deliveries WHERE order_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+                       (order_id,)).fetchone()
+    changed = conn.execute("SELECT 1 FROM web_outbox WHERE user_id = ? AND kind IN ('delivery_updated', 'replacement') LIMIT 1",
+                           (user_id,)).fetchone()
+    conn.close()
+    if not unit or not row or (S.db_get_meta(f"toolkit_registered:{unit['id']}") and not changed):
+        return ""
+    return row["message"] or ""
+
+
+def _asked_again(unit_id: int, item_id: str, info: dict) -> dict:
+    """{new_account, note} of a unit's details. 🔁 Ask for details again empties them: what the buyer chose is then in
+    the re-ask record. An order for a new account stays one, so its plan can never land on an existing account."""
+    reask = {} if info else S.db_get_reask(unit_id)
+    was = info or reask.get("prev") or {}
+    kind = reask.get("type") or was.get("account_type") or "new"
+    return {"new_account": item_id in S.TOOLKIT_PLANS and kind == "new", "note": str(reask.get("note") or "")[:1000],
+            "username": str(was.get("username") or "")}
+
+
 def _view(row: dict) -> dict:
     order_id, user_id, total = row["id"], row["user_id"], round(float(row["total"] or 0), 2)
     v = S._web_order_view(row)
@@ -283,10 +318,11 @@ def _view(row: dict) -> dict:
     conn.close()
     info = S._unit_info(unit["info_json"]) if unit else {}
     status = row["status"]
+    asked = _asked_again(unit["id"], unit["item_id"], info) if unit else {"new_account": False, "note": "", "username": ""}
     out = {"order_id": order_id, "item": unit["item_id"] if unit else "", "items": v["items"], "total": total,
            "payment_method": row["payment_method"], "status": status, "status_text": _STATUS.get(status, status),
            "again": bool(v.get("again")), "can_pay": can_pay, "can_change": can_pay and not row.get("receipt_again_at"),
-           "username": info.get("username") or "", "new_account": info.get("account_type") == "new",
+           "username": asked["username"], "new_account": asked["new_account"],
            "email": email["tk_email"] if email else "", "messages": [m for m in reversed(said) if m],
            "contact": _contact(), "delivered": bool(unit and unit["state"] == "delivered")}
     if can_pay:
@@ -296,7 +332,10 @@ def _view(row: dict) -> dict:
     if status not in ("cancelled", "rejected") and unit:
         waits = [u for u in S._units_open_for_details(order_id, user_id) if u[0] == unit["id"]]
         if waits:
-            out["need_details"] = {"fulfilment_id": unit["id"], "new_account": out["new_account"]}
+            out["need_details"] = {"fulfilment_id": unit["id"], "new_account": out["new_account"],
+                                   "note": asked["note"]}
+    if out["delivered"]:
+        out["login"] = _login_text(order_id, user_id)
     return out
 
 
@@ -322,6 +361,13 @@ async def _order(request, data: dict) -> dict:
     caps = ((f"tksite:ip:{ip}", ORDERS_PER_IP_DAY), (f"tksite:mail:{email}", ORDERS_PER_EMAIL_DAY),
             ("tksite:all", ORDERS_PER_DAY))
     if not all(S._web_rate(k, n, 86400, record=False) for k, n in caps):
+        if not S._web_rate(*caps[-1], 86400, record=False) and S._web_rate("tksite:all:told", 1, 86400) and S.ADMIN_CHAT_ID:
+            try:
+                await request.app["application"].bot.send_message(chat_id=S.ADMIN_CHAT_ID, text=(
+                    f"⚠️ medicaltoolkit.app: {ORDERS_PER_DAY} orders in a day, the limit. New orders there are refused "
+                    "until tomorrow; medicaccounts.app and this bot work as usual."))
+            except Exception:
+                logger.exception("toolkit site: limit alert not sent")
         raise S._WebError(429, "Too many orders today. Please try again tomorrow or contact us.")
     for k, n in caps:
         S._web_rate(k, n, 86400)
@@ -391,7 +437,8 @@ async def _details(request, data: dict) -> dict:
     if not unit or unit[1] != row["id"] or unit[2] != row["user_id"]:
         raise S._WebError(404, "Not found.")
     fields = data.get("fields") if isinstance(data.get("fields"), dict) else {}
-    renew = data.get("account_type") == "renew"
+    # new or existing is what was ordered (or what the admin asked for), never the page's word
+    renew = not _asked_again(fid, unit[3], S._unit_info(unit[6]))["new_account"]
     if not renew:
         account = S.db_web_account(user_id=row["user_id"]) or {}
         fields = {**fields, "email": fields.get("email") or account.get("tk_email")}
@@ -417,6 +464,8 @@ def email_for(kind: str, user_id: int) -> tuple:
     row = conn.execute("SELECT order_id FROM toolkit_site_orders WHERE user_id = ?", (int(user_id),)).fetchone()
     conn.close()
     o = f"#{row['order_id']}" if row else ""
+    if kind in ("delivery", "delivery_updated", "replacement") and row and _login_text(row["order_id"], int(user_id)):
+        kind = "login_ready"
     subject, body = (t.format(o=o).strip() for t in _EMAILS.get(kind) or _EMAILS["message"])
     wa = S._web_whatsapp()
     help_line = f"Questions? Telegram @{SUPPORT_TELEGRAM}" + (f" or WhatsApp https://wa.me/{wa}" if wa else "")
