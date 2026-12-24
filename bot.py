@@ -2635,6 +2635,8 @@ logger = logging.getLogger(__name__)
 import delivered_sheet as dsheet  # the owner's delivered-subscriptions Google Sheet (15 Nov 2026)
 import toolkit_checkout  # 🩺 buying a plan on medicaltoolkit.app itself (23 Dec 2026)
 toolkit_checkout.install(sys.modules[__name__])
+import renewal_reminders  # 🔔 a message before a subscription ends (24 Dec 2026)
+renewal_reminders.install(sys.modules[__name__])
 
 
 def db_init():
@@ -17356,6 +17358,8 @@ _WEB_ORDER_EMAILS = {
     # where to find it; the login itself stays in Messages (_WEB_TEXTLESS_KINDS)
     "toolkit_gift": ("🎁 15 days of Medical Toolkit free with your order {o}", "",
                      "you placed order {o} at medicaccounts.app"),
+    # 🔔 before a subscription ends (24 Dec 2026, renewal_reminders.py); the footer has a link that stops them
+    "renewal": ("Your subscription ends soon", "", "you bought a subscription from Medic Accounts"),
 }
 # bodies that carry a login: never put in the email (owner, 6 Dec 2026; WEB_EMAIL_LOGINS is gone)
 _WEB_LOGIN_KINDS = {"delivery", "delivery_updated", "replacement", "transfer"}
@@ -17401,14 +17405,14 @@ def _web_email_group(row) -> tuple:
     kind = row["kind"] if row["kind"] in _WEB_ORDER_EMAILS else "message"
     if kind in ("delivery", "replacement") and row["email_sent_at"]:
         kind = "delivery_updated"            # an edit (✏️ Edit delivery) of a login that was already emailed
-    if kind == "transfer":
+    if kind in ("transfer", "renewal"):      # both also without an order
         return kind, (int(row["order_id"]) if row["order_id"] else None)
     if kind in ("message", "ticket_answer", "chat_reply") or not row["order_id"]:
         return (kind if kind in ("ticket_answer", "chat_reply") else "message"), None
     return kind, int(row["order_id"])
 
 
-def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple:
+def _web_order_email(kind: str, order_id, bodies: list, name: str = "", stop_url: str = "") -> tuple:
     """(subject, text, html) of a transactional email: plain text, and a simple HTML part (tables, inline styles,
     everything escaped, no images, no tracking, one link: back to the site)."""
     import html as _html
@@ -17424,17 +17428,20 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
         bodies = ["You have a new message about your account. For your security it is not included in this email: "
                   "log in to the website to read it."]
     link = (f"{site}/#chat" if kind == "chat_reply" else
+            f"{site}/#shop" if kind == "renewal" else
             f"{site}/#messages" if kind in _WEB_TEXTLESS_KINDS else
             f"{site}/#delivered" if kind in _WEB_LOGIN_KINDS else f"{site}/#orders")   # web chat: back to the chat
     hello = f"Hello {name}," if name else "Hello,"
     reply = " If you have a question, just reply to this email." if _web_email_reply_to() else ""
     footer = f"You're receiving this email because {reason}.{reply}"
     bodies = [b.strip() for b in bodies if b and b.strip()]
+    stop = f"\nStop these reminders: {stop_url}" if stop_url else ""
     text = (hello + "\n\n" + "\n\n".join(p for p in (intro, "\n\n————————\n\n".join(bodies)) if p)
             + ("\n\nOpen the chat to answer: " if kind == "chat_reply" else
+               "\n\nRenew: " if kind == "renewal" else
                "\n\nOpen Messages: " if kind in _WEB_TEXTLESS_KINDS else
                "\n\nSee your subscriptions: " if kind in _WEB_LOGIN_KINDS else "\n\nSee your orders and messages any time: ")
-            + f"{link}\n\n— Medic Accounts\n{site}\n\n{footer}\n")
+            + f"{link}\n\n— Medic Accounts\n{site}\n\n{footer}{stop}\n")
     e = lambda s: _html.escape(s, quote=True)
     font = "font-family:Arial,Helvetica,sans-serif;"
     mono = "font-family:Menlo,Consolas,'Courier New',monospace;" if kind in _WEB_LOGIN_KINDS else font
@@ -17449,12 +17456,15 @@ def _web_order_email(kind: str, order_id, bodies: list, name: str = "") -> tuple
     rows.append(f'<tr><td style="padding:14px 24px 20px"><a href="{e(link)}" style="display:inline-block;'
                 f'background:#0f766e;color:#ffffff;text-decoration:none;{font}font-size:15px;font-weight:bold;'
                 'padding:10px 18px;border-radius:6px">' + ("Open the chat" if kind == "chat_reply" else
+                                                         "Renew" if kind == "renewal" else
                                                          "Open Messages" if kind in _WEB_TEXTLESS_KINDS else
                                                          "Open My subscriptions" if kind in _WEB_LOGIN_KINDS
                                                          else "Open My subscriptions")
                 + '</a></td></tr>')
     rows.append(f'<tr><td style="padding:14px 24px 20px;border-top:1px solid #e3e8ee;{font}font-size:12px;'
-                f'line-height:1.5;color:#6b7280">{e(footer)}<br>Medic Accounts · {e(site)}</td></tr>')
+                f'line-height:1.5;color:#6b7280">{e(footer)}'
+                + (f'<br><a href="{e(stop_url)}" style="color:#6b7280">Stop these reminders</a>' if stop_url else "")
+                + f'<br>Medic Accounts · {e(site)}</td></tr>')
     html = ('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,'
             f'initial-scale=1"><title>{e(subject)}</title></head><body style="margin:0;padding:0;background:#f4f6f8">'
             '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
@@ -17578,7 +17588,8 @@ async def _web_email_run_locked(bot, batch_seconds: int) -> int:
             subject, text, html = toolkit_checkout.email_for(kind, user_id)
         else:
             subject, text, html = _web_order_email(kind, order_id, [r["body"] or "" for r in items],
-                                                   (account["name"] or "").strip()[:60])
+                                                   (account["name"] or "").strip()[:60],
+                                                   renewal_reminders.stop_link(user_id) if kind == "renewal" else "")
         # the same rows with the same texts always carry the same key: a retry after an unclear failure (a timeout
         # after Resend had accepted it) is not sent twice
         key = "medic-outbox-" + hashlib.sha256(json.dumps(
@@ -19342,6 +19353,9 @@ _WEB_ROUTES = {
     ("POST", "notify_email"): web_notify_email,
     # 🌐 Website stats (owner, 7 Dec 2026): the website's own page counting a visit / a step (web_theme.js)
     ("POST", "ev"): lambda request: web_stats_beacon(request),
+    # 🔔 the stop link in a renewal reminder's email (24 Dec 2026)
+    ("GET", "renewal_stop"): lambda request: renewal_reminders.web_stop(request),
+    ("POST", "renewal_stop"): lambda request: renewal_reminders.web_stop(request),
 }
 
 
@@ -21942,33 +21956,90 @@ _WEB_DESCRIPTION = ("Official medical subscriptions (UpToDate, iMD, AMBOSS and m
                     "guaranteed for the full duration, with support on WhatsApp and Telegram. Trusted by doctors worldwide.")
 
 
-def _web_head_tags() -> str:
-    """The website's <head> extras: favicon, description and Open Graph / Twitter tags with absolute URLs."""
+# Each main product has its own address (owner, 24 Dec 2026: one page per product, so Google can show it): the same page
+# opened on that product, with its own title, description, canonical address and a short text. No "official" in the
+# new texts (the owner has not said which brands they have an agreement with).
+_WEB_PRODUCT_PAGES = {
+    "uptodate": {
+        "path": "/uptodate", "name": "UpToDate", "title": "UpToDate subscription: plans and prices | Medic Accounts",
+        "desc": "UpToDate for one year: online, with offline reading, with Pathways, or both. See today's prices, pay by "
+                "card, crypto or local transfer, and get your login within 48 hours.",
+        "about": ["UpToDate is a clinical decision support resource. Its topic reviews are written and updated by "
+                  "physicians, with recommendations, drug information and calculators for use at the bedside and for study.",
+                  "Plans last one year. Choose online access, add offline reading, Pathways or both, and add browser access "
+                  "or an AI add-on if you want them. The price changes as you choose."]},
+    "imd": {
+        "path": "/imd", "name": "iMD", "title": "iMD VIP subscription: 6 months, 1 or 2 years | Medic Accounts",
+        "desc": "iMD VIP access for 6 months, 1 year or 2 years, as a new account or a renewal of your own. See today's "
+                "prices and get your subscription within 48 hours.",
+        "about": ["iMD is a clinical reference app that brings medical books and drug references together on your "
+                  "phone, tablet or computer.",
+                  "Choose 6 months, 1 year or 2 years. You can start a new account or renew the one you already have: we "
+                  "ask for your iMD details at checkout."]},
+    "amboss": {
+        "path": "/amboss", "name": "AMBOSS", "title": "AMBOSS subscription: Library and Qbanks | Medic Accounts",
+        "desc": "AMBOSS for one year: Premium with unlimited Qbanks and the library, or library access. See today's prices "
+                "and get your login within 48 hours.",
+        "about": ["AMBOSS joins a medical library with question banks for the USMLE steps, board exams and work on the wards.",
+                  "Premium includes unlimited Qbanks and the library. Library access includes the library with limited "
+                  "Qbanks. Both last one year."]},
+    "mksap": {
+        "path": "/mksap", "name": "ACP MKSAP", "title": "ACP MKSAP 20 subscription and price | Medic Accounts",
+        "desc": "ACP MKSAP 20, the internal medicine self-assessment program. See today's price, pay by card, crypto or "
+                "local transfer, and get your login within 48 hours.",
+        "about": ["MKSAP is the American College of Physicians' self-assessment program in internal medicine: study text and "
+                  "multiple-choice questions, used to prepare for the boards and to stay current."]},
+    "boardvitals": {
+        "path": "/boardvitals", "name": "BoardVitals", "title": "BoardVitals question banks and price | Medic Accounts",
+        "desc": "BoardVitals question banks for board exam preparation. See today's price, pay by card, crypto or local "
+                "transfer, and get your login within 48 hours.",
+        "about": ["BoardVitals offers question banks for medical board exams, with an explanation for each answer, so you can "
+                  "practise by specialty and see what to study next."]},
+    "toolkit": {
+        "path": "/medical-toolkit", "name": "Medical Toolkit", "title": "Medical Toolkit plans: Basic, Pro, Max | Medic Accounts",
+        "desc": "Medical Toolkit plans for 1 or 3 months: ask your medical books, make summaries and flashcards, check drugs "
+                "and use clinical calculators, in Telegram and on the web.",
+        "about": ["Medical Toolkit is an AI study and clinical assistant: ask your own books, make summaries, quizzes and "
+                  "flashcards, check drug interactions and use clinical calculators."]},
+}
+
+
+def _web_product_pages() -> dict:
+    """The pages that exist now: the Toolkit's only while it is sold."""
+    return {k: v for k, v in _WEB_PRODUCT_PAGES.items() if k != "toolkit" or toolkit_sales_on()}
+
+
+def _web_head_tags(page_id: str = None) -> str:
+    """The website's <head> extras: favicon, description and Open Graph / Twitter tags with absolute URLs.
+    page_id: a product's own page (_WEB_PRODUCT_PAGES)."""
     site = _web_site_url()
+    own = _WEB_PRODUCT_PAGES.get(page_id)
+    title, desc, address = ((own["title"], own["desc"], site + own["path"]) if own else
+                            (_WEB_BRAND, _WEB_DESCRIPTION, site + "/"))
     esc = lambda v: (str(v).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;"))
     image = f"{site}/img/og-medicaccounts-2026.jpg"   # design D (owner, 6 Dec 2026): a new name, so previews refresh
     tags = [
         '<meta name="color-scheme" content="light">',
         '<meta name="theme-color" content="#05241d">',   # design D's dark header (2 Dec 2026)
-        f'<meta name="description" content="{esc(_WEB_DESCRIPTION)}">',
+        f'<meta name="description" content="{esc(desc)}">',
         # design D's gold square with the green cross (owner, 6 Dec 2026); the chat keeps the robot
         '<link rel="icon" type="image/svg+xml" href="/img/favicon.svg">',
         '<link rel="icon" type="image/png" sizes="32x32" href="/img/favicon-32.png">',
         '<link rel="apple-touch-icon" sizes="180x180" href="/img/favicon-180.png">',
-        f'<link rel="canonical" href="{esc(site + "/")}">',
+        f'<link rel="canonical" href="{esc(address)}">',
         '<meta property="og:type" content="website">',
         f'<meta property="og:site_name" content="{_WEB_BRAND}">',
-        f'<meta property="og:title" content="{_WEB_BRAND}">',
-        f'<meta property="og:description" content="{esc(_WEB_DESCRIPTION)}">',
-        f'<meta property="og:url" content="{esc(site)}">',
+        f'<meta property="og:title" content="{esc(title)}">',
+        f'<meta property="og:description" content="{esc(desc)}">',
+        f'<meta property="og:url" content="{esc(address if own else site)}">',
         f'<meta property="og:image" content="{esc(image)}">',
         '<meta property="og:image:width" content="1200">',
         '<meta property="og:image:height" content="630">',
         f'<meta property="og:image:alt" content="{_WEB_BRAND}: official medical subscriptions for doctors and students worldwide">',
         '<meta property="og:image:type" content="image/jpeg">',
         '<meta name="twitter:card" content="summary_large_image">',
-        f'<meta name="twitter:title" content="{_WEB_BRAND}">',
-        f'<meta name="twitter:description" content="{esc(_WEB_DESCRIPTION)}">',
+        f'<meta name="twitter:title" content="{esc(title)}">',
+        f'<meta name="twitter:description" content="{esc(desc)}">',
         f'<meta name="twitter:image" content="{esc(image)}">',
     ]
     return "\n".join(tags) + "\n"
@@ -22006,14 +22077,20 @@ def _web_strip_admin(page: str) -> str:
     return page
 
 
-def _web_json_ld() -> str:
-    """Organization + WebSite structured data: only what is true and public (name, address, logo, contact links)."""
+def _web_json_ld(page_id: str = None) -> str:
+    """Organization + WebSite structured data: only what is true and public (name, address, logo, contact links);
+    on a product's own page also where it is in the site."""
     site, cfg = _web_site_url(), _web_config()
     same = [u for u in ((cfg.get("telegram") or ""), ("https://wa.me/" + cfg["whatsapp"]) if cfg.get("whatsapp") else "")
             if u]
     data = [{"@context": "https://schema.org", "@type": "Organization", "name": _WEB_BRAND, "url": site + "/",
              "logo": site + "/img/favicon-180.png", **({"sameAs": same} if same else {})},
             {"@context": "https://schema.org", "@type": "WebSite", "name": _WEB_BRAND, "url": site + "/"}]
+    own = _WEB_PRODUCT_PAGES.get(page_id)
+    if own:
+        data.append({"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": _WEB_BRAND, "item": site + "/"},
+            {"@type": "ListItem", "position": 2, "name": own["name"], "item": site + own["path"]}]})
     raw = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return f'<script type="application/ld+json">{raw}</script>\n'
 
@@ -22046,7 +22123,22 @@ _WEB_BOOT_CSS = (
     "@media (min-width:641px){.wt-boot-in{padding:0 24px;height:68px}}")
 
 
-def _page_build(flavour: str, config: str = None) -> str:
+def _web_page_boot(page_id: str) -> str:
+    """window.__WEB_PAGE__ of a product's own page: web_theme.js wtProductOpen() opens that product."""
+    own = _WEB_PRODUCT_PAGES[page_id]
+    data = json.dumps({"id": page_id, "path": own["path"], "about": own["about"], "title": own["title"],
+                       "home_title": _WEB_TITLE}, ensure_ascii=False)
+    return "window.__WEB_PAGE__=" + data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026") + ";"
+
+
+def _web_page_noscript(own: dict) -> str:
+    """The same words for a reader without JavaScript."""
+    import html as _html
+    return ("<noscript><h1>" + _html.escape(own["name"]) + "</h1>" + "".join(f"<p>{_html.escape(t)}</p>" for t in own["about"])
+            + "</noscript>\n")
+
+
+def _page_build(flavour: str, config: str = None, page_id: str = None) -> str:
     """index.html as served on this site: "site" = the website (the window.__WEB__ block first in <head>, Telegram's
     script left out, the admin sheets stripped: what _web_page_html caches); "app" = the Telegram Mini App's page with
     Telegram's script and the admin sheets left out and no __WEB__ (the admin panel's preview of the Telegram Shop,
@@ -22060,6 +22152,7 @@ def _page_build(flavour: str, config: str = None) -> str:
     page = _web_strip_admin(page)
     if flavour == "app":
         return page
+    own = _WEB_PRODUCT_PAGES.get(page_id)
     page = re.sub(r'<meta charset="[^"]*">\s*', "", page, count=1)   # put first in <head> below (web audit C)
     safe = config.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     # The website opens in a light (white) theme (owner, 1 Dec 2026): Telegram gives the Mini App its colours,
@@ -22074,8 +22167,14 @@ def _page_build(flavour: str, config: str = None) -> str:
     # the page and showed the Mini App's 🛒 (owner, 6 Dec 2026).
     block = (f"<script>window.__WEB__={safe};document.documentElement.classList.add('web');"
              "document.addEventListener('DOMContentLoaded',function(){setTimeout(function(){"
-             "document.documentElement.classList.add('wt-show')},1500)});</script>\n"
-             f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags())
+             "document.documentElement.classList.add('wt-show')},1500)});"
+             # pinch to zoom works on the website (24 Dec 2026); on an iPhone maximum-scale only stops the jump into a
+             # small field, pinching works there anyway
+             "if(/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1))"
+             "document.addEventListener('DOMContentLoaded',function(){var m=document.querySelector('meta[name=viewport]');"
+             "if(m)m.content+=',maximum-scale=1'});"
+             + (_web_page_boot(page_id) if page_id else "") + "</script>\n"
+             f"<style id=\"web-light\">:root{{{_WEB_LIGHT_THEME}}}{_WEB_BOOT_CSS}</style>\n" + _web_head_tags(page_id))
     # The website chat's widget (owner, 1–2 Dec 2026): only the website gets it (the Mini App's index.html stays as
     # it is); index.html's webInit() draws it when window.__WEB__.chat is true.
     # The login providers' buttons and account rows (1–2 Dec 2026) come the same way, from web_login.*.
@@ -22087,10 +22186,13 @@ def _page_build(flavour: str, config: str = None) -> str:
                 code = fh.read().replace("</" + tag, "<\\/" + tag)
             block += f'<{tag} id="{name.replace(".", "-")}">\n{code}</{tag}>\n'
 
-    block = '<meta charset="UTF-8">\n' + block + _web_json_ld()
+    page = page.replace(",maximum-scale=1\">", '">', 1)   # the first is the viewport's; the Mini App keeps it
+    block = '<meta charset="UTF-8">\n' + block + _web_json_ld(page_id)
     page = page.replace("<head>", "<head>\n" + block, 1) if "<head>" in page else block + page
-    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_SCRIPT, page, count=1)
-    page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + _WEB_TITLE + "</title>", page, count=1)
+    page = re.sub(r"<body[^>]*>", lambda m: m.group(0) + "\n" + _WEB_BOOT_SCRIPT + (_web_page_noscript(own) if own else ""),
+                  page, count=1)
+    page = re.sub(r"<title>[^<]*</title>", lambda m: "<title>" + (own["title"] if own else _WEB_TITLE) + "</title>",
+                  page, count=1)
     page = page.replace('<h1 id="hdrTitle">Medic SalesBot</h1>', '<h1 id="hdrTitle">' + _WEB_BRAND + "</h1>", 1)
     return page
 
@@ -22109,6 +22211,21 @@ def _web_page_html() -> str:
         _WEB_PAGE_CACHE.update(key=key, html=page, etag='"' + hashlib.sha256(body).hexdigest()[:32] + '"',
                                gz=gzip.compress(body, 9))   # served gzipped when the browser accepts it (web audit C)
     return _WEB_PAGE_CACHE["html"]
+
+
+_WEB_PRODUCT_CACHE: dict = {}   # page id -> {key, html, etag, gz}, for as long as the home page's own key is the same
+
+
+def _web_product_page(page_id: str) -> dict:
+    """A product's own page (_WEB_PRODUCT_PAGES), built like _web_page_html() and kept the same way."""
+    _web_page_html()
+    key, hit = _WEB_PAGE_CACHE["key"], _WEB_PRODUCT_CACHE.get(page_id)
+    if not hit or hit["key"] != key:
+        page = _page_build("site", key[1], page_id)
+        body = page.encode()
+        hit = _WEB_PRODUCT_CACHE[page_id] = {"key": key, "html": page, "gz": gzip.compress(body, 9),
+                                             "etag": '"' + hashlib.sha256(body).hexdigest()[:32] + '"'}
+    return hit
 
 
 # 👁 The admin panel's preview (G11 S3): the same page, with window.__PREVIEW__ and an in-memory localStorage /
@@ -22172,32 +22289,47 @@ def _preview_page_html(flavour: str) -> str:
 
 _WEB_PAGE_HEADERS = {
     "Cache-Control": "no-cache", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
+    "X-Frame-Options": "DENY", "Strict-Transport-Security": "max-age=31536000",   # only ever over https (24 Dec 2026)
     "Content-Security-Policy": ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' "
                                 "'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src "
                                 "'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"),
 }
 
 
-async def http_site_index(request):
+async def http_site_product(request):
+    """/uptodate, /imd …: a product's own page (_WEB_PRODUCT_PAGES); with a / at the end, sent to the address without it."""
+    from aiohttp import web
+    page_id = next((k for k, v in _web_product_pages().items() if v["path"] == "/" + request.match_info["page"]), None)
+    if not page_id or not _web_enabled():
+        raise web.HTTPNotFound()
+    if request.match_info["slash"]:
+        raise web.HTTPMovedPermanently(_WEB_PRODUCT_PAGES[page_id]["path"])
+    return await http_site_index(request, page_id)
+
+
+async def http_site_index(request, page_id: str = None):
     from aiohttp import web
     if not _web_enabled():
         raise web.HTTPNotFound()
     if request.method not in ("GET", "HEAD"):
         raise web.HTTPMethodNotAllowed(request.method, ["GET", "HEAD"])
     web_stats_request_seen(request)   # 🌐 Website stats: only a link preview or a bot is counted here (memory only)
-    html = _web_page_html()
+    if page_id:
+        cache = _web_product_page(page_id)
+    else:
+        _web_page_html()
+        cache = _WEB_PAGE_CACHE
     gz = "gzip" in request.headers.get("Accept-Encoding", "").lower()
-    etag = _WEB_PAGE_CACHE["etag"][:-1] + ('-gz"' if gz else '"')   # one ETag per encoding
+    etag = cache["etag"][:-1] + ('-gz"' if gz else '"')   # one ETag per encoding
     headers = {**_WEB_PAGE_HEADERS, "ETag": etag, "Vary": "Accept-Encoding"}
     # weak validators (W/"…", as proxies and CDNs send them back) and comma-separated lists match too (final review)
     tags = [t.strip() for t in request.headers.get("If-None-Match", "").split(",") if t.strip()]
     if "*" in tags or any((t[2:] if t.startswith("W/") else t) == etag for t in tags):
         return web.Response(status=304, headers=headers)
     if gz:
-        return web.Response(body=_WEB_PAGE_CACHE["gz"], content_type="text/html", charset="utf-8",
+        return web.Response(body=cache["gz"], content_type="text/html", charset="utf-8",
                             headers={**headers, "Content-Encoding": "gzip"})
-    return web.Response(text=html, content_type="text/html", charset="utf-8", headers=headers)
+    return web.Response(text=cache["html"], content_type="text/html", charset="utf-8", headers=headers)
 
 
 def _web_on_site_host(request) -> bool:
@@ -22222,9 +22354,10 @@ async def http_site_sitemap(request):
     if not _web_enabled() or not _web_on_site_host(request) or request.method not in ("GET", "HEAD"):
         raise web.HTTPNotFound()
     site = _web_site_url()
-    # the site is one page: its #links (#terms, #privacy …) are the same URL for search engines
+    # the home page and each product's own page; #links (#terms, #privacy …) are the same URL for search engines
+    pages = "".join(f"<url><loc>{site}{p['path']}</loc></url>" for p in _web_product_pages().values())
     body = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            f"<url><loc>{site}/</loc></url></urlset>\n")
+            f"<url><loc>{site}/</loc></url>{pages}</urlset>\n")
     return web.Response(text=body, content_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
 
 
@@ -28328,6 +28461,8 @@ def build_api_app(application):
     toolkit_checkout.add_routes(api_app)   # 🩺 /api/toolkit_site/…: the checkout on medicaltoolkit.app (X-Shop-Key)
     # 🌐 the website: any method, so with WEB_SHOP_ENABLED off every request is an unknown path's 404 as before
     api_app.router.add_route("*", "/", http_site_index)
+    api_app.router.add_route("*", "/{page:%s}{slash:/?}" % "|".join(re.escape(p["path"][1:]) for p in _WEB_PRODUCT_PAGES.values()),
+                             http_site_product)
     api_app.router.add_route("*", "/img/logos/{name}", http_site_img)
     api_app.router.add_route("*", "/img/{name}", http_site_img)
     api_app.router.add_route("*", "/favicon.ico", http_site_favicon)   # browsers ask for it by themselves (6 Dec 2026)
@@ -39518,6 +39653,7 @@ def main():
             "Install the job-queue extra: pip install 'python-telegram-bot[job-queue]'"
         )
 
+    renewal_reminders.register(app)   # 🔔 /renewals, the stop button, the daily job
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", admin_cancel))
     app.add_handler(CommandHandler("imd2y", imd2y_command))

@@ -39,8 +39,8 @@ html.web .wt-btn{display:inline-flex;align-items:center;justify-content:center;g
 html.web .wt-btn .wt-ic{width:18px;height:18px}
 html.web .wt-btn-gold,html.web .btn,html.web .w-cta,html.web .pend-action.teal{background:var(--d-gold-grad);color:var(--d-on-gold);box-shadow:var(--d-gold-glow);border-color:rgba(140,100,10,.25)}
 html.web .wt-btn-gold:hover,html.web .btn:hover,html.web .w-cta:hover{background:linear-gradient(135deg,#f7e2a6,#efce7c 55%,#e2b85a)}
-html.web .wt-btn-wa{background:#1f8f4e;color:#fff}html.web .wt-btn-wa:hover{background:#187a41}
-html.web .wt-btn-tg{background:#1f7fbf;color:#fff}html.web .wt-btn-tg:hover{background:#196ba3}
+html.web .wt-btn-wa{background:#1b8247;color:#fff}html.web .wt-btn-wa:hover{background:#187a41}
+html.web .wt-btn-tg{background:#1a72ad;color:#fff}html.web .wt-btn-tg:hover{background:#196ba3}
 html.web .btn{border-radius:16px;min-height:52px;padding:14px 20px;font:inherit;font-size:16px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px}
 html.web .btn .wt-ic{width:18px;height:18px}
 html.web .btn:disabled{opacity:.6;cursor:default}
@@ -179,7 +179,7 @@ html.web .wt-prod-logo{flex:none;display:grid;place-items:center;width:64px;heig
 html.web .wt-prod-logo img{width:44px;height:44px;object-fit:contain}
 html.web .wt-prod-title{min-width:0}
 html.web .wt-sl-dup{display:none}
-html.web .wt-prod-title h2{font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.1;margin:2px 0 0}
+html.web .wt-prod-title h1,html.web .wt-prod-title h2{color:var(--d-ink);font-size:30px;font-weight:800;letter-spacing:-.03em;line-height:1.1;margin:2px 0 0}
 html.web .wt-prod-title p{color:var(--d-mid);margin:6px 0 12px;max-width:640px;font-size:15px;line-height:1.5}
 html.web .wt-prod-meta{list-style:none;display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;padding:0;font-size:14px;font-weight:600;color:var(--d-ink)}
 html.web .wt-prod-meta li{display:inline-flex;align-items:center;gap:6px}
@@ -293,8 +293,8 @@ html.web .wt-foot-brand{grid-column:1/-1}
 html.web .wt-foot-brand p{margin:12px 0 18px;max-width:340px;line-height:1.55}
 html.web .wt-foot-col{display:flex;flex-direction:column;align-items:flex-start}
 html.web .wt-foot-col b{color:#fbf7ef;margin-bottom:4px}
-html.web .wt-foot-col button{display:inline-flex;align-items:center;min-height:40px;font:inherit;font-size:15px;color:#b3c8bd;background:none;border:0;padding:0;cursor:pointer;text-align:left}
-html.web .wt-foot-col button:hover{color:#fbf7ef}
+html.web .wt-foot-col button,html.web .wt-foot-col a{text-decoration:none;display:inline-flex;align-items:center;min-height:40px;font:inherit;font-size:15px;color:#b3c8bd;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+html.web .wt-foot-col button:hover,html.web .wt-foot-col a:hover{color:#fbf7ef}
 html.web .wt-foot :focus-visible{outline-color:var(--d-gold)}
 html.web .wt-foot-bottom{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:32px;padding-top:20px;border-top:1px solid rgba(251,247,239,.12);font-size:13px}
 html.web body.in-checkout .wt-foot{display:none}
@@ -513,13 +513,13 @@ html.web .wc-row textarea{border-color:var(--d-line2)}
   html.web .wt-prod-head{gap:24px;margin-top:36px}
   html.web .wt-prod-logo{width:88px;height:88px;border-radius:22px}
   html.web .wt-prod-logo img{width:60px;height:60px}
-  html.web .wt-prod-title h2{font-size:40px}
+  html.web .wt-prod-title h1,html.web .wt-prod-title h2{font-size:40px}
   html.web .wt-ad .ad-slide.wt-ad-slide{flex-direction:row}
   html.web .wt-ad-img{flex:0 0 54%;aspect-ratio:900/391}
   html.web .wt-ad-body{flex:1;flex-direction:column;align-items:flex-start;justify-content:center;gap:16px;padding:28px 32px;border-top:0;border-left:1px solid var(--d-line)}
   html.web .wt-ad-title{flex:none;font-size:22px;line-height:1.25;-webkit-line-clamp:3}
   html.web .wt-ad-cta{min-height:44px;padding:0 14px 0 20px;font-size:15px}
-  html.web .ad-slide:not(.wt-ad-slide){aspect-ratio:auto;height:220px;background-size:auto 100%!important;background-position:right center!important;background-color:#04241d}
+  html.web .ad-slide:not(.wt-ad-slide){aspect-ratio:auto;height:auto;min-height:220px;background-size:auto 100%!important;background-position:right center!important;background-color:#04241d}
   html.web .ad-slide:not(.wt-ad-slide)::before{background:linear-gradient(90deg,#04241d 0%,#0b5a4b 40%,rgba(11,90,75,0) 58%)!important}
   html.web .ad-overlay{position:relative;max-width:46%;padding:28px 32px!important;background:none!important;align-self:center}
   html.web .ad-slide .ad-title{font-size:22px!important;line-height:1.25;color:#fff}
@@ -777,7 +777,7 @@ html.web .sheet .sheet-title{padding-right:60px}
 html.web .sheet:focus{outline:none}
 /* C6: tap targets of at least 44 px */
 html.web .wt-qchip{min-height:44px}
-html.web .wt-foot-col button{min-height:44px}
+html.web .wt-foot-col button,html.web .wt-foot-col a{min-height:44px}
 html.web #basketItems .qs-btn{width:44px;height:44px}
 html.web #basketItems .rm{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
 html.web .pdtl .copyable{display:inline-flex;align-items:center;min-height:44px;cursor:pointer}
@@ -813,8 +813,8 @@ html.web .wt-ask-us b{color:var(--d-ink,#13261e);font-size:16px}
 html.web .wt-ask-row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px}
 html.web .wt-ask-btn{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:999px;font-weight:700;text-decoration:none;color:#fff}
 html.web .wt-ask-btn svg{width:20px;height:20px}
-html.web .wt-ask-wa{background:#1f9d55}
-html.web .wt-ask-tg{background:#1d8fc9}
+html.web .wt-ask-wa{background:#1b8247}
+html.web .wt-ask-tg{background:#1a72ad}
 /* C4: computers: the search and the chips above the banner */
 html.web .wt-find-top{display:flex;flex-direction:column;align-items:center;gap:12px;padding-top:28px;padding-bottom:6px}
 html.web .wt-find-top .wt-search{width:min(720px,100%);margin:0}
@@ -867,3 +867,22 @@ html.web .wt-tkp-where a{color:var(--d-em);font-weight:650}
   html.web .wt-phone{width:260px}
   html.web .wt-tkp-where{padding:32px 40px}
 }
+
+/* ══ 24 Dec 2026 ══ */
+/* a window that is open keeps the page behind it still (owner: the Toolkit's account window; the same here) */
+html:has(.overlay.on){overflow:hidden}
+html.web .overlay .sheet,html.web .wt-del-body,html.web .wt-msg-body{overscroll-behavior:contain}
+/* computers: the search is the first thing in the hero, no empty space above it */
+@media (min-width:900px){html.web .wt-hero:has(#wtFindTop){padding-top:20px}}
+/* a product's own page (/uptodate …): that product, how to pay, the questions */
+html.web body.wt-product .wt-hero,html.web body.wt-product #webCatalog,html.web body.wt-product #tabs,html.web body.wt-product #tabsMore,
+html.web body.wt-product .wt-other-wrap,html.web body.wt-product #p1 .search-wrap{display:none!important}
+html.web .wt-crumb{display:inline-flex;align-items:center;gap:4px;min-height:44px;margin:4px 0 0;padding:0 8px 0 0;border:0;background:none;color:var(--d-em);font:inherit;font-weight:650;cursor:pointer}
+html.web .wt-crumb .wt-ic{width:18px;height:18px;transform:rotate(180deg)}
+html.web .wt-crumb+.wt-prod-head{margin-top:8px}
+html.web body.wt-product #p1{padding-top:8px}
+html.web body.wt-product #catSec{padding-top:0;margin-top:0}
+html.web .wt-about{margin:32px 2px 8px;max-width:720px}
+html.web .wt-about h2{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px;color:var(--d-ink)}
+html.web .wt-about p{margin:0 0 12px;line-height:1.6;color:var(--d-mid)}
+html.web .wt-about a{color:var(--d-em);font-weight:600}

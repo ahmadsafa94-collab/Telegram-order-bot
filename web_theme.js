@@ -169,7 +169,7 @@ function wtGo(where){
   if(where==='inbox'){ webOpenInbox(); return; }
   const onHome=document.getElementById('p1').classList.contains('on');
   if(!onHome) switchTab('catalog');
-  if(where==='home'){ window.scrollTo(0,0); return; }
+  if(where==='home'){ wtProductLeave(); window.scrollTo(0,0); return; }
   const target={how:'webHow',faq:'webFaq',pay:'webPays'}[where];
   if(target) setTimeout(()=>wtScrollTo(document.getElementById(target)),onHome?0:30);
 }
@@ -466,9 +466,41 @@ function wtPlaceResults(){
   if(sh.classList.contains('on')){ if(res.parentNode!==sh) sh.appendChild(res); }
   else if(res.previousElementSibling!==cs) cs.after(res);
 }
+// ── a product's own page (owner, 24 Dec 2026): /uptodate, /imd … open the site on that product: its head, a few words,
+// the plans, then how to pay and the questions; without the banner and the product cards. The server gives it as
+// window.__WEB_PAGE__ (bot.py _WEB_PRODUCT_PAGES). Anything else opened from there is the normal site, at /.
+const WT_PAGES={uptodate:'/uptodate',imd:'/imd',amboss:'/amboss',mksap:'/mksap',boardvitals:'/boardvitals',toolkit:'/medical-toolkit'};
+let wtProduct=null;
+function wtProductOpen(){
+  const pg=window.__WEB_PAGE__; if(!pg||wtProduct||location.pathname!==pg.path) return;
+  wtProduct=pg;
+  if(wtOn('p2')||wtOn('p3')||!wtOn('p1')||/^#./.test(location.hash)){ wtProductLeave(); return; }   // a checkout being continued, a link from an email
+  document.title=pg.title;   // the site's own start has just set the home page's
+  if(pg.id==='toolkit'){ if(document.getElementById('pToolkit')) wtOpenToolkit(); else wtProductLeave(); return; }
+  const sec=document.getElementById('cat-'+pg.id);
+  if(!sec||!document.querySelector('.tab[data-catid="'+pg.id+'"]')){ wtProductLeave(); return; }
+  switchCat(pg.id); document.body.classList.add('wt-product');
+  const h=sec.querySelector('.wt-prod-title h2');
+  if(h){ const h1=document.createElement('h1'); h1.textContent=h.textContent; h.replaceWith(h1); }
+  sec.insertBefore(wtEl('<button type="button" class="wt-crumb" onclick="wtGo(\'home\')">'+wtIc('chev')+'All subscriptions</button>'),sec.firstChild);
+  const others=Object.keys(WT_PAGES).filter(k=>k!==pg.id&&(k==='toolkit'?document.getElementById('pToolkit'):document.querySelector('.tab[data-catid="'+k+'"]')));
+  sec.appendChild(wtEl('<section class="wt-about"><h2>About '+wtEsc((WT_CAT[pg.id]||{}).t||'')+'</h2>'+(pg.about||[]).map(t=>'<p>'+wtEsc(t)+'</p>').join('')
+    +'<p class="wt-about-more">See also: '+others.map(k=>'<a href="'+WT_PAGES[k]+'">'+wtEsc(WT_CAT[k].t)+'</a>').join(', ')+'</p></section>'));
+  window.scrollTo(0,0);
+}
+function wtProductLeave(){   // back to the normal site: the address and the title too
+  const pg=wtProduct; if(!pg) return;
+  wtProduct=null; window.__WEB_PAGE__=null;
+  document.body.classList.remove('wt-product');
+  document.querySelectorAll('.wt-crumb,.wt-about').forEach(e=>e.remove());
+  if(location.pathname===pg.path) try{ History.prototype.replaceState.call(history,history.state,'','/'+location.search+location.hash); }catch(e){}
+  if(pg.home_title) document.title=pg.home_title;
+}
 function wtBuildFooter(){
   if(document.getElementById('webFoot')) return;
-  const col=(t,links)=>'<nav class="wt-foot-col" aria-label="'+t+'"><b>'+t+'</b>'+links.map(l=>'<button type="button" onclick="'+l[1]+'">'+l[0]+'</button>').join('')+'</nav>';
+  const col=(t,links)=>'<nav class="wt-foot-col" aria-label="'+t+'"><b>'+t+'</b>'+links.map(l=>{ const m=/^wtPickCat\('(\w+)'\)$/.exec(l[1]), u=m&&WT_PAGES[m[1]];   // a product: a real link to its own page
+    return u?'<a href="'+u+'" onclick="if(event.ctrlKey||event.metaKey||event.shiftKey)return;event.preventDefault();'+l[1]+'">'+l[0]+'</a>'
+      :'<button type="button" onclick="'+l[1]+'">'+l[0]+'</button>'; }).join('')+'</nav>';
   const shop=[['UpToDate',"wtPickCat('uptodate')"],['iMD',"wtPickCat('imd')"],['AMBOSS',"wtPickCat('amboss')"],['MKSAP',"wtPickCat('mksap')"],['BoardVitals',"wtPickCat('boardvitals')"],['Other subscriptions',"wtGo('shop')"]]
     .filter(l=>!/^wtPickCat/.test(l[1])||document.querySelector('.tab[data-catid="'+/'(\w+)'/.exec(l[1])[1]+'"]'));
   const acct=[['My subscriptions',"wtGo('orders')"],['Delivered subscriptions',"wtGo('subs')"]].concat(WEB_SESSION&&webVerified()?[['Announcements & messages',"wtGo('inbox')"]]:[])
@@ -832,6 +864,7 @@ function webThemeInit(){
   // the "More subscriptions" / "All subscriptions" categories have no card any more: an ad or link to them opens the Shop tab
   { const sc=window.switchCat, sci=window.showCatalogItem, extra=WT_EXTRA.map(e=>e.id);
     if(typeof sc==='function') window.switchCat=function(id){
+      if(wtProduct&&id!==wtProduct.id) wtProductLeave();   // another product than the page's own
       if(id==='other'||id==='panel'){ switchTab('shop'); return; }
       if(id==='toolkit'&&document.getElementById('pToolkit')){ wtOpenToolkit(); return; }   // its own page, not the plain plan list
       if(wtOn('pToolkit')) switchTab('catalog');
@@ -850,7 +883,7 @@ function webThemeInit(){
   TAB_TITLES.pending='My subscriptions';
   window.webOpenInbox=()=>wtOpenMsgs('messages');
   // the Mini App's own "My Subscriptions" tab is the Delivered subscriptions tab here
-  { const st=window.switchTab; window.switchTab=function(name){ if(name==='subs'){ wtSubsTab='delivered'; name='pending'; } return st.call(this,name); }; }
+  { const st=window.switchTab; window.switchTab=function(name){ if(wtProduct&&!(wtProduct.id==='toolkit'&&name==='toolkit')) wtProductLeave(); if(name==='subs'){ wtSubsTab='delivered'; name='pending'; } return st.call(this,name); }; }
   // #delivered, the link in our delivery emails: My subscriptions → Delivered subscriptions
   // #toolkit (owner, 21 Dec 2026): medicaltoolkit.app's Buy a subscription opens the Medical Toolkit page
   const wtHash=()=>{ if(location.hash==='#toolkit'&&document.getElementById('pToolkit')){ try{ history.replaceState(null,'',location.pathname); }catch(e){}
@@ -859,7 +892,7 @@ function webThemeInit(){
     wtGo('subs'); if(!WEB_SESSION) webOpenAuth('login','Log in to see your subscriptions.'); };
   window.addEventListener('hashchange',wtHash); setTimeout(wtHash,0);
   wtPulseStart();
-  wrap('performSearch',q=>{ const v=String(q||'').trim(); document.body.classList.toggle('wt-searching',!!v);
+  wrap('performSearch',q=>{ const v=String(q||'').trim(); if(v) wtProductLeave(); document.body.classList.toggle('wt-searching',!!v);
     ['wtSearch','wtShopSearch'].forEach(id=>{ const h=document.getElementById(id); if(h&&document.activeElement!==h&&h.value!==String(q||'')) h.value=String(q||''); });
     wtPlaceResults();   // the results of a search on the Shop tab show there; the category names "More/All subscriptions" are not shown
     document.querySelectorAll('#searchResults .sl').forEach(e=>{ if(/^(more|all) subscriptions$/i.test(e.textContent.trim())) e.style.display='none'; }); });
@@ -1125,7 +1158,7 @@ function wtAuditInit(){
   { const pf=window.webPickFiles; window.webPickFiles=async function(){ const r=await pf.apply(this,arguments); wtPayList(); return r; }; }
   { const si=document.getElementById('searchInput'); if(si) si.placeholder='Search subscriptions'; }
   wtChatDock(); window.addEventListener('resize',wtChatDock);
-  setTimeout(wtNavInit,0);
+  setTimeout(()=>{ try{ wtProductOpen(); }catch(e){ console.error(e); } wtNavInit(); },0);
 }
 // ══ Web audit C (owner, 6 Dec 2026) ══════════════════════════════════════════════════════════════════════════════
 // C5. One name per product wherever a customer reads a product's name on the website (display only: orders, the bot and
@@ -1282,7 +1315,8 @@ function wtAuditCInit(){
   const foot=document.querySelector('#webFoot .wt-foot-grid');
   if(wtLegalOn()&&foot&&!document.getElementById('wtFootLegal')) foot.appendChild(wtEl('<nav class="wt-foot-col" id="wtFootLegal" aria-label="Legal"><b>Legal</b>'
     +'<button type="button" onclick="wtOpenLegal(\'terms\')">Terms of Service</button>'
-    +'<button type="button" onclick="wtOpenLegal(\'refunds\')">Refund &amp; Guarantee Policy</button></nav>'));
+    +'<button type="button" onclick="wtOpenLegal(\'refunds\')">Refund &amp; Guarantee Policy</button>'
+    +'<button type="button" onclick="webOpenAuth(\'privacy\')">Privacy</button></nav>'));   // web_login.js's own note (24 Dec 2026)
   { const wr=window.wlRoute; window.wlRoute=function(h){
       const m=/^#(terms|refunds)$/.exec(h||''); if(m&&wtLegalOn()){ wtOpenLegal(m[1]); return true; }
       if(h==='#shop'){ wtGo('shop'); return true; }

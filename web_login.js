@@ -43,13 +43,23 @@ let wlPending=null;   // {code,email}: a Google sign-in waiting for the account'
 function wlOn(){ return !!(WEB&&WEB.login_google); }
 function wlMethods(){ return (WEB_ME&&WEB_ME.methods)||null; }
 function wlGoogleBtn(id,label){ return '<button type="button" class="wl-google" id="'+id+'">'+WL_G+'<span>'+label+'</span></button>'; }
+// Log in and Create an account side by side (owner, 24 Dec 2026): new customers used to land on "Log in" with only a small
+// link to an account of their own.
+function wlTabs(view){
+  const t=(v,l)=>'<button type="button" class="wl-tab'+(v===view?' on':'')+'" data-wl="'+v+'" aria-pressed="'+(v===view)+'">'+l+'</button>';
+  return '<div class="wl-tabs" role="group" aria-label="Log in or create an account">'+t('login','Log in')+t('register','Create an account')+'</div>';
+}
 function wlAuthHtml(view,h){
+  if(view==='login'||view==='register'){
+    const m=h.match(/^<div class="web-note"[^>]*><\/div>/), at=m?m[0].length:0;
+    h=h.slice(0,at)+wlTabs(view)+h.slice(at);
+  }
   if((view==='login'||view==='register')&&(wlOn()||wlTgOn())){
     const tgb=wlTgOn()?'<button type="button" class="wl-tg" id="wlTelegram">'+WL_TG+'<span>Log in with Telegram</span></button>'
       +'<div class="wl-fine" style="margin:2px 2px 8px">Already buy from us on Telegram? Log in with it to see your orders here. Opens Telegram\'s login page; if it doesn\'t load, come back and use '+(wlOn()?'email or Google':'your email')+'.</div>':'';
     const top=tgb+(wlOn()?wlGoogleBtn('wlGoogle','Continue with Google'):'')+'<div class="wl-or"><span>or with your email</span></div>';
-    const m=h.match(/^<div class="web-note"[^>]*><\/div>/);
-    h=m?m[0]+top+h.slice(m[0].length):top+h;
+    const at=h.indexOf(wlTabs(view))+wlTabs(view).length;
+    h=h.slice(0,at)+top+h.slice(at);
     h+='<div class="wl-fine">By continuing you agree to our handling of your data: <a href="#privacy" class="wl-a">Privacy</a>.</div>';
   }else if(view==='account'&&WEB_SESSION){
     if(wlTg()){   // a Telegram customer: no inbox here (their messages are in Telegram), confirmed by Telegram itself
@@ -101,6 +111,13 @@ function wlMethodsHtml(){
   return r+'</div>';
 }
 function wlAuthWire(view,b){
+  b.querySelectorAll('.wl-tab').forEach(t=>t.onclick=()=>{   // the other one: the note and a typed email stay
+    if(t.dataset.wl===view) return;
+    const em=(document.getElementById('waEmail')||{}).value||'';
+    webOpenAuth(t.dataset.wl,webAuthNote);
+    const e=document.getElementById('waEmail'); if(e&&em) e.value=em;
+    const on=document.querySelector('#webAuthBody .wl-tab.on'); if(on) on.focus();
+  });
   const g=document.getElementById('wlGoogle'); if(g) g.onclick=()=>wlStart('login');
   const tb=document.getElementById('wlTelegram'); if(tb) tb.onclick=()=>wlStart('login',null,'telegram');
   if(view==='account'){
