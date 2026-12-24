@@ -13,6 +13,7 @@ the owner and delivers. The browser never calls this: the Toolkit's server does,
     POST /api/toolkit_site/receipt    {order_id, token, payer_name, receipts:[{data}]}
     POST /api/toolkit_site/details    {order_id, token, fulfilment_id, fields}   the owner asked for the details again
     POST /api/toolkit_site/cancel     {order_id, token}
+    POST /api/toolkit_site/purchases  {units: [[order_id, fulfilment_id]]}   what the Toolkit applied to one account
 
 Each order gets a customer of its own (a web_accounts row with no login, only tk_email, the address its emails go to):
 the email is typed, not confirmed, so an order is never tied to an existing account, nor to another order with the same
@@ -84,7 +85,7 @@ def install(shop) -> None:
 def add_routes(app) -> None:
     app.router.add_get("/api/toolkit_site/options", _route(_options, read_body=False))
     for name, fn in (("order", _order), ("status", _status), ("method", _method), ("details", _details),
-                     ("cancel", _cancel)):
+                     ("cancel", _cancel), ("purchases", _purchases)):
         app.router.add_post(f"/api/toolkit_site/{name}", _route(fn))
     app.router.add_post("/api/toolkit_site/receipt", _route(_receipt, read_body=False))
 
@@ -440,6 +441,34 @@ async def _details(request, data: dict) -> dict:
     if status != 200:
         raise S._WebError(status, payload["error"])
     return {"message": payload["message"], "order": _view(_mine(data))}
+
+
+async def _purchases(request, data: dict) -> dict:
+    """What these units were, for the account screen of the Toolkit (owner, 24 Dec 2026), wherever they were bought. The
+    Toolkit asks only for units it applied to that account itself. Nothing about who paid. total: only when the order
+    was this one unit; with more in it the sum isn't this unit's price."""
+    units = data.get("units")
+    whole = lambda n: isinstance(n, int) and not isinstance(n, bool) and 0 < n < 1 << 53
+    if not isinstance(units, list) or len(units) > 200 or not all(
+            isinstance(u, list) and len(u) == 2 and whole(u[0]) and whole(u[1]) for u in units):
+        raise S._WebError(400, "Invalid request.")
+    out = []
+    conn = _db()
+    try:
+        for order_id, unit in units:
+            row = conn.execute(
+                "SELECT f.item_id, o.total, o.payment_method, o.created_at, "
+                "(SELECT COUNT(*) FROM fulfilment WHERE order_id = o.id) AS units FROM fulfilment f "
+                "JOIN orders o ON o.id = f.order_id WHERE f.id = ? AND f.order_id = ?", (unit, order_id)).fetchone()
+            if not row or (row["item_id"] not in S.TOOLKIT_PLANS and row["item_id"] not in S.TOOLKIT_CREDITS):
+                continue
+            out.append({"order_id": order_id, "unit": unit, "title": S.MENU.get(row["item_id"], (row["item_id"],))[0],
+                        "total": round(float(row["total"] or 0), 2) if row["units"] == 1 else None,
+                        "method": {"card": "Visa / Mastercard"}.get(row["payment_method"], row["payment_method"] or ""),
+                        "bought_at": row["created_at"]})
+    finally:
+        conn.close()
+    return {"purchases": out}
 
 
 async def _cancel(request, data: dict) -> dict:
