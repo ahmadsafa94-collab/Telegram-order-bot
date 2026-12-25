@@ -998,11 +998,14 @@ async def _apply_set_uni(tab: str, payload: dict) -> str:
     rows = await read_tab(tab, wide=True)
     cell = lambda r, i: (r[i] if len(r) > i else "").strip()
     user, prefix = (payload.get("username") or "").strip().lower(), (payload.get("username_prefix") or "").strip().lower()
-    match = lambda r: (cell(r, 5).lower() == user) if user else bool(prefix) and cell(r, 5).lower().startswith(prefix)
-    who = user or f"{prefix}…"
+    match = lambda r: ((cell(r, 5).lower() == user) if user else cell(r, 5).lower().startswith(prefix) if prefix
+                       else bool(payload.get("number")))
+    who = user or (f"{prefix}…" if prefix else payload.get("number") or "?")
     mine = [i for i, r in enumerate(rows) if i > 0 and match(r) and row_kind(cell(r, 0)) != "other"]
     want = payload.get("row")
-    if isinstance(want, int) and want - 1 in mine:
+    if payload.get("number"):   # the row that renewal updated: its R number is the last one in M
+        hits = [i for i in mine if cell(rows[i], 12).split(",")[-1].strip().upper() == payload["number"].upper()]
+    elif isinstance(want, int) and want - 1 in mine:
         hits = [want - 1]
     else:   # moved (rows inserted above it): the one row still on the old uni, if it's the one renewals go to
         hits = [i for i in mine if uni_key(cell(rows[i], 7)) == uni_key(payload.get("old"))]
@@ -1017,7 +1020,10 @@ async def _apply_set_uni(tab: str, payload: dict) -> str:
     if deleted_text(rows[i]):
         return f"Uni of {who} not changed: row {i + 1} is DELETED ({deleted_text(rows[i])})"
     old = cell(rows[i], 7)
-    if uni_key(old) != uni_key(payload.get("old")):
+    if payload.get("number"):   # whatever it says now, as long as that renewal is still the row's latest one
+        if uni_key(old) == uni_key(payload.get("uni")):
+            return f"row {i + 1}: Uni is already {old} ({payload['number']})"
+    elif uni_key(old) != uni_key(payload.get("old")):
         return f"Uni of {who} not changed: row {i + 1} has {old or '(empty)'}, not {payload.get('old')}"
     new = uni_like(old, payload.get("uni") or "")
     await _call("POST", f"{SHEETS_API}/{sheet_id()}/values:batchUpdate", json={"valueInputOption": "RAW", "data": [
@@ -1133,7 +1139,7 @@ async def flush(db_path: str, notify=None, quiet: set = ()) -> int:
                                  f"{note}, so the row wasn't changed there. "
                                  + ("Mark it red with DELETED in column N yourself." if data.get("on") else
                                     "Make it pink and empty column N yourself."))
-                if kind == "set_uni" and notify:   # a one-off Uni correction: the admin sees what it did
+                if kind == "set_uni" and notify and not data.get("quiet"):   # a one-off Uni correction: the admin sees what it did
                     await notify(f"📑 Delivered sheet: {note}." if note.startswith("row ") else f"⚠️ 📑 Delivered sheet: {note}.")
                 if kind == "redate" and notify and not note.startswith("row "):
                     await notify(f"⚠️ 📑 Delivered sheet: 🧾 the start date of order #{data.get('order_id')} "
