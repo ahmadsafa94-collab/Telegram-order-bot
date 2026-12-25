@@ -26278,7 +26278,9 @@ ONEOFF_RENEWAL_ROWS = [(650, "alshehry1399", "R96")]
 
 # Renewed with another university before H followed the renewal (owner, 16 Dec 2026): (key, the H correction) queued
 # once through the sheet outbox. YaminiVaishnav@… (row 2521) was buap and renewed with uic.
-ONEOFF_UNI_FIXES = [("yaminivaishnav_2521", {"username_prefix": "yaminivaishnav@", "row": 2521, "old": "buap", "uni": "uic"})]
+ONEOFF_UNI_FIXES = [("yaminivaishnav_2521", {"username_prefix": "yaminivaishnav@", "row": 2521, "old": "buap", "uni": "uic"}),
+                    # R249 (25 Dec 2026) was renewed through Hongkong, but @Utdreg_bot sent no uni for an unconfirmed run
+                    ("hz2025_2178", {"username": "HZ2025", "row": 2178, "old": "buap", "uni": "Hongkong"})]
 
 
 # Receipts whose admin notice failed (owner, 17 Dec 2026: order #924's photo + PDF went out as one album, which Telegram
