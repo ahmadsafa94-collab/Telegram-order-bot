@@ -255,25 +255,25 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
 @media (prefers-reduced-motion:reduce){.ad-toolkit .tk-logo{animation:none}}
 @media (max-width:370px){.ad-toolkit .ad-overlay{padding-right:100px}.ad-toolkit .tk-logo{width:74px;height:74px;right:12px;border-radius:20px}
   .ad-toolkit .tk-spark.s1{right:80px}}
-/* iMD New Year Discount (owner, 31 Dec 2026): a night sky with fireworks and a gold 2027 */
-.ad-slide.ad-promo.ad-newyear{background:radial-gradient(70% 110% at 88% 20%,rgba(250,204,21,.28) 0%,rgba(250,204,21,0) 60%),
-  linear-gradient(135deg,#0b1030 0%,#1b1464 55%,#4a1259 100%)!important}
+/* iMD New Year Discount (owner, 31 Dec 2026): the shop's emerald green and gold, fireworks and a gold 2027 */
+.ad-slide.ad-promo.ad-newyear{background:radial-gradient(70% 120% at 90% 15%,rgba(232,196,106,.42) 0%,rgba(232,196,106,0) 62%),
+  linear-gradient(135deg,#0b5840 0%,#0f7a59 48%,#0a4a38 100%)!important;box-shadow:inset 0 0 0 1.5px rgba(232,196,106,.6)}
 .ad-newyear .ad-overlay{padding:10px 14px!important}
-.ad-newyear .ad-kicker{background:linear-gradient(90deg,#fde68a,#fbbf24);color:#3b2300;font-size:11px;text-transform:none;letter-spacing:.1px;margin-bottom:4px}
+.ad-newyear .ad-kicker{background:linear-gradient(90deg,#f7e3a6,#e8c46a);color:#12382b;font-size:11px;text-transform:none;letter-spacing:.1px;margin-bottom:4px}
 .ad-newyear .ad-title{font-size:16px;font-weight:800;text-shadow:0 2px 10px rgba(0,0,0,.45)}
 .ny-prices{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .ny-prices span{background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.25);border-radius:9px;padding:3px 8px;color:#fff;font-size:11px;white-space:nowrap}
-.ny-prices em{font-style:normal;font-weight:600}.ny-prices s{opacity:.7}.ny-prices b{font-size:15px;font-weight:800;color:#fde047}
+.ny-prices em{font-style:normal;font-weight:600}.ny-prices s{opacity:.7}.ny-prices b{font-size:15px;font-weight:800;color:#ffe08a}
 .ny-foot{display:flex;align-items:center;gap:9px;margin-top:7px}
-.ad-newyear .ad-cta{margin-top:0;align-self:center;flex:none;background:#fde047!important;color:#1b1464!important}
+.ad-newyear .ad-cta{margin-top:0;align-self:center;flex:none;background:linear-gradient(90deg,#f7e3a6,#e8c46a)!important;color:#0b3d31!important}
 .ad-newyear .ad-desc{margin-top:0;font-size:11px;font-weight:600;color:#fff}
 .ny-year{position:absolute;right:12px;top:14px;font-size:34px;font-weight:900;letter-spacing:-1px;line-height:1;color:transparent;
-  background:linear-gradient(180deg,#fff3c4,#fbbf24 60%,#d97706);-webkit-background-clip:text;background-clip:text;pointer-events:none}
+  background:linear-gradient(180deg,#fff6d8,#efcf7c 55%,#cf9f3c);-webkit-background-clip:text;background-clip:text;pointer-events:none}
 .ny-sky i{position:absolute;width:54px;height:54px;border-radius:50%;pointer-events:none;opacity:.8;animation:nyPop 3s ease-out infinite;
-  background:repeating-conic-gradient(from 0deg,#fde047 0 3deg,transparent 3deg 30deg);-webkit-mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%);mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%)}
+  background:repeating-conic-gradient(from 0deg,#f3d27a 0 3deg,transparent 3deg 30deg);-webkit-mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%);mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%)}
 .ny-sky i:nth-child(1){right:92px;top:2px}
-.ny-sky i:nth-child(2){right:14px;bottom:8px;width:70px;height:70px;filter:hue-rotate(280deg);animation-delay:1s}
-.ny-sky i:nth-child(3){right:44%;top:-14px;width:44px;height:44px;filter:hue-rotate(130deg);animation-delay:2s}
+.ny-sky i:nth-child(2){right:14px;bottom:8px;width:70px;height:70px;filter:brightness(1.6) saturate(.35);animation-delay:1s}
+.ny-sky i:nth-child(3){right:44%;top:-14px;width:44px;height:44px;filter:hue-rotate(75deg) saturate(.8);animation-delay:2s}
 @keyframes nyPop{0%{transform:scale(.2);opacity:0}35%{opacity:.9}100%{transform:scale(1.15);opacity:0}}
 @media (prefers-reduced-motion:reduce){.ny-sky i{animation:none;opacity:.5}}
 @media (max-width:370px){.ny-year{font-size:26px}.ad-newyear .ad-title{font-size:14.5px}}
@@ -1820,11 +1820,11 @@ const REMOVED_IDS = new Set((SUBS_DATA && SUBS_DATA.rm) || []);
 // coworkers. Its prices replace the regular ones (the old price is kept as `was`, shown crossed out with the red
 // note), its hidden items are left out, and it stops at its end time even on a link built earlier. The server
 // prices every order itself, so a page left open past the end is still charged the right amount.
-// A link without `pm` (the persistent menu/keyboard buttons, older "Open Shop" links, the admin's own editing link)
-// asks the bot for the current promo before the catalog is built, so it shows exactly what a fresh link shows
-// (25 Nov 2026). The admin sees the promo too; the ✏️ editor still works on the regular price (openCwPriceEdit).
+// Every customer link asks the bot for the current promo before the catalog is built, so an old "Open Shop" button (without
+// `pm`, or still carrying an earlier promo's: Black Friday's, review 31 Dec 2026) shows exactly what a fresh link shows.
+// If that fails, the link's own `pm` counts, unless it is from before 31 Dec 2026 (no `u`). The admin sees the promo too; the ✏️ editor still works on the regular price (openCwPriceEdit).
 let PROMO_FETCHED;   // /api/promo's answer at load (undefined when not asked or it failed)
-if (!IS_COWORKER && (ADMIN_EDIT || !(SUBS_DATA && SUBS_DATA.pm))) {
+if (!IS_COWORKER) {
   try {
     const x = new XMLHttpRequest();
     x.open('GET', (API_BASE || BOT_API_DEFAULT) + '/api/promo', false);
@@ -1832,7 +1832,7 @@ if (!IS_COWORKER && (ADMIN_EDIT || !(SUBS_DATA && SUBS_DATA.pm))) {
     if (x.status === 200) { const d = JSON.parse(x.responseText); if (d && 'promo' in d) PROMO_FETCHED = d.promo || null; }
   } catch(e) { /* keep what the link carried */ }
 }
-const PROMO_SRC = PROMO_FETCHED !== undefined ? PROMO_FETCHED : (SUBS_DATA && SUBS_DATA.pm);
+const PROMO_SRC = PROMO_FETCHED !== undefined ? PROMO_FETCHED : (SUBS_DATA && SUBS_DATA.pm && SUBS_DATA.pm.u ? SUBS_DATA.pm : null);
 const PROMO_DATA = (!IS_COWORKER && PROMO_SRC && Date.now() < Date.parse(PROMO_SRC.e)) ? PROMO_SRC : null;
 const PROMO_PRICES = (PROMO_DATA && PROMO_DATA.p) || {};
 const PROMO_HIDDEN = new Set((PROMO_DATA && PROMO_DATA.h) || []);
@@ -6302,15 +6302,15 @@ const ADS = [
     goToCategory: 'imd',
     goToItem: 'imd_1y'
   }] : []),
-  // December gift (owner, 17 Dec 2026): 15 days of Medical Toolkit Basic with iMD 1 Year, Boardvitals, ACP MKSAP or
-  // Amboss ordered until the end of 31 December (UTC+3; the bot's TOOLKIT_GIFT_OFFER_ENDS). The first slide, in the
+  // New Year gift (owner, 17 Dec 2026 as the December gift; kept on until 5 January: 31 Dec 2026): 15 days of Medical Toolkit Basic with iMD 1 Year, Boardvitals, ACP MKSAP or
+  // Amboss ordered until the end of 5 January 2027 (UTC+3; the bot's TOOLKIT_GIFT_OFFER_ENDS). The first slide, in the
   // Toolkit's look; gone by itself at its end. Not for coworkers (customer offers only). Tapping opens iMD.
-  ...(!IS_COWORKER && Date.now() < Date.parse('2026-12-31T21:00:00Z') ? [{
+  ...(!IS_COWORKER && Date.now() < Date.parse('2027-01-05T21:00:00Z') ? [{
     promo: true,
     toolkit: true,
-    kicker: '🎁 December gift',
+    kicker: '🎁 New Year gift',
     title: '15 days of Medical Toolkit free',
-    desc: 'With iMD 1 Year, Boardvitals, ACP MKSAP or Amboss · until 31 December',
+    desc: 'With iMD 1 Year, Boardvitals, ACP MKSAP or Amboss · until 5 January',
     chips: [],
     price: '<b>Free</b> with your order',
     cta: 'Order now ›',

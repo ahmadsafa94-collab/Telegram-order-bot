@@ -396,7 +396,7 @@ PROMO_DEFINITION = {
     "label": "New Year Discount",
     "until": "the end of 4 January 2027",   # customer-facing; never Iran or a time zone
     "prices": {"imd_1y": 60.0, "imd_6m": 40.0},
-    "hide": [],   # iMD 2 Years stays on sale at its regular price
+    "hide": ["imd_2y"],   # owner, 31 Dec 2026: no 2 Years while the discount runs
     "chat_note": "New Year Discount: 20% off",
 }
 PROMO = None if os.environ.get("SHOP_PROMO_OFF") else PROMO_DEFINITION
@@ -10586,6 +10586,11 @@ def checkout_view(order_id: int):
     _, user_id, username, items_json, total, status, created_at = order
     items = json.loads(items_json)
     lines = [f"{qty}x {MENU[i][0]} — {CURRENCY}{_coworker_unit_price(i, user_id) * qty:.2f}" for i, qty in items.items()]
+    if len(items) == 1 and next(iter(items)) in ((PROMO or {}).get("prices") or {}) and total in (
+            round(MENU[next(iter(items))][1] * sum(items.values()), 2),
+            round(PROMO["prices"][next(iter(items))] * sum(items.values()), 2)):
+        # made before an offer began or during one that has ended: its own price, not today's (review, 31 Dec 2026)
+        lines = [f"{qty}x {MENU[i][0]} — {CURRENCY}{total:.2f}" for i, qty in items.items()]
     text = (
         f"*Order #{order_id} created*\n"
         f"Your Telegram ID: `{user_id}`\n\n"
@@ -22124,7 +22129,10 @@ _WEB_BOOT_CSS = (
 def _web_page_boot(page_id: str) -> str:
     """window.__WEB_PAGE__ of a product's own page: web_theme.js wtProductOpen() opens that product."""
     own = _WEB_PRODUCT_PAGES[page_id]
-    data = json.dumps({"id": page_id, "path": own["path"], "about": own["about"], "title": own["title"],
+    about = own["about"]
+    if page_id == "imd" and "imd_2y" in promo_hidden_items():   # not offered while the promo runs, so not mentioned
+        about = [t.replace("6 months, 1 year or 2 years", "6 months or 1 year") for t in about]
+    data = json.dumps({"id": page_id, "path": own["path"], "about": about, "title": own["title"],
                        "home_title": _WEB_TITLE}, ensure_ascii=False)
     return "window.__WEB_PAGE__=" + data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026") + ";"
 
@@ -22202,7 +22210,7 @@ def _web_page_html() -> str:
     chat_files = [os.path.join(_WEB_DIR, n) for n in _WEB_PAGE_EXTRAS]   # 🌐 web chat widget, login providers
     mtime = (os.path.getmtime(path), *(os.path.getmtime(f) for f in chat_files if os.path.exists(f)))
     config = json.dumps(_web_config(), ensure_ascii=False, sort_keys=True)
-    key = (mtime, config, _web_site_url())
+    key = (mtime, config, _web_site_url(), tuple(sorted(promo_hidden_items())))   # a promo starting or ending: built again
     if _WEB_PAGE_CACHE.get("key") != key:
         page = _page_build("site", config)
         body = page.encode()
@@ -23329,8 +23337,9 @@ async def _reuse_unpaid_order(application, user_id: int, existing, order_items: 
             conn = sqlite3.connect(DB_PATH)
             row = conn.execute("SELECT total FROM orders WHERE id = ?", (order_id,)).fetchone()
             if row and abs(float(row[0] or 0) - total) > 0.004:
-                conn.execute("UPDATE orders SET total = ? WHERE id = ? AND status IN ('awaiting_payment', 'awaiting_receipt')",
-                             (total, order_id))
+                # with the promo's mark, so a price lowered during an offer is kept after it too (review, 31 Dec 2026)
+                conn.execute("UPDATE orders SET total = ?, promo_ends = ? WHERE id = ? AND status IN ('awaiting_payment', 'awaiting_receipt')",
+                             (total, _promo_mark(order_items), order_id))
                 conn.commit()
                 logger.info("create_order: unpaid order #%s total %s -> %s (repriced)", order_id, row[0], total)
             conn.close()
@@ -33289,12 +33298,12 @@ def _toolkit_buyer_id(order_id: int):
 # tries. Nothing here can delay or fail the delivery. A Telegram customer is sent by their id; a website customer by
 # their account's email; an order by the admin has no customer and is skipped (logged).
 TOOLKIT_GIFT_ITEMS = {"imd_1y", "imd_2y"}   # iMD 2 Years too (owner, 17 Dec 2026)
-# December offer (owner, 17 Dec 2026): Boardvitals, ACP MKSAP and Amboss get the same 15 days, for orders placed from
-# 17 Dec until the end of 31 December (the owner's time, UTC+3; stored in UTC like orders.created_at). Delivered
+# December offer (owner, 17 Dec 2026; kept on until the end of 5 January: owner, 31 Dec 2026): Boardvitals, ACP MKSAP and Amboss get the same 15 days, for orders placed from
+# 17 Dec until the end of 5 January 2027 (the owner's time, UTC+3; stored in UTC like orders.created_at). Delivered
 # later, an order placed in the window still gets it. The Mini App/website banner shows it until the same end.
 TOOLKIT_GIFT_OFFER_ITEMS = {"boardvitals", "mksap_20", "amboss_premium_1y", "amboss_library"}
 TOOLKIT_GIFT_OFFER_START = "2026-12-16T21:00:00"
-TOOLKIT_GIFT_OFFER_ENDS = "2026-12-31T21:00:00"
+TOOLKIT_GIFT_OFFER_ENDS = "2027-01-05T21:00:00"
 TOOLKIT_GIFT_DAYS = 15
 TOOLKIT_GIFT_EVERY = 120
 TOOLKIT_GIFT_ALERT_AFTER = 30
