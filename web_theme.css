@@ -886,3 +886,24 @@ html.web .wt-about{margin:32px 2px 8px;max-width:720px}
 html.web .wt-about h2{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px;color:var(--d-ink)}
 html.web .wt-about p{margin:0 0 12px;line-height:1.6;color:var(--d-mid)}
 html.web .wt-about a{color:var(--d-em);font-weight:600}
+/* iMD New Year Discount banner (owner, 31 Dec 2026): bigger on the website, above all on a computer */
+html.web .ad-newyear .ad-overlay{max-width:none!important}
+html.web .ad-newyear .ad-kicker{font-size:13px;padding:4px 11px}
+html.web .ad-newyear .ad-title{font-size:19px!important}
+html.web .ad-newyear .ny-prices span{font-size:12.5px}html.web .ad-newyear .ny-prices b{font-size:17px}
+html.web .ad-newyear .ad-desc{font-size:12px!important;color:#fff!important}
+@media (min-width:900px){
+  html.web .ad-newyear .ad-overlay{padding:28px 40px!important}
+  html.web .ad-newyear .ad-kicker{font-size:17px;padding:6px 16px;margin-bottom:10px}
+  html.web .ad-newyear .ad-title{font-size:34px!important;letter-spacing:-.02em}
+  html.web .ad-newyear .ny-prices{gap:12px;margin-top:12px}
+  html.web .ad-newyear .ny-prices span{font-size:18px;padding:6px 16px;border-radius:14px}html.web .ad-newyear .ny-prices b{font-size:28px}
+  html.web .ad-newyear .ny-foot{gap:16px;margin-top:16px}
+  html.web .ad-newyear .ad-cta{font-size:16px;padding:10px 22px}
+  html.web .ad-newyear .ad-desc{font-size:17px!important}
+  html.web .ad-newyear .ny-year{font-size:150px;letter-spacing:-6px;right:52px;top:50%;transform:translateY(-50%)}
+  html.web .ad-newyear .ny-sky i{width:120px;height:120px}
+  html.web .ad-newyear .ny-sky i:nth-child(1){right:400px;top:6px}
+  html.web .ad-newyear .ny-sky i:nth-child(2){right:20px;bottom:-18px;width:150px;height:150px}
+  html.web .ad-newyear .ny-sky i:nth-child(3){right:230px;top:-34px;width:104px;height:104px}
+}

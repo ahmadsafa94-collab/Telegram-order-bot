@@ -376,30 +376,28 @@ BASE_PRICES = {item_id: price for item_id, (_, price) in MENU.items()}
 # duration_label_or_None, removed_bool)}
 ITEM_OVERRIDES = {}
 
-# ── Time-limited promotion (B3, owner 25 Nov 2026) ─────────────────────────
-# iMD Black Friday: 20% off for customers until Friday 27 Nov 2026 24:00 Iran time (UTC+3:30) = 20:30 UTC.
+# ── Time-limited promotion (B1; first used for iMD Black Friday, 25–27 Nov 2026) ────────────────────────────────
+# iMD New Year Discount (owner, 31 Dec 2026): 1 Year $60 (was $75) and 6 Months $40 (was $50) for customers until the
+# end of 4 January 2027: 24:00 Iran time (UTC+3:30) = 20:30 UTC, like Black Friday's end; customers never see Iran.
 # While active, customers (never coworkers: their prices stay as they were) pay `prices` for those items, see
-# the old price crossed out with `label` under it in the Mini App, and the `hide` items are not offered (the
-# admin can still sell them). Everything is worked out on each request, so at `ends_utc` it all goes back by
-# itself: no deploy or restart needed. To run another promo, change this dict (or set it to None).
+# the old price crossed out with `label` under the new one in the Mini App and on the website, and the `hide` items are
+# not offered (the admin can still sell them). Everything is worked out on each request, so at `ends_utc` it all goes
+# back by itself: no deploy or restart needed. To run another promo, change this dict (or set it to None).
 # SHOP_PROMO_OFF=1 switches it off (the test suite sets it so the regular prices are tested; imd_promo_test
 # tests the promo itself with PROMO_DEFINITION).
 PROMO_DEFINITION = {
-    # Owner, 27 Nov 2026 (evening): "Black Friday for iMD has ended": the regular prices are back and iMD 2 Years is
-    # offered again from this moment.
-    "ends_utc": "2026-11-27T20:00:00Z",
-    # when it went live: unpaid orders made since then, before orders kept their promo's end (promo_ends, 26 Nov
-    # 2026), get it at startup (db_mark_promo_orders), so they expire with the promo like the newer ones
-    "starts_utc": "2026-11-25T07:20:00Z",
-    # Owner, 27 Nov 2026, when ending it: unpaid orders made at the promo price may still be paid at that price,
-    # approved and delivered. So they are NOT cancelled (False), and their promo total is kept: the support chatbot
-    # quotes it and doesn't reprice them (_open_promo_order_total).
+    "ends_utc": "2027-01-04T20:30:00Z",
+    # No starts_utc: it starts when this goes live, and every order made since then keeps its promo's end by itself
+    # (promo_ends; _promo_mark), so nothing has to be marked at startup (db_mark_promo_orders).
+    # Unpaid orders made at the promo price may still be paid at that price after the end (owner, 27 Nov 2026), so they
+    # are NOT cancelled (False), and their promo total is kept: the support chatbot quotes it and doesn't reprice them
+    # (_open_promo_order_total).
     "expire_unpaid": False,
-    "label": "Black Friday discount · limited time",
-    "until": "the offer ends (limited time)",   # customer-facing: no date while it runs until the owner ends it; never Iran
+    "label": "New Year Discount",
+    "until": "the end of 4 January 2027",   # customer-facing; never Iran or a time zone
     "prices": {"imd_1y": 60.0, "imd_6m": 40.0},
-    "hide": ["imd_2y"],
-    "chat_note": "Black Friday: 20% off",
+    "hide": [],   # iMD 2 Years stays on sale at its regular price
+    "chat_note": "New Year Discount: 20% off",
 }
 PROMO = None if os.environ.get("SHOP_PROMO_OFF") else PROMO_DEFINITION
 
@@ -442,7 +440,7 @@ def promo_mini_app_data() -> dict:
     if not promo:
         return {}
     return {"pm": {"e": promo["ends_utc"], "p": promo.get("prices", {}), "h": promo.get("hide", []),
-                   "l": promo.get("label", "")}}
+                   "l": promo.get("label", ""), "u": promo.get("until", "")}}
 
 # Navigation-only tree for the two multi-level products (Uptodate, Amboss).
 # Prices/names for the actual leaves live in MENU (single source of truth);
@@ -24580,7 +24578,7 @@ def _shop_data_for(user_id: int) -> dict:
 
 
 async def http_promo(request):
-    """GET /api/promo (public, no per-user data): the running promo as the Mini App's `pm` ({e, p, h, l}) or
+    """GET /api/promo (public, no per-user data): the running promo as the Mini App's `pm` ({e, p, h, l, u}) or
     null, so a page opened from an older link uses the current one. Coworkers ignore it (the page checks)."""
     from aiohttp import web
     return web.json_response({"promo": promo_mini_app_data().get("pm")}, headers=_imd_search_cors_headers())

@@ -255,6 +255,28 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
 @media (prefers-reduced-motion:reduce){.ad-toolkit .tk-logo{animation:none}}
 @media (max-width:370px){.ad-toolkit .ad-overlay{padding-right:100px}.ad-toolkit .tk-logo{width:74px;height:74px;right:12px;border-radius:20px}
   .ad-toolkit .tk-spark.s1{right:80px}}
+/* iMD New Year Discount (owner, 31 Dec 2026): a night sky with fireworks and a gold 2027 */
+.ad-slide.ad-promo.ad-newyear{background:radial-gradient(70% 110% at 88% 20%,rgba(250,204,21,.28) 0%,rgba(250,204,21,0) 60%),
+  linear-gradient(135deg,#0b1030 0%,#1b1464 55%,#4a1259 100%)!important}
+.ad-newyear .ad-overlay{padding:10px 14px!important}
+.ad-newyear .ad-kicker{background:linear-gradient(90deg,#fde68a,#fbbf24);color:#3b2300;font-size:11px;text-transform:none;letter-spacing:.1px;margin-bottom:4px}
+.ad-newyear .ad-title{font-size:16px;font-weight:800;text-shadow:0 2px 10px rgba(0,0,0,.45)}
+.ny-prices{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ny-prices span{background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.25);border-radius:9px;padding:3px 8px;color:#fff;font-size:11px;white-space:nowrap}
+.ny-prices em{font-style:normal;font-weight:600}.ny-prices s{opacity:.7}.ny-prices b{font-size:15px;font-weight:800;color:#fde047}
+.ny-foot{display:flex;align-items:center;gap:9px;margin-top:7px}
+.ad-newyear .ad-cta{margin-top:0;align-self:center;flex:none;background:#fde047!important;color:#1b1464!important}
+.ad-newyear .ad-desc{margin-top:0;font-size:11px;font-weight:600;color:#fff}
+.ny-year{position:absolute;right:12px;top:14px;font-size:34px;font-weight:900;letter-spacing:-1px;line-height:1;color:transparent;
+  background:linear-gradient(180deg,#fff3c4,#fbbf24 60%,#d97706);-webkit-background-clip:text;background-clip:text;pointer-events:none}
+.ny-sky i{position:absolute;width:54px;height:54px;border-radius:50%;pointer-events:none;opacity:.8;animation:nyPop 3s ease-out infinite;
+  background:repeating-conic-gradient(from 0deg,#fde047 0 3deg,transparent 3deg 30deg);-webkit-mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%);mask:radial-gradient(circle,transparent 22%,#000 24% 68%,transparent 70%)}
+.ny-sky i:nth-child(1){right:92px;top:2px}
+.ny-sky i:nth-child(2){right:14px;bottom:8px;width:70px;height:70px;filter:hue-rotate(280deg);animation-delay:1s}
+.ny-sky i:nth-child(3){right:44%;top:-14px;width:44px;height:44px;filter:hue-rotate(130deg);animation-delay:2s}
+@keyframes nyPop{0%{transform:scale(.2);opacity:0}35%{opacity:.9}100%{transform:scale(1.15);opacity:0}}
+@media (prefers-reduced-motion:reduce){.ny-sky i{animation:none;opacity:.5}}
+@media (max-width:370px){.ny-year{font-size:26px}.ad-newyear .ad-title{font-size:14.5px}}
 .ad-dots{display:flex;justify-content:center;gap:5px;margin-top:7px}
 .ad-dot{width:5.5px;height:5.5px;border-radius:50%;background:rgba(var(--fg-rgb),.22);transition:background .15s}
 .ad-dot.active{background:var(--teal2)}
@@ -295,6 +317,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
 .rs{font-size:11px;color:var(--hint);margin-top:1px;overflow-wrap:anywhere}
 .rp{font-size:14px;font-weight:700;color:var(--teal2);flex-shrink:0}
 .rp .was{text-decoration:line-through;color:var(--hint);font-weight:400;font-size:11px;margin-right:3px}
+html{--sale:#ff5c5c}html.web,html[data-theme="light"]{--sale:#dc2626}
+/* A promo's price (owner, 31 Dec 2026): the old one crossed out, the new one in red under it, then the offer's name, small */
+.promo-rp{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.2;text-align:right;vertical-align:middle}
+.promo-rp .was{margin-right:0!important}.promo-rp .now{color:var(--sale);font-weight:800}
+.promo-lbl{font-size:9.5px;font-weight:600;color:var(--sale);line-height:1.2;margin-top:1px;white-space:nowrap}
 .promo-note{font-size:11px;font-weight:600;color:var(--red);margin-top:2px}
 .dur-btn{flex-shrink:0;margin-left:8px;background:transparent;border:1.5px solid var(--teal2);color:var(--teal2);
   border-radius:20px;padding:7px 11px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
@@ -1789,7 +1816,7 @@ CATALOG.push({
 // OOS_IDS; the server re-prices everything at checkout regardless.
 const PRICE_OVERRIDES = (SUBS_DATA && SUBS_DATA.po) || {};
 const REMOVED_IDS = new Set((SUBS_DATA && SUBS_DATA.rm) || []);
-// A running promo from the bot (PROMO in bot.py, B3: iMD Black Friday, 25 Nov 2026): customers only, never
+// A running promo from the bot (PROMO in bot.py, B1: iMD New Year Discount, 31 Dec 2026): customers only, never
 // coworkers. Its prices replace the regular ones (the old price is kept as `was`, shown crossed out with the red
 // note), its hidden items are left out, and it stops at its end time even on a link built earlier. The server
 // prices every order itself, so a page left open past the end is still charged the right amount.
@@ -2197,7 +2224,7 @@ function syncPromoToCart(){
     if(np!==cart[id].price){ if(np>cart[id].price) ended=true; cart[id].price=np; }
   });
   if(ended||removed.length){ try{ syncBasket(); }catch(e){} }
-  return (ended?'The Black Friday price has ended, so regular prices apply. ':'')
+  return (ended?'The discount has ended, so regular prices apply. ':'')
     +(removed.length?removed.join(', ')+" isn't available right now and was taken out of your basket.":'');
 }
 async function fetchPromo(){
@@ -5115,7 +5142,7 @@ document.addEventListener('click',e=>{ if(!e.target.closest('.dur-anchor')) clos
 function rowPriceHtml(id, basePrice, compact){
   const was = hasCoworkerDiscount(id) ? null : promoWas(id);
   const price = was != null
-    ? `<span class="was">$${was}</span>$${basePrice}`
+    ? `<span class="promo-rp"><s class="was">$${was}</s><span class="now">$${basePrice}</span>${PROMO_DATA&&PROMO_DATA.l?`<span class="promo-lbl">${escHtml(PROMO_DATA.l)}</span>`:''}</span>`
     : compact
     ? `$${hasCoworkerDiscount(id)?coworkerPrice(basePrice,id):basePrice}`
     : hasCoworkerDiscount(id)
@@ -5133,7 +5160,7 @@ function makeRow(itm,solo){
     + ((PREVIEW_CW||ADMIN_EDIT) ? `<button class="cw-edit" title="Edit this price" onclick="event.stopPropagation();openCwPriceEdit('${itm.id}')">✏️</button>` : '')
     : rowPriceHtml(itm.id, itm.price);
   d.innerHTML=`${solo?(brandLogo(itm.id)?`<div class="br-wrap">${brandLogo(itm.id)}</div>`:`<div style="font-size:21px">${escHtml(String(itm.e||'📦'))}</div>`):''}
-    <div class="ri"><div class="rn">${escHtml(String(itm.name))}</div><div class="rs">${escHtml(String(itm.sub||''))}</div>${promoWas(itm.id)!=null&&PROMO_DATA&&PROMO_DATA.l?`<div class="promo-note">${escHtml(PROMO_DATA.l)}</div>`:''}</div>
+    <div class="ri"><div class="rn">${escHtml(String(itm.name))}</div><div class="rs">${escHtml(String(itm.sub||''))}</div></div>
     <div class="rp">${priceHtml}</div>
     <button class="add-btn${oos?' oos':(cart[itm.id]?' in':'')}" id="ab-${itm.id}" ${oos?'disabled':''} onclick="${oos?`event.stopPropagation();showToast('${unpriced?'Price not yet set':'Out of stock'}')`:`addItem('${itm.id}')`}">${oos?'✕':(cart[itm.id]?'✓':'+')}</button>${oos?'':`<span class="qty-step"><button class="qs-btn minus" type="button" aria-label="One less" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),-1)">−</button><span class="qs-n">${cart[itm.id]?cart[itm.id].qty:1}</span><button class="qs-btn" type="button" aria-label="One more" onclick="event.stopPropagation();stepQty(this.parentElement.previousElementSibling.id.slice(3),1)">+</button></span>`}`;
   return d;
@@ -6263,6 +6290,18 @@ if (!WEB_MODE && !PREVIEW && !PREVIEW_CW && !ADMIN_EDIT && API_BASE && AUTH_UID 
 // Earlier ads (kept in LOGOS to bring back): @Medicaltoolkit_bot (LOGOS.adMedicToolkit, link
 // https://t.me/Medicaltoolkit_bot) and UWorld Qbanks in iMD (LOGOS.uworld, goToCategory 'imd').
 const ADS = [
+  // iMD New Year Discount (B1, owner 31 Dec 2026): the FIRST slide, only while the bot's promo runs (PROMO_DATA: from the
+  // server's promo data, never for coworkers), gone by itself at its end time; tapping opens iMD 1 Year.
+  ...(!IS_COWORKER && PROMO_DATA && promoWas('imd_1y') != null ? [{
+    promo: true, newyear: true,
+    kicker: '🎆 Happy New Year 2027',
+    title: 'iMD VIP ' + String(PROMO_DATA.l || 'discount'),
+    prices: [['1 Year','imd_1y'],['6 Months','imd_6m']].filter(x => promoWas(x[1]) != null).map(x => [x[0], promoWas(x[1]), PROMO_PRICES[x[1]]]),
+    desc: PROMO_DATA.u ? 'Valid until ' + PROMO_DATA.u : '',
+    cta: 'Get iMD ›',
+    goToCategory: 'imd',
+    goToItem: 'imd_1y'
+  }] : []),
   // December gift (owner, 17 Dec 2026): 15 days of Medical Toolkit Basic with iMD 1 Year, Boardvitals, ACP MKSAP or
   // Amboss ordered until the end of 31 December (UTC+3; the bot's TOOLKIT_GIFT_OFFER_ENDS). The first slide, in the
   // Toolkit's look; gone by itself at its end. Not for coworkers (customer offers only). Tapping opens iMD.
@@ -6275,19 +6314,6 @@ const ADS = [
     chips: [],
     price: '<b>Free</b> with your order',
     cta: 'Order now ›',
-    goToCategory: 'imd',
-    goToItem: 'imd_1y'
-  }] : []),
-  // iMD Black Friday (B3, owner 25 Nov 2026) — the FIRST slide (owner, 25 Nov 2026): only while the bot's promo runs (PROMO_DATA: from the server's
-  // promo data, never for coworkers (!IS_COWORKER), gone by itself at its end time); tapping opens iMD 1 Year.
-  ...(!IS_COWORKER && PROMO_DATA && PROMO_PRICES.imd_1y != null ? [{
-    promo: true, dark: true,
-    kicker: '🖤 Black Friday · iMD 20% off',
-    title: '1 Year $' + PROMO_PRICES.imd_1y + (promoWas('imd_1y') != null ? ' (was $' + promoWas('imd_1y') + ')' : '')
-      + (PROMO_PRICES.imd_6m != null ? ' · 6 Months $' + PROMO_PRICES.imd_6m + (promoWas('imd_6m') != null ? ' (was $' + promoWas('imd_6m') + ')' : '') : ''),
-    desc: 'iMD VIP · limited time',
-    cta: 'See iMD',
-    art: ['🎓','🏷️','%'],
     goToCategory: 'imd',
     goToItem: 'imd_1y'
   }] : []),
@@ -6397,6 +6423,12 @@ function buildAdBanner(){
         + '<span class="tk-spark s1" aria-hidden="true">✨</span><span class="tk-spark s3" aria-hidden="true">✦</span>'
         + '<img class="tk-logo" src="' + LOGOS.toolkit + '" alt="Medical Toolkit">'
         + '<span class="tk-spark s2" aria-hidden="true">🩺</span>';
+    } else if (ad.newyear) {
+      slide.classList.add('ad-promo', 'ad-newyear');
+      slide.innerHTML = '<span class="ny-sky" aria-hidden="true"><i></i><i></i><i></i></span><div class="ad-overlay"><span class="ad-kicker">' + escHtml(ad.kicker) + '</span>'
+        + '<div class="ad-title">' + escHtml(ad.title) + '</div><div class="ny-prices">' + ad.prices.map(p => '<span><em>' + escHtml(p[0]) + '</em> <s>$' + Number(p[1]) + '</s> <b>$' + Number(p[2]) + '</b></span>').join('') + '</div>'
+        + '<div class="ny-foot"><span class="ad-cta">' + escHtml(ad.cta) + '</span><span class="ad-desc">' + escHtml(ad.desc) + '</span></div></div>'
+        + '<span class="ny-year" aria-hidden="true">2027</span>';
     } else if (ad.promo) {
       slide.classList.add('ad-promo');
       if (ad.dark) slide.classList.add('ad-dark');
