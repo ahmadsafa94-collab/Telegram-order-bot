@@ -149,7 +149,8 @@ CATALOG_API_KEY = os.environ.get("CATALOG_API_KEY", "")
 # Read at each request (os.environ), never logged.
 _API_CALLER_PATHS = {
     "CHATBOT_API_KEY": frozenset((
-        "/api/assist_events", "/api/assist_reply", "/api/create_order", "/api/customer_chat", "/api/customer_orders",
+        "/api/assist_events", "/api/assist_file", "/api/assist_reply", "/api/create_order", "/api/customer_chat",
+        "/api/customer_orders",
         "/api/edit_order_details", "/api/imd_resources", "/api/order_logins", "/api/order_progress", "/api/orders",
         "/api/payment_details", "/api/public_catalog", "/api/register_account", "/api/imd2y_username", "/api/renewal_request",
         "/api/renewal_updates", "/api/sales_export", "/api/submit_receipt", "/api/webchat/pending",
@@ -4327,6 +4328,9 @@ def queue_receipt_request(context: ContextTypes.DEFAULT_TYPE, order_id: int):
         pending.remove(order_id)
     pending.insert(0, order_id)
     context.user_data["awaiting_receipt_for_order"] = order_id
+    # An ↩️ Reply tapped earlier and never written: the next photo is this receipt, not that reply (2 Jan 2027).
+    context.user_data.pop("awaiting_customer_reply_for_order", None)
+    context.user_data.pop("customer_reply_album", None)
 
 
 def db_add_fulfilment_items(order_id: int, user_id: int, items: dict, links=None):
@@ -11822,6 +11826,8 @@ async def photo_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if await ticket_screenshot_reply(update, context):
         return
+    if await customer_reply_media(update, context):
+        return
     await receipt_photo(update, context)
 
 
@@ -11841,8 +11847,15 @@ async def receipt_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
     needed."""
     if await broadcast_media_received(update, context):
         return
+    if await customer_reply_media(update, context):
+        return
     doc = update.message.document
     if not doc or doc.mime_type != "application/pdf":
+        if doc and (doc.mime_type or "").startswith("image/") and (
+                context.user_data.get("awaiting_receipt_for_order") or context.user_data.get("collecting_receipts_for_order")):
+            await update.message.reply_text("📸 Please send the receipt as a photo (not as a file), or as a PDF.")
+            return
+        await restore_file_received(update, context)   # a picture file that isn't a reply: as any other file
         return
     await _accumulate_receipt_item(update, context, "pdf", doc.file_id, getattr(doc, "file_unique_id", None))
 
@@ -11995,6 +12008,9 @@ async def payer_name_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await _verify_submitted_receipts(context, order, items, payer_name)
 
 
+_RECEIPT_SUBMISSIONS: dict = {}   # order id -> how many receipts were submitted since the start (a newer one came in?)
+
+
 def _record_receipt_submission(order_id: int, items: list, payer_name: str):
     """Marks the order as awaiting confirmation with the payer's name and a
     representative receipt photo. Shared by payer_name_reply (receipt sent
@@ -12004,6 +12020,7 @@ def _record_receipt_submission(order_id: int, items: list, payer_name: str):
     if not db_update_status(order_id, "awaiting_confirmation") and db_order_payment_confirmed(order_id):
         return False
     db_set_payer_name(order_id, payer_name)
+    _RECEIPT_SUBMISSIONS[order_id] = _RECEIPT_SUBMISSIONS.get(order_id, 0) + 1
 
     # Keep one representative photo for the Payments channel post (which
     # only supports a single image) — the first photo item, if any.
@@ -12025,6 +12042,7 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
     # The same receipt file already sent for another order (every payment method, Jordan/CLIQ included, where no
     # reference is checked): never auto-confirmed; the admin sees it (audit, 26 Nov 2026).
     same_receipt_order = db_record_receipt_files(order_id, items)
+    submission = _RECEIPT_SUBMISSIONS.get(order_id)
 
     conn = sqlite3.connect(DB_PATH)
     pm_row = conn.execute("SELECT payment_method FROM orders WHERE id = ?", (order_id,)).fetchone()
@@ -12035,6 +12053,9 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
     # 🩺 an order of medicaltoolkit.app: checked against the recipients and wallets that site showed
     with pay_site("toolkit" if toolkit_checkout.is_site_order(order_id) else ""):
         verdict = await analyze_receipt_with_ai(context, items, expected_amount, currency_code, payment_method)
+
+    if await _account_screen_not_receipt(context, order, items, payer_name, verdict, submission):
+        return   # an UpToDate/app screen, no payment: the customer was told, nothing to approve
 
     auto_confirmed = False
     if verdict and verdict.get("verdict") == "looks_valid":
@@ -12136,6 +12157,88 @@ async def _verify_submitted_receipts(context: ContextTypes.DEFAULT_TYPE, order, 
     if not auto_confirmed:
         await notify_admin_receipt(context, order, items, payer_name=payer_name, ai_verdict=verdict, payment_method=payment_method,
                                    warning=f"⚠️ Same receipt image as Order #{same_receipt_order}" if same_receipt_order else None)
+
+
+ACCOUNT_SCREEN_TEXT = ("🖼 The picture you sent for order #{order_id} shows a screen of the app or website, not a payment "
+                       "receipt, so it wasn't taken as the payment of this order.\n\n"
+                       "• Did you pay? Please send the payment receipt, showing the amount and the transaction/reference ID.\n"
+                       "• Is your subscription asking to be renewed, or not working? Please write to our support, "
+                       "@uptodate_admin, and we'll help you.")
+
+
+def _account_screen_sent_before(order_id: int) -> bool:
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT receipt_history FROM orders WHERE id = ?", (order_id,)).fetchone()
+    conn.close()
+    try:
+        return any(isinstance(h, dict) and h.get("account_screen") for h in json.loads((row and row[0]) or "[]"))
+    except (ValueError, TypeError):
+        return False
+
+
+async def _account_screen_not_receipt(context, order, items: list, payer_name: str, verdict,
+                                      submission: int = None) -> bool:
+    """A customer sent a screen of their UpToDate (or another app) as an order's receipt (owner, 2 Jan 2027): the order
+    goes back to where it was, the customer is told, and the support chatbot gets the picture to help with the account.
+    False = the usual check goes on and the admin sees the receipt: for anything that might be a payment (an amount, a
+    reference, another verdict), when another receipt of the order was already being checked, on an order that moved
+    meanwhile, and the second time for the same order (so a wrong reading never keeps a real receipt from the admin)."""
+    if not (verdict and verdict.get("account_screen") is True and verdict.get("verdict") in ("looks_off", "unclear")):
+        return False
+    if _extract_numeric_amount(str(verdict.get("total_amount") or "")) or [r for r in (verdict.get("references") or []) if r]:
+        return False
+    order_id, user_id, before = order[0], order[1], order[5]
+    if before not in PAYABLE_ORDER_STATUSES or _account_screen_sent_before(order_id):
+        return False
+    async with order_lock(order_id):
+        if db_order_payment_confirmed(order_id) or (
+                submission is not None and _RECEIPT_SUBMISSIONS.get(order_id) != submission):
+            return False
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute("SELECT receipt_history FROM orders WHERE id = ?", (order_id,)).fetchone()
+        try:
+            history = json.loads((row and row[0]) or "[]")
+            history = history if isinstance(history, list) else []
+        except ValueError:
+            history = []
+        photo = next((i["file_id"] for i in items if i["type"] == "photo"), None)
+        history.append({"asked_at": datetime.utcnow().isoformat(), "photo": photo, "payer_name": payer_name,
+                        "references": None, "comment": None, "account_screen": True})
+        # Only the receipt this check is about: a newer one sent meanwhile keeps its place.
+        cur = conn.execute("UPDATE orders SET status = ?, payer_name = NULL, receipt_photo_file_id = NULL, receipt_history = ? "
+                           "WHERE id = ? AND status = 'awaiting_confirmation' AND payer_name IS ? "
+                           "AND (? IS NULL OR receipt_photo_file_id = ?)",
+                           (before, json.dumps(history), order_id, payer_name, photo, photo))
+        conn.commit()
+        conn.close()
+        if cur.rowcount != 1:
+            return False
+    logger.info("Order #%s: an account screen was sent as its receipt; back to %s, the customer was told", order_id, before)
+    if _is_customer_chat(user_id) and not is_web_user(user_id):
+        _expect_receipt_again(context, user_id, order_id)   # the receipt they send next is this order's, not another's
+        try:
+            for item in items[:5]:
+                db_add_assist_event(user_id, "account_screen", f"[{'photo' if item['type'] == 'photo' else 'file'}]",
+                                    f"the receipt of order #{order_id}",
+                                    (item["type"], item["file_id"], next(iter(item.get("keys") or []), None)),
+                                    used_order_id=order_id)
+        except Exception:
+            logger.exception("assist: couldn't record the account screen of order #%s", order_id)
+    text = ACCOUNT_SCREEN_TEXT.format(order_id=order_id)
+    try:
+        with web_event("receipt_again", order_id):   # 🌐 a website customer: emailed, the order page has the upload
+            await context.bot.send_message(chat_id=user_id, text=text, reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("📸 Send the receipt", callback_data=f"rcpt_send:{order_id}")]]))
+    except Exception:
+        logger.exception("Couldn't tell the customer of order #%s that their picture isn't a receipt", order_id)
+    if ADMIN_CHAT_ID and any(i.get("posted") for i in items):   # a website upload, already here with "The review follows."
+        try:
+            await context.bot.send_message(chat_id=ADMIN_CHAT_ID, disable_notification=True, text=(
+                f"🖼 The picture above for order #{order_id} is a screen of the customer's account, not a payment: nothing to "
+                "approve. The customer was asked for the receipt."))
+        except Exception:
+            logger.exception("Couldn't tell the admin about the account screen of order #%s", order_id)
+    return True
 
 
 async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: list,
@@ -12320,6 +12423,7 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             '"recipient_ok": true or false, '
             '"wallet_ok": true or false, '
             '"crypto_currency": "USDT" or "BTC" or null, '
+            '"account_screen": true or false, '
             '"reason": "<your final conclusion in under 15 words>"}\n\n'
             "IMPORTANT: \"reason\" must be your final conclusion stated directly, in under 15 "
             "words. Do NOT show step-by-step reasoning, do NOT reconsider or second-guess "
@@ -12330,6 +12434,11 @@ async def analyze_receipt_with_ai(context: ContextTypes.DEFAULT_TYPE, items: lis
             "ignored. Likewise, "
             "wallet_ok and crypto_currency only matter for Cryptocurrency payments — set "
             "wallet_ok to false and crypto_currency to null for every other payment method.\n\n"
+            "account_screen is true ONLY if EVERY image/document is clearly a screen of a medical "
+            "subscription's own app or website (e.g. UpToDate, iMD, AMBOSS: a login, renewal, "
+            "re-verification, expired-account or error screen) and shows no payment at all: no "
+            "amount paid, no transfer, no transaction reference. For any payment proof, anything "
+            "else, or if you aren't sure: false.\n\n"
             "Use \"looks_off\" if the total amount is meaningfully off (more than 1 unit of "
             "currency, and not explained by a normal card processing fee — and NOT applicable to "
             "BTC amounts, see above), any image doesn't look like a real payment receipt, the "
@@ -13562,6 +13671,23 @@ def _receipt_again_refusal(order_id: int, status: str, paid: bool) -> str:
     return f"Order #{order_id} is {status}: nothing sent."
 
 
+def _expect_receipt_again(context, user_id: int, order_id: int):
+    """The customer's next photo/PDF goes to this order (the same queue "I've Paid" uses); a half-finished upload for it,
+    and an ↩️ Reply never written, are dropped."""
+    customer = _customer_user_data(context.application, user_id)
+    pending = customer.setdefault("pending_receipt_orders", [])
+    if order_id in pending:
+        pending.remove(order_id)
+    pending.insert(0, order_id)
+    customer["awaiting_receipt_for_order"] = order_id
+    for key in ("collecting_receipts_for_order", "awaiting_payer_name_for_order"):
+        if customer.get(key) == order_id:
+            customer.pop(key, None)
+            customer.pop("pending_receipt_items", None)
+    customer.pop("awaiting_customer_reply_for_order", None)
+    customer.pop("customer_reply_album", None)
+
+
 async def ask_receipt_again_core(context, order_id: int, comment: str = None) -> dict:
     """Sends the order back to awaiting_receipt and asks its customer for the receipt again. Only from
     awaiting_confirmation (a receipt is being checked), in one atomic UPDATE under the order's lock, so a double tap or
@@ -13603,18 +13729,7 @@ async def ask_receipt_again_core(context, order_id: int, comment: str = None) ->
                     "notified": False}
         logger.info("Order #%s: receipt asked again (%s comment)", order_id, "with" if comment else "without")
 
-        # The customer's next photo/PDF goes to this order (the same queue "I've Paid" uses); a half-finished upload
-        # for it is dropped.
-        customer = _customer_user_data(context.application, user_id)
-        pending = customer.setdefault("pending_receipt_orders", [])
-        if order_id in pending:
-            pending.remove(order_id)
-        pending.insert(0, order_id)
-        customer["awaiting_receipt_for_order"] = order_id
-        for key in ("collecting_receipts_for_order", "awaiting_payer_name_for_order"):
-            if customer.get(key) == order_id:
-                customer.pop(key, None)
-                customer.pop("pending_receipt_items", None)
+        _expect_receipt_again(context, user_id, order_id)
 
         text = _receipt_again_text(order_id)
         if comment:
@@ -16071,15 +16186,17 @@ def db_customer_chat(user_id: int, limit: int = 40, before: int = None, with_ids
 ASSIST_EVENT_RETENTION_DAYS = 7
 
 
-def db_add_assist_event(user_id: int, kind: str, body: str, waiting_for: str = None, file: tuple = None):
-    """file: (type "photo"|"pdf", file_id, file_unique_id) of a photo/PDF handed over (17 Dec 2026)."""
+def db_add_assist_event(user_id: int, kind: str, body: str, waiting_for: str = None, file: tuple = None,
+                        used_order_id: int = None):
+    """file: (type "photo"|"pdf", file_id, file_unique_id) of a photo/PDF handed over (17 Dec 2026). used_order_id: it
+    was already sent for that order, so the chatbot can look at it but not submit it as a receipt."""
     body = _mask_secrets((body or "").strip())[:CHAT_LOG_MAX_BODY]
     file_type, file_id, file_unique_id = file or (None, None, None)
     conn = sqlite3.connect(DB_PATH)
     conn.execute(
-        "INSERT INTO assist_events (user_id, kind, body, waiting_for, created_at, file_type, file_id, file_unique_id) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (user_id, kind, body, waiting_for, datetime.utcnow().isoformat(), file_type, file_id, file_unique_id),
+        "INSERT INTO assist_events (user_id, kind, body, waiting_for, created_at, file_type, file_id, file_unique_id, "
+        "used_order_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (user_id, kind, body, waiting_for, datetime.utcnow().isoformat(), file_type, file_id, file_unique_id, used_order_id),
     )
     cutoff = (datetime.utcnow() - timedelta(days=ASSIST_EVENT_RETENTION_DAYS)).isoformat()
     conn.execute("DELETE FROM assist_events WHERE created_at < ?", (cutoff,))
@@ -16111,6 +16228,15 @@ def db_assist_files(event_ids: list, user_id: int) -> dict:
     ).fetchall()
     conn.close()
     return {r[0]: r[1:] for r in rows}
+
+
+def db_assist_file(event_id: int):
+    """(file_type, file_id, created_at) of a handed-over photo/PDF, or None."""
+    conn = sqlite3.connect(DB_PATH)
+    row = conn.execute("SELECT file_type, file_id, created_at FROM assist_events WHERE id = ? AND file_id IS NOT NULL",
+                       (event_id,)).fetchone()
+    conn.close()
+    return row
 
 
 def db_claim_assist_files(event_ids: list, user_id: int, order_id: int) -> bool:
@@ -21343,12 +21469,12 @@ async def _web_receipt_post(request, account: dict, order, order_id: int, files:
                 sent = await bot.send_document(
                     chat_id=ADMIN_CHAT_ID, caption=caption, disable_notification=True,
                     document=InputFile(io.BytesIO(f["data"]), filename=f"receipt_order_{order_id}.pdf"))
-                items.append({"type": "pdf", "file_id": sent.document.file_id,
+                items.append({"type": "pdf", "file_id": sent.document.file_id, "posted": True,
                               "keys": _receipt_keys(f["data"], sent.document)})
             else:
                 sent = await bot.send_photo(chat_id=ADMIN_CHAT_ID, photo=f["data"], caption=caption,
                                             disable_notification=True)
-                items.append({"type": "photo", "file_id": sent.photo[-1].file_id,
+                items.append({"type": "photo", "file_id": sent.photo[-1].file_id, "posted": True,
                               "keys": _receipt_keys(f["data"], sent.photo[-1])})
         except Exception:
             logger.exception("web: couldn't post a receipt of order #%s to the admin chat", order_id)
@@ -22761,6 +22887,34 @@ async def http_assist_events(request):
     ]
     latest = events[-1]["id"] if events else (int(after) if after not in (None, "") else db_latest_assist_event_id())
     return web.json_response({"events": events, "latest_id": latest})
+
+
+ASSIST_FILE_MAX_BYTES = 5 * 1024 * 1024   # what Claude takes
+
+
+async def http_assist_file(request):
+    """The photo/PDF of an /api/assist_events event, so the support chatbot sees what the customer sent here instead of
+    only "[photo]" (owner, 2 Jan 2027: it took an UpToDate renewal screen for a receipt). ?id=<event>. X-Api-Key
+    protected; never cached or logged."""
+    from aiohttp import web
+    if not _reply_bot_authorized(request):
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    raw = request.query.get("id", "")
+    row = db_assist_file(int(raw)) if re.fullmatch(r"[0-9]{1,15}", raw) else None
+    if not row:
+        return web.json_response({"error": "no such file"}, status=404)
+    try:
+        tg_file = await request.app["application"].bot.get_file(row[1])
+        if (getattr(tg_file, "file_size", None) or 0) > ASSIST_FILE_MAX_BYTES:
+            return web.json_response({"error": "too large"}, status=413)
+        data = bytes(await tg_file.download_as_bytearray())
+    except Exception:
+        logger.exception("assist: couldn't fetch the file of event %s", raw)
+        return web.json_response({"error": "couldn't fetch it from Telegram"}, status=502)
+    if len(data) > ASSIST_FILE_MAX_BYTES:
+        return web.json_response({"error": "too large"}, status=413)
+    return web.Response(body=data, content_type="application/pdf" if row[0] == "pdf" else "image/jpeg",
+                        headers={"Cache-Control": "no-store"})
 
 
 async def http_assist_reply(request):
@@ -28341,6 +28495,7 @@ def build_api_app(application):
     api_app.router.add_get("/api/customer_orders", http_customer_orders)
     api_app.router.add_get("/api/customer_chat", http_customer_chat)
     api_app.router.add_get("/api/assist_events", http_assist_events)
+    api_app.router.add_get("/api/assist_file", http_assist_file)
     api_app.router.add_post("/api/assist_reply", http_assist_reply)
     # 🌐 web chat (1–2 Dec 2026): the support chatbot pulls website chats and posts answers; 404 unless WEB_CHAT_ENABLED
     api_app.router.add_get("/api/webchat/pending", http_webchat_pending)
@@ -30505,7 +30660,64 @@ async def customer_reply_start(update: Update, context: ContextTypes.DEFAULT_TYP
         await context.bot.send_message(chat_id=query.from_user.id, text="That order belongs to another account.")
         return
     context.user_data["awaiting_customer_reply_for_order"] = order_id
-    await context.bot.send_message(chat_id=query.from_user.id, text="Type your reply:")
+    await context.bot.send_message(chat_id=query.from_user.id, text=(
+        "Type your reply:" if _reply_picture_is_receipt(context.user_data, order)
+        else "Type your reply, or send a photo:"))
+
+
+def _reply_picture_is_receipt(data: dict, order) -> bool:
+    """A picture sent after ↩️ Reply on this order is its receipt: the order waits for one (also when this chat no
+    longer remembers it), unless another order's receipt is being sent right now."""
+    if not order:
+        return False
+    if order[0] in (data.get("collecting_receipts_for_order"), data.get("awaiting_receipt_for_order")):
+        return True
+    return order[5] == "awaiting_receipt" and not (
+        data.get("collecting_receipts_for_order") or data.get("awaiting_payer_name_for_order"))
+
+
+async def customer_reply_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    """A photo, PDF or picture file sent after ↩️ Reply goes to the admin like a written reply, with its order number
+    (owner, 2 Jan 2027: a customer's renewal screen sent as a reply never reached them). True when it was handled. Not
+    when that same order waits for its receipt: then it is the receipt. An album's other pictures follow the first."""
+    data, m = context.user_data, update.message
+    order_id, album = data.get("awaiting_customer_reply_for_order"), None
+    if not order_id:
+        album = data.get("customer_reply_album")
+        if not (album and m.media_group_id and album[0] == m.media_group_id):
+            return False
+        order_id = album[1]
+    order = db_get_order(order_id)
+    data.pop("awaiting_customer_reply_for_order", None)
+    if not album and _reply_picture_is_receipt(data, order):
+        if order_id != data.get("collecting_receipts_for_order"):
+            queue_receipt_request(context, order_id)
+        return False
+    if m.media_group_id:
+        data["customer_reply_album"] = (m.media_group_id, order_id)
+    who = f"@{order[2]}" if order and order[2] else str(update.effective_user.id)
+    what = "[photo]" if m.photo else f"[file: {(m.document.file_name or 'document')[:80]}]"
+    note = (m.caption or "").strip()
+    delivered = False
+    if ADMIN_CHAT_ID:
+        send = {"chat_id": ADMIN_CHAT_ID,
+                "caption": f"💬 Reply from {who} — Order #{order_id}:" + (f"\n\n{note[:900]}" if note else ""),
+                "reply_markup": InlineKeyboardMarkup([[InlineKeyboardButton("💬 Reply", callback_data=f"admin_msg:{order_id}")]])}
+        try:
+            if m.photo:
+                await context.bot.send_photo(photo=m.photo[-1].file_id, **send)
+            else:
+                await context.bot.send_document(document=m.document.file_id, **send)
+            delivered = True
+        except Exception:
+            logger.exception("Failed to deliver a customer's picture for order #%s to admin", order_id)
+    db_add_message(order_id, update.effective_user.id, "from_customer", f"{what} {note}".strip(), delivered=delivered)
+    if not delivered:
+        await m.reply_text("⚠️ Your picture couldn't be sent. Please tap ↩️ Reply and send it again, or write to @uptodate_admin.")
+    elif not album:
+        await m.reply_text(f"✅ Sent to our team, about order #{order_id}.")
+    await refresh_admin_keyboard(context)
+    return True
 
 
 async def customer_reply_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -39858,7 +40070,7 @@ def main():
     app.add_handler(MessageHandler(
         filters.VIDEO | filters.ANIMATION | filters.AUDIO | filters.VOICE | filters.VIDEO_NOTE | filters.Sticker.ALL,
         broadcast_media_router))
-    app.add_handler(MessageHandler(filters.Document.PDF, receipt_pdf))
+    app.add_handler(MessageHandler(filters.Document.PDF | filters.Document.IMAGE, receipt_pdf))
     app.add_handler(MessageHandler(filters.Document.ALL, restore_file_received))
     app.add_handler(CallbackQueryHandler(restore_confirm, pattern=r"^restore_confirm$"))
     app.add_handler(CallbackQueryHandler(restore_cancel, pattern=r"^restore_cancel$"))
